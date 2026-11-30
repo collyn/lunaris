@@ -5871,11 +5871,103 @@ select option:disabled { color: var(--text-subtle); }
 }
 .stream-mode-btn:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
 @media (max-width: 1100px) {
-  .simple-bar-link { display: none; }
-  .simple-btn span:not(.chat-badge) { display: none; }
-  .simple-btn { padding: 0 0.5rem; }
-  .simple-btn.simple-end span:not(.chat-badge) { display: inline; }
+  .simple-bar.place-top .simple-bar-link { display: none; }
+  .simple-bar.place-top .simple-btn span:not(.chat-badge) { display: none; }
+  .simple-bar.place-top .simple-btn { padding: 0 0.5rem; }
+  .simple-bar.place-top .simple-btn.simple-end span:not(.chat-badge) { display: inline; }
 }
+.simple-icon-label { display: none; }
+
+/* Where the session bar sits (streamBar.ts): the top, an edge, or a round
+   button. */
+.stream-header-bar.place-left, .stream-header-bar.place-right {
+  top: 50%; height: auto; width: auto; max-height: calc(100% - 20px);
+  flex-direction: column; padding: 0.5rem 0.3rem; border-radius: 22px;
+}
+.stream-header-bar.place-left { left: 10px; transform: translateY(-50%); }
+.stream-header-bar.place-right { left: auto; right: 10px; transform: translateY(-50%); }
+.stream-header-bar.place-left.hidden { transform: translateY(-50%) translateX(calc(-100% - 20px)); }
+.stream-header-bar.place-right.hidden { transform: translateY(-50%) translateX(calc(100% + 20px)); }
+.stream-header-bar.place-float {
+  top: 0; right: 0; bottom: 0; left: 0; transform: none;
+  width: auto; max-width: none; height: auto; padding: 0;
+  background: none; border: none; border-radius: 0; box-shadow: none; pointer-events: none;
+}
+
+.simple-bar.vertical { flex-direction: column; gap: 0.2rem; }
+.simple-bar.vertical .simple-btn span:not(.chat-badge),
+.simple-bar.vertical .simple-bar-name, .simple-bar.vertical .simple-bar-link,
+.simple-bar.vertical .simple-btn .stream-menu-caret { display: none; }
+.simple-bar.vertical .simple-btn, .simple-bar.vertical .simple-icon { width: 36px; height: 36px; padding: 0; justify-content: center; }
+.simple-bar.vertical .simple-bar-host { padding: 6px 0 4px; justify-content: center; }
+.simple-bar.vertical .stream-menu-separator { width: 20px; height: 1px; margin: 3px 0; }
+.simple-bar.vertical .stream-submenu { top: 50%; transform: translateY(-50%); max-height: calc(100vh - 24px); overflow-y: auto; }
+.simple-bar.place-left .stream-submenu { left: calc(100% + 14px); right: auto; }
+.simple-bar.place-right .stream-submenu { right: calc(100% + 14px); left: auto; }
+
+.stream-header-pull-tab.place-left, .stream-header-pull-tab.place-right {
+  top: 50%; transform: translateY(-50%); width: 14px; height: 32px; border: 1px solid rgb(var(--ink-rgb) / 0.04);
+}
+.stream-header-pull-tab.place-left { left: 0; border-left: none; border-radius: 0 6px 6px 0; }
+.stream-header-pull-tab.place-right { left: auto; right: 0; border-right: none; border-radius: 6px 0 0 6px; }
+.stream-header-pull-tab.place-left svg { transform: rotate(-90deg); }
+.stream-header-pull-tab.place-right svg { transform: rotate(90deg); }
+.stream-header-pull-tab.place-left:hover, .stream-header-pull-tab.place-right:hover { height: 32px; width: 18px; }
+
+/* The round button (like Parsec's) and its menu as a list. */
+.simple-bar.place-float { position: absolute; inset: 0; display: block; pointer-events: none; }
+.simple-fab {
+  position: absolute; width: 44px; height: 44px; padding: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgb(var(--ink-rgb) / 0.15); background: rgb(var(--surface-rgb) / 0.6);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); color: var(--text-strong);
+  opacity: 0.45; cursor: grab; pointer-events: auto; touch-action: none; user-select: none;
+  transition: opacity 0.2s ease, transform 0.15s ease;
+}
+.simple-fab:hover, .simple-fab.open, .simple-fab.dragging, .simple-fab:focus-visible { opacity: 1; }
+.simple-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.simple-fab.dragging { cursor: grabbing; transform: scale(1.08); }
+.simple-fab-dot {
+  position: absolute; right: 1px; bottom: 1px; width: 10px; height: 10px; border-radius: 50%;
+  box-sizing: border-box; border: 2px solid rgb(var(--surface-rgb)); background: rgb(var(--ink-rgb) / 0.35);
+}
+.simple-fab-dot.on { background: #22c55e; }
+.simple-fab .chat-badge {
+  position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff; font-size: 0.65rem; font-weight: 700; line-height: 16px; text-align: center;
+}
+.simple-panel {
+  position: absolute; width: 290px; overflow-y: auto; pointer-events: auto;
+  display: flex; flex-direction: column; gap: 2px; padding: 8px;
+  background: rgb(var(--surface-rgb) / 0.97); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow);
+}
+.simple-panel .simple-bar-host { max-width: none; padding: 4px 8px 6px; flex-wrap: wrap; row-gap: 2px; }
+.simple-panel .stream-menu-separator { width: auto; height: 1px; margin: 4px 2px; align-self: stretch; }
+.simple-panel .stream-menu-wrap { flex-direction: column; width: 100%; }
+.simple-panel .simple-btn, .simple-panel .simple-icon {
+  width: 100%; height: 36px; padding: 0 0.6rem; gap: 0.6rem; justify-content: flex-start;
+  color: var(--text-strong); font-size: 0.86rem; border-radius: 8px;
+}
+.simple-panel .simple-icon-label { display: inline; font-weight: 500; }
+.simple-panel .stream-menu-caret { margin-left: auto; }
+.simple-panel .stream-submenu {
+  position: static; transform: none; width: 100%; min-width: 0; margin: 2px 0 4px; box-sizing: border-box;
+  background: rgb(var(--ink-rgb) / 0.05); border: none; box-shadow: none;
+}
+.simple-panel .simple-end { justify-content: center; margin-top: 4px; }
+
+/* "Bar position" in More. */
+.simple-place { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; }
+.simple-place-title { font-size: 0.85rem; color: var(--text-strong); }
+.simple-place-options { display: flex; gap: 4px; }
+.simple-place-option {
+  width: 32px; height: 28px; padding: 0; border-radius: 6px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgb(var(--ink-rgb) / 0.12); background: none; color: var(--text-muted);
+}
+.simple-place-option:hover { color: var(--accent-cyan); }
+.simple-place-option.on { border-color: var(--accent-cyan); color: var(--accent-cyan); background: rgb(var(--accent-rgb) / 0.12); }
+.simple-place-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* The pages under "Administration" (App.tsx isAdminTab). */
 .admin-sub-tabs { margin-top: -1.5rem; margin-bottom: 1.75rem; border-bottom-color: transparent; }

@@ -1645,8 +1645,6 @@ function App() {
     return (
       <StreamPlayer
         isAdmin={userRole === 'admin'}
-        simple={simple}
-        onUiMode={setUiMode}
         key={`source:${selectedSource.host_id}:${selectedSource.id}`}
         hostId={selectedSource.host_id}
         hostName={selectedSource.name}
@@ -1669,8 +1667,6 @@ function App() {
     return (
       <StreamPlayer
         isAdmin={userRole === 'admin'}
-        simple={simple}
-        onUiMode={setUiMode}
         hostId={selectedHost.id}
         hostName={selectedHost.name}
         hostAddress={hostAddressText(hosts.find(h => h.id === selectedHost.id) || selectedHost)}

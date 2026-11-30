@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { t } from '../i18n';
 import { QUALITY_PRESETS, type QualityPreset } from '../quality';
+import { BAR_PLACES, DRAG_SLOP_PX, menuSide, spotFromDrop, spotToPixels, type BarPlace, type FloatSpot } from '../streamBar';
+import { BrandMark } from './BrandMark';
 
 // The stream bar of the Simple mode (uiMode.ts): fewer, labelled buttons.
 // Everything the Advanced bar offers is still here: the rarer controls are
 // in "More", and the stream settings dialog has every detail. The icons are
-// the Advanced bar's own (StreamPlayer.tsx).
+// the Advanced bar's own (StreamPlayer.tsx). It sits at the top, down the
+// left or right edge (icons only), or behind a round button that can be
+// dragged anywhere and opens the whole menu as a list (streamBar.ts).
 
 export type DisplayChoice = { id: string; name: string; is_primary: boolean };
 export type KeyCombo = { id: string; label: string };
@@ -37,6 +41,11 @@ export interface SimpleToolbarProps {
   /** Administrators only (server/src/host_restart.rs). */
   restart?: { disabled: boolean; computer: () => void; agent: () => void };
   onCollapse: () => void;
+  place: BarPlace;
+  onPlace: (place: BarPlace) => void;
+  /** Where the round button is (place "float"). */
+  spot: FloatSpot;
+  onSpot: (spot: FloatSpot) => void;
   /** Switches to the Advanced bar (none: this page has one mode). */
   onAdvanced?: () => void;
   onEnd: () => void;
@@ -63,33 +72,101 @@ const Caret = () => (
 
 type MenuId = 'keys' | 'display' | 'quality' | 'more' | null;
 
+const placeName = (pl: BarPlace) =>
+  pl === 'top' ? t('Top') : pl === 'left' ? t('Left') : pl === 'right' ? t('Right') : t('Round button');
+
+const PlaceIcon = ({ place }: { place: BarPlace }) => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    {place === 'top' && <rect x="7" y="6.5" width="10" height="2.5" rx="1.2" fill="currentColor" stroke="none" />}
+    {place === 'left' && <rect x="5.5" y="8" width="2.5" height="8" rx="1.2" fill="currentColor" stroke="none" />}
+    {place === 'right' && <rect x="16" y="8" width="2.5" height="8" rx="1.2" fill="currentColor" stroke="none" />}
+    {place === 'float' && <circle cx="8" cy="9" r="2" fill="currentColor" stroke="none" />}
+  </svg>
+);
+
+/** The round button: its size and its distance from the edges, in px. */
+const FAB = 44;
+const FAB_MARGIN = 12;
+
 export function SimpleToolbar(p: SimpleToolbarProps) {
   const [menu, setMenu] = useState<MenuId>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
+  const floating = p.place === 'float';
+  const vertical = p.place === 'left' || p.place === 'right';
   const toggle = (m: Exclude<MenuId, null>) => setMenu((cur) => (cur === m ? null : m));
-  const close = () => setMenu(null);
+  // Choosing something closes the menu, and the round button's list with it.
+  const close = () => { setMenu(null); setPanelOpen(false); };
 
-  // A click elsewhere or Escape closes the open menu.
+  // The area the round button moves in (the whole stream), followed as the
+  // window is resized.
+  const [area, setArea] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!floating || !el) return;
+    const measure = () => setArea({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [floating]);
+  const drag = useRef<{ id: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const [dragAt, setDragAt] = useState<{ left: number; top: number } | null>(null);
+  const fabAt = dragAt ?? spotToPixels(p.spot, area.w, area.h, FAB, FAB_MARGIN);
+  const side = menuSide(dragAt ? spotFromDrop(dragAt.left, dragAt.top, area.w, area.h, FAB, FAB_MARGIN) : p.spot);
+
+  const onFabDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, left: fabAt.left, top: fabAt.top, moved: false };
+  };
+  const onFabMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_SLOP_PX) return;
+    if (!d.moved) { d.moved = true; setMenu(null); setPanelOpen(false); }
+    const maxL = Math.max(FAB_MARGIN, area.w - FAB - FAB_MARGIN);
+    const maxT = Math.max(FAB_MARGIN, area.h - FAB - FAB_MARGIN);
+    setDragAt({ left: Math.min(maxL, Math.max(FAB_MARGIN, d.left + dx)), top: Math.min(maxT, Math.max(FAB_MARGIN, d.top + dy)) });
+  };
+  const onFabUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    if (d.moved && dragAt) {
+      p.onSpot(spotFromDrop(dragAt.left, dragAt.top, area.w, area.h, FAB, FAB_MARGIN));
+      setDragAt(null);
+    } else {
+      setMenu(null);
+      setPanelOpen((o) => !o);
+    }
+  };
+  const onFabCancel = () => { drag.current = null; setDragAt(null); };
+
+  // A click elsewhere or Escape closes the open menu (and the list).
   useEffect(() => {
-    if (!menu) return;
+    if (!menu && !panelOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (barRef.current && e.target instanceof Node && !barRef.current.contains(e.target)) setMenu(null);
+      if (barRef.current && e.target instanceof Node && !barRef.current.contains(e.target)) close();
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [menu]);
+  }, [menu, panelOpen]);
 
   const word = linkWord(p.ping);
   const displayIndex = Math.max(0, p.displays.findIndex((d) => d.id === p.activeDisplay || (p.activeDisplay === 'default' && d.is_primary)));
 
-  return (
-    <div className="simple-bar" ref={barRef}>
-      <span className="simple-bar-host" title={p.hostName}>
+  const content = (
+    <>
+      <span className="simple-bar-host" title={word ? `${p.hostName} · ${word} · ${p.ping < 1 ? '<1' : Math.round(p.ping)} ms` : p.hostName}>
         <span className={`simple-bar-dot ${p.streaming ? 'on' : ''}`} aria-hidden="true" />
         <span className="simple-bar-name">{p.hostName}</span>
         {word && <span className="simple-bar-link">{word} · {p.ping < 1 ? '<1' : Math.round(p.ping)} ms</span>}
@@ -200,6 +277,7 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
             </svg>
           )}
+          <span className="simple-icon-label">{p.fullscreen.on ? t('Exit full screen') : t('Full screen')}</span>
         </button>
       )}
 
@@ -207,6 +285,8 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         <button type="button" className={`stream-action-btn simple-icon${menu === 'more' ? ' active' : ''}`} onClick={() => toggle('more')}
           title={t('More')} aria-label={t('More')} aria-haspopup="menu" aria-expanded={menu === 'more'}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+          <span className="simple-icon-label">{t('More')}</span>
+          {floating && <Caret />}
         </button>
         {menu === 'more' && (
           <div className="stream-submenu simple-menu simple-more" role="menu" aria-label={t('More')}>
@@ -233,10 +313,23 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
               <span className="stream-submenu-label">{t('Connection details')}</span>
               <span className={`stream-submenu-switch ${p.stats.on ? 'on' : ''}`} />
             </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={p.pinned.on} className="stream-submenu-item" onClick={p.pinned.toggle}>
-              <span className="stream-submenu-label">{t('Keep this bar shown')}</span>
-              <span className={`stream-submenu-switch ${p.pinned.on ? 'on' : ''}`} />
-            </button>
+            {!floating && (
+              <button type="button" role="menuitemcheckbox" aria-checked={p.pinned.on} className="stream-submenu-item" onClick={p.pinned.toggle}>
+                <span className="stream-submenu-label">{t('Keep this bar shown')}</span>
+                <span className={`stream-submenu-switch ${p.pinned.on ? 'on' : ''}`} />
+              </button>
+            )}
+            <div className="simple-place">
+              <span className="simple-place-title" id="simple-place-title">{t('Bar position')}</span>
+              <div className="simple-place-options" role="radiogroup" aria-labelledby="simple-place-title">
+                {BAR_PLACES.map((pl) => (
+                  <button key={pl} type="button" role="radio" aria-checked={p.place === pl} className={`simple-place-option${p.place === pl ? ' on' : ''}`}
+                    title={placeName(pl)} aria-label={placeName(pl)} onClick={() => { close(); p.onPlace(pl); }}>
+                    <PlaceIcon place={pl} />
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="simple-menu-sep" role="separator" />
             <button type="button" role="menuitem" className="stream-submenu-item" onClick={() => { close(); p.onDetails(); }}>
               <span className="stream-submenu-label">{t('Session settings…')}</span>
@@ -251,9 +344,11 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                 </button>
               </>
             )}
-            <button type="button" role="menuitem" className="stream-submenu-item" onClick={() => { close(); p.onCollapse(); }}>
-              <span className="stream-submenu-label">{t('Hide this bar')}</span>
-            </button>
+            {!floating && (
+              <button type="button" role="menuitem" className="stream-submenu-item" onClick={() => { close(); p.onCollapse(); }}>
+                <span className="stream-submenu-label">{t('Hide this bar')}</span>
+              </button>
+            )}
             {p.onAdvanced && (
               <>
                 <div className="simple-menu-sep" role="separator" />
@@ -271,6 +366,36 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
         <span>{t('End')}</span>
       </button>
+    </>
+  );
+
+  if (!floating) {
+    return <div className={`simple-bar place-${p.place}${vertical ? ' vertical' : ''}`} ref={barRef}>{content}</div>;
+  }
+
+  // The round button, and the menu as a list beside it.
+  const listStyle: CSSProperties = {
+    ...(side.right ? { left: fabAt.left } : { right: Math.max(0, area.w - fabAt.left - FAB) }),
+    ...(side.down ? { top: fabAt.top + FAB + 8, maxHeight: Math.max(160, area.h - fabAt.top - FAB - 8 - FAB_MARGIN) }
+      : { bottom: Math.max(0, area.h - fabAt.top + 8), maxHeight: Math.max(160, fabAt.top - 8 - FAB_MARGIN) }),
+  };
+  const unread = p.chat?.unread ?? 0;
+  return (
+    <div className="simple-bar place-float" ref={barRef}>
+      <button type="button" className={`simple-fab${panelOpen ? ' open' : ''}${dragAt ? ' dragging' : ''}`} style={{ left: fabAt.left, top: fabAt.top }}
+        aria-label={unread ? t('Menu, %1 new messages', unread) : t('Menu')} title={t('Menu (drag to move)')}
+        aria-haspopup="menu" aria-expanded={panelOpen}
+        onPointerDown={onFabDown} onPointerMove={onFabMove} onPointerUp={onFabUp} onPointerCancel={onFabCancel}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setMenu(null); setPanelOpen((o) => !o); } }}>
+        <BrandMark size={30} />
+        <span className={`simple-fab-dot ${p.streaming ? 'on' : ''}`} aria-hidden="true" />
+        {unread > 0 && <span className="chat-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
+      </button>
+      {panelOpen && (
+        <div className="simple-panel" style={listStyle} role="group" aria-label={t('Session menu')}>
+          {content}
+        </div>
+      )}
     </div>
   );
 }

@@ -16,7 +16,7 @@ import { CONNECT_TIMEOUT_MS, DISCONNECTED_GRACE_MS, HOST_GONE_MESSAGE, MAX_RECON
 import { RESTART_POLL_MS, hostOnline, restartStep, type RestartWait, type RestartWhat } from '../restartWait';
 import { SimpleToolbar } from './SimpleToolbar';
 import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type QualityPreset } from '../quality';
-import type { UiMode } from '../uiMode';
+import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh } from '../streamPrefs';
 import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } from '../pageLocks';
 import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
@@ -183,12 +183,10 @@ interface StreamPlayerProps {
   guest?: boolean;
   /** An administrator: may restart the computer (server/src/host_restart.rs). */
   isAdmin?: boolean;
-  /** The Simple bar (uiMode.ts) instead of the full one. */
+  /** Always the Simple bar, with no way to the Advanced one (guests). */
   simple?: boolean;
   /** A guest who may only watch: no keys to send. */
   viewOnly?: boolean;
-  /** Switches the page between Simple and Advanced. */
-  onUiMode?: (mode: UiMode) => void;
 }
 
 /**
@@ -244,7 +242,6 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   isAdmin,
   simple,
   viewOnly,
-  onUiMode,
 }) => {
   // The files of what is shown can be offered (a computer of another type
   // only when its connector has files).
@@ -372,11 +369,22 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // Settings States: this computer's own (streamPrefs.ts), else this
   // browser's defaults. Changes made in the session are kept for this computer.
   const prefsKey = sourceId ? sourcePrefsKey(hostId, sourceId) : hostPrefsKey(hostId);
+  // The session bar: Simple unless this browser chose the Advanced one, and
+  // where it sits (streamBar.ts).
+  const [bar, setBarState] = useState<StreamBar>(() => readStreamBar(localStorage));
+  const setBar = (change: Partial<StreamBar>) => setBarState((cur) => {
+    const next = { ...cur, ...change };
+    saveStreamBar(localStorage, next);
+    return next;
+  });
+  const barSimple = !!simple || bar.style === 'simple';
+  // The Advanced bar has one place: the top.
+  const barPlace = barSimple ? bar.place : 'top';
   const [initialPrefs] = useState(() => {
     const prefs = prefsFor(localStorage, prefsKey);
     // Simple mode, nothing chosen yet: start at Automatic (quality.ts), from
     // this screen (the remote one is not known yet).
-    if (simple && qualityUntouched(localStorage, prefsKey)) {
+    if (barSimple && qualityUntouched(localStorage, prefsKey)) {
       const dpr = window.devicePixelRatio || 1;
       const auto = qualitySettings('auto', {
         hostWidth: 0,
@@ -1585,7 +1593,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       return;
     }
 
-    if (showSettingsModal || isHeaderPinned) {
+    // The round button stays; the bar hides when not pinned.
+    if (showSettingsModal || isHeaderPinned || barPlace === 'float') {
       if (headerTimeoutRef.current) {
         clearTimeout(headerTimeoutRef.current);
         headerTimeoutRef.current = null;
@@ -1608,7 +1617,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         clearTimeout(headerTimeoutRef.current);
       }
     };
-  }, [isHeaderVisible, isHeaderPinned, showSettingsModal, status]);
+  }, [isHeaderVisible, isHeaderPinned, showSettingsModal, status, barPlace]);
 
   // Sync to live edge on focus, tab visibility change, or mouse enter
   useEffect(() => {
@@ -4829,12 +4838,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       )}
 
       {/* Pull tab to show header when hidden */}
-      {!isHeaderVisible && isStreaming && (
+      {!isHeaderVisible && isStreaming && barPlace !== 'float' && (
         <button 
           onClick={() => {
             setIsHeaderVisible(true);
           }}
-          className="stream-header-pull-tab"
+          className={`stream-header-pull-tab place-${barPlace}`}
           title="Show Menu"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -4846,7 +4855,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       {/* Stream Controls Panel */}
       <div 
         ref={headerBarRef}
-        className={`stream-header-bar ${!isHeaderVisible ? 'hidden' : ''}`}
+        className={`stream-header-bar place-${barPlace}${!isHeaderVisible && barPlace !== 'float' ? ' hidden' : ''}`}
         onMouseEnter={() => {
           if (headerTimeoutRef.current) {
             clearTimeout(headerTimeoutRef.current);
@@ -4854,7 +4863,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }
         }}
         onMouseLeave={() => {
-          if (status === "Streaming" && !showSettingsModal && !isHeaderPinned) {
+          if (status === "Streaming" && !showSettingsModal && !isHeaderPinned && barPlace !== 'float') {
             if (headerTimeoutRef.current) {
               clearTimeout(headerTimeoutRef.current);
             }
@@ -4864,7 +4873,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }
         }}
       >
-        {simple ? (
+        {barSimple ? (
           <SimpleToolbar
             hostName={hostName}
             ping={stats.ping}
@@ -4896,7 +4905,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             pinned={{ on: isHeaderPinned, toggle: () => { const v = !isHeaderPinned; setIsHeaderPinned(v); localStorage.setItem('lunaris_header_pinned', String(v)); } }}
             restart={!sourceId && !guest && isAdmin ? { disabled: restartWaiting, computer: () => void askRestart('computer'), agent: () => void askRestart('agent') } : undefined}
             onCollapse={() => { setIsHeaderVisible(false); if (headerTimeoutRef.current) clearTimeout(headerTimeoutRef.current); }}
-            onAdvanced={onUiMode ? () => onUiMode('advanced') : undefined}
+            place={barPlace}
+            onPlace={(place) => { setBar({ place }); setIsHeaderVisible(true); }}
+            spot={bar.spot}
+            onSpot={(spot) => setBar({ spot })}
+            onAdvanced={simple ? undefined : () => { setBar({ style: 'advanced' }); setIsHeaderVisible(true); }}
             onEnd={leaveSession}
           />
         ) : (<>
@@ -5276,11 +5289,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <polyline points="18 15 12 9 6 15" />
           </svg>
         </button>
-        {onUiMode && (
-          <button type="button" className="stream-mode-btn" onClick={() => onUiMode('simple')} title={t('Fewer, labelled buttons')}>
-            {t('Simple')}
-          </button>
-        )}
+        <button type="button" className="stream-mode-btn" onClick={() => setBar({ style: 'simple' })} title={t('Fewer, labelled buttons')}>
+          {t('Simple')}
+        </button>
         </>)}
       </div>
 
