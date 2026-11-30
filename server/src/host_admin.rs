@@ -101,6 +101,7 @@ pub async fn rename_host(
         .ok()
         .flatten();
     info!("Admin {} renamed host {} ({})", admin.username, id, name.as_deref().unwrap_or("its own name"));
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::HOST_RENAMED, Some(&id), serde_json::json!({ "name": shown }));
     Json(serde_json::json!({ "name": shown.unwrap_or_default() })).into_response()
 }
 

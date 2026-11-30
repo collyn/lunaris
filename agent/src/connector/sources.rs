@@ -856,6 +856,7 @@ pub fn announcement_with(manageable: bool, detailed: bool) -> common::AgentMessa
         manageable,
         addresses: if detailed { crate::direct::known_local_addresses() } else { Vec::new() },
         build: Some(crate::build_info::current()),
+        interfaces: if detailed { crate::wake::known_interfaces() } else { Vec::new() },
     }
 }
 

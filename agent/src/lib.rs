@@ -14,6 +14,8 @@ use webrtc::peer_connection::{PeerConnection, RTCIceCandidateInit, RTCSessionDes
 
 pub mod approval;
 mod chat;
+mod wake;
+mod restart;
 #[cfg(target_os = "linux")]
 mod autostart;
 mod cli;
@@ -1325,6 +1327,14 @@ async fn connect_server_once(
                     let _ = tx.send(answer);
                 });
             }
+            Ok(ServerToAgentMessage::Restart { request_id, what, requester }) => {
+                let tx = server_tx_for_sources.clone();
+                let _ = tx.send(crate::restart::reply(request_id, &what, requester.as_deref(), true, crate::pairing::config_path()));
+            }
+            // Another computer on this computer's networks is to be woken (wake.rs).
+            Ok(ServerToAgentMessage::Wake { macs, requester }) => {
+                tokio::spawn(crate::wake::wake(macs, requester));
+            }
             Ok(ServerToAgentMessage::Update { request_id, version, requester }) => {
                 // A download: not on this loop (remote_update.rs).
                 let tx = server_tx_for_sources.clone();
@@ -1385,7 +1395,9 @@ impl ServerGate {
     }
 
     fn pass(&self, sig: SignalingMessage) {
-        if !self.ask {
+        // A guest's session (an invite link) is asked about here whatever
+        // `server_sessions` says; so are the guest's later messages.
+        if !self.ask && !matches!(&sig, SignalingMessage::IncomingSession { ask_first: true, .. }) && !self.has_guest(&sig) {
             let _ = self.inbound_tx.send(sig);
             return;
         }
@@ -1465,6 +1477,16 @@ impl ServerGate {
                 let _ = server_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: client }));
             }
         });
+    }
+}
+
+impl ServerGate {
+    /// Whether `sig` is for a client that was asked about or let in here
+    /// (a guest, when sessions through the server are otherwise trusted).
+    fn has_guest(&self, sig: &SignalingMessage) -> bool {
+        let Some(client) = hub::target_of(sig) else { return false };
+        self.asking.lock().unwrap().keys().any(|(c, _)| c == client)
+            || self.accepted.lock().unwrap().iter().any(|(c, _)| c == client)
     }
 }
 
@@ -1984,6 +2006,7 @@ async fn run_session_logic(
                 ice_servers,
                 source_id,
                 decode_codecs,
+                view_only,
                 ..
             } => {
                 let (width, height, fps, bitrate) = clamp_stream_request(width, height, fps, bitrate);
@@ -2073,6 +2096,7 @@ async fn run_session_logic(
                     ice_servers,
                     source,
                     decode_codecs,
+                    view_only,
                 )
                 .await
                 {
@@ -2537,6 +2561,7 @@ mod enroll_tests {
         // The new fields, at their defaults.
         expected["allow_legacy_plain_direct"] = serde_json::Value::Bool(true);
         expected["allow_server_update"] = serde_json::Value::Bool(true);
+        expected["allow_server_restart"] = serde_json::Value::Bool(true);
         assert_eq!(after, expected);
 
         // And once more through save/load.
@@ -2772,9 +2797,18 @@ mod server_gate_tests {
         mpsc::UnboundedReceiver<AgentMessage>,
         mpsc::UnboundedReceiver<SignalingMessage>,
     ) {
+        gate_with_answer_asking(true)
+    }
+
+    fn gate_with_answer_asking(ask: bool) -> (
+        ServerGate,
+        Arc<tokio::sync::Notify>,
+        mpsc::UnboundedReceiver<AgentMessage>,
+        mpsc::UnboundedReceiver<SignalingMessage>,
+    ) {
         let (server_tx, server_rx) = mpsc::unbounded_channel();
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
-        let mut gate = ServerGate::new(true, server_tx, inbound_tx);
+        let mut gate = ServerGate::new(ask, server_tx, inbound_tx);
         let answer = Arc::new(tokio::sync::Notify::new());
         let a = answer.clone();
         gate.ask_fn = Arc::new(move |_, _, cancel| {
@@ -2793,6 +2827,43 @@ mod server_gate_tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    /// Sessions through the server are trusted here, but a guest (an invite
+    /// link) is asked about all the same.
+    #[tokio::test]
+    async fn a_guest_is_asked_about_on_a_trusting_computer() {
+        let (gate, answer, mut server_rx, mut inbound_rx) = gate_with_answer_asking(false);
+        let guest = |client: &str| {
+            let mut v = serde_json::to_value(session(client)).unwrap();
+            v["payload"]["ask_first"] = serde_json::json!(true);
+            v["payload"]["view_only"] = serde_json::json!(true);
+            serde_json::from_value::<SignalingMessage>(v).unwrap()
+        };
+        // A user's session passes at once.
+        gate.pass(session("u1"));
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::IncomingSession { .. })));
+        // The guest's waits, and so does what it sends meanwhile.
+        gate.pass(guest("g1"));
+        assert!(matches!(server_rx.try_recv(), Ok(AgentMessage::Signaling(SignalingMessage::AccessRequest { .. }))));
+        gate.pass(answer_msg("g1"));
+        assert!(inbound_rx.try_recv().is_err());
+        settle().await;
+        answer.notify_waiters();
+        settle().await;
+        match inbound_rx.try_recv() {
+            Ok(SignalingMessage::IncomingSession { view_only: true, ask_first: true, .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        // Accepted: its later messages pass.
+        gate.pass(answer_msg("g1"));
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::IceCandidate { .. })));
+        // A second guest leaves while asked: nothing of it is delivered.
+        gate.pass(guest("g2"));
+        settle().await;
+        gate.pass(SignalingMessage::EndSession { target_id: "g2".into() });
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::EndSession { .. })));
+        assert!(!gate.asking.lock().unwrap().keys().any(|(c, _)| c == "g2"));
     }
 
     #[tokio::test]

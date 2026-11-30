@@ -107,6 +107,8 @@ pub struct SignalingState {
     pub host_settings: crate::host_settings::Pending,
     /// Agent updates asked for from the web, waiting for their agent (host_update.rs).
     pub host_updates: crate::host_update::Pending,
+    /// Restarts asked for from the web, waiting for their agent (host_restart.rs).
+    pub host_restarts: crate::host_restart::Pending,
     /// Failed sign-ins per client address and per (username, address).
     pub login_ip_limit: FailureLimiter,
     pub login_user_limit: FailureLimiter,
@@ -124,6 +126,8 @@ pub struct SignalingState {
     pub client_scopes: RwLock<HashMap<String, (String, Option<String>)>>,
     /// Unknown link tickets per client address.
     pub link_ticket_limit: FailureLimiter,
+    /// Unknown or used-up invite links per client address (invites.rs).
+    pub invite_limit: FailureLimiter,
     /// Hosts whose agent streams to several connections at once (each its
     /// own session). Other agents run one session, which a new one replaces.
     pub multi_viewer_agents: RwLock<std::collections::HashSet<String>>,
@@ -133,6 +137,8 @@ pub struct SignalingState {
     /// Connections the person at the computer has not accepted yet (the
     /// agent said "waiting"): not in its chat until their session starts.
     pub chat_waiting: RwLock<std::collections::HashSet<String>>,
+    /// The access log (audit.rs).
+    pub audit: crate::audit::Audit,
 }
 
 impl SignalingState {
@@ -154,11 +160,13 @@ impl SignalingState {
             multi_viewer_agents: RwLock::new(std::collections::HashSet::new()),
             chat_agents: RwLock::new(std::collections::HashSet::new()),
             chat_waiting: RwLock::new(std::collections::HashSet::new()),
+            audit: crate::audit::Audit::default(),
             links: crate::links::Links::default(),
             gateway: crate::gateway::Gateway::from_env(),
             sources: crate::sources::Registry::default(),
             host_settings: crate::host_settings::Pending::default(),
             host_updates: crate::host_update::Pending::default(),
+            host_restarts: crate::host_restart::Pending::default(),
             login_ip_limit: FailureLimiter::standard(),
             login_user_limit: FailureLimiter::standard(),
             // Twenty wrong passwords for one name in 15 minutes, from any
@@ -172,6 +180,7 @@ impl SignalingState {
             mfa: crate::mfa::MfaState::default(),
             client_scopes: RwLock::new(HashMap::new()),
             link_ticket_limit: FailureLimiter::standard(),
+            invite_limit: FailureLimiter::standard(),
         }
     }
 
@@ -188,6 +197,8 @@ impl SignalingState {
             .map(|(conn, _)| conn.clone())
             .collect();
         for conn in &conn_ids {
+            self.audit.stream_ended(conn, crate::audit::reason::SIGNED_OUT);
+            self.audit.files_ended(conn, crate::audit::reason::SIGNED_OUT);
             self.end_connection_sessions(conn);
         }
         let clients = self.clients.read().unwrap();
@@ -273,11 +284,28 @@ impl SignalingState {
     /// takes chat lines, its agent.
     fn send_chat(&self, host_id: &str, line: &SignalingMessage) {
         let room = self.chat_room(host_id);
+        // Guests see that a file was sent, not where it is on the computer.
+        let without_path = match line {
+            SignalingMessage::ChatMessage { file: Some(f), .. } if f.path.is_some() => {
+                let mut l = line.clone();
+                if let SignalingMessage::ChatMessage { file: Some(f), .. } = &mut l {
+                    f.path = None;
+                }
+                Some(l)
+            }
+            _ => None,
+        };
         {
             let clients = self.clients.read().unwrap();
+            let owners = self.client_connections.read().unwrap();
             for conn in &room {
                 if let Some(tx) = clients.get(conn) {
-                    let _ = tx.send(ServerToClientMessage::Signaling(line.clone()));
+                    let guest = owners.get(conn).is_some_and(|u| crate::invites::is_guest(u));
+                    let line = match (&without_path, guest) {
+                        (Some(stripped), true) => stripped.clone(),
+                        _ => line.clone(),
+                    };
+                    let _ = tx.send(ServerToClientMessage::Signaling(line));
                 }
             }
         }
@@ -324,6 +352,9 @@ impl SignalingState {
     /// A user's name, shown to the person at a computer asked to accept
     /// that user's connection.
     pub async fn username(&self, user_id: &str) -> Option<String> {
+        if crate::invites::is_guest(user_id) {
+            return crate::invites::guest_label(&self.db, user_id).await;
+        }
         sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
             .bind(user_id)
             .fetch_optional(&self.db)
@@ -712,6 +743,7 @@ pub async fn client_ws_handler(
     ws: WebSocketUpgrade,
     Query(params): Query<ClientParams>,
     ConnectInfo(addrs): ConnectInfo<ConnAddrs>,
+    headers: axum::http::HeaderMap,
     State(state): State<Arc<SignalingState>>,
 ) -> impl IntoResponse {
     let Ok(claims) = verify_jwt(&params.token) else {
@@ -739,8 +771,10 @@ pub async fn client_ws_handler(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let local_ip = addrs.local.map(|a| a.ip());
-    ws.max_message_size(CLIENT_MAX_MESSAGE)
-        .on_upgrade(move |socket| handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), local_ip, state))
+    let client_ip = security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string();
+    ws.max_message_size(CLIENT_MAX_MESSAGE).on_upgrade(move |socket| {
+        handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), local_ip, Some(client_ip), state)
+    })
 }
 
 // --- Agent Connection Handler ---
@@ -844,6 +878,7 @@ pub(crate) async fn link_connected(
 /// connections (one WebSocket each) are closed. Returns the stream
 /// connections whose session ended.
 fn end_host_sessions(state: &SignalingState, host_id: &str, message: &str) -> Vec<String> {
+    state.audit.host_sessions_ended(host_id, crate::audit::reason::HOST_GONE);
     let streams: Vec<String> = {
         let mut map = state.client_to_agent.write().unwrap();
         let conns: Vec<String> = map.iter().filter(|(_, h)| h.as_str() == host_id).map(|(c, _)| c.clone()).collect();
@@ -952,6 +987,11 @@ pub(crate) async fn end_sessions_without_access(state: &Arc<SignalingState>) {
         if !ended {
             continue;
         }
+        if kind == "stream" {
+            state.audit.stream_ended(&conn, crate::audit::reason::ACCESS_REMOVED);
+        } else {
+            state.audit.files_ended(&conn, crate::audit::reason::ACCESS_REMOVED);
+        }
         info!("Access to host {} was removed: ending the {} session of connection {}", host, kind, conn);
         if let Some(agent_tx) = state.agents.read().unwrap().get(&host).cloned() {
             let _ = agent_tx.send(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { target_id: conn.clone() }));
@@ -980,8 +1020,9 @@ pub(crate) async fn agent_message(state: &Arc<SignalingState>, agent_id: &str, m
         AgentMessage::Signaling(sig) => {
             handle_agent_signaling(sig, agent_id, state.clone()).await;
         }
-        AgentMessage::Sources { sources, connectors, manageable, addresses, build } => {
+        AgentMessage::Sources { sources, connectors, manageable, addresses, build, interfaces } => {
             crate::sources::addresses_announced(state, agent_id, addresses).await;
+            crate::wake::interfaces_announced(state, agent_id, interfaces).await;
             if let Some(build) = build {
                 crate::sources::build_announced(state, agent_id, build).await;
             }
@@ -995,6 +1036,9 @@ pub(crate) async fn agent_message(state: &Arc<SignalingState>, agent_id: &str, m
         }
         AgentMessage::UpdateAnswer { request_id, error, code } => {
             crate::host_update::answered(state, agent_id, &request_id, error, code);
+        }
+        AgentMessage::RestartAnswer { request_id, error, code } => {
+            crate::host_restart::answered(state, agent_id, &request_id, error, code);
         }
     }
 }
@@ -1121,6 +1165,8 @@ async fn handle_client_socket(
     // The one host (and source) it may address: a token from a link ticket.
     scope: Option<(String, Option<String>)>,
     local_ip: Option<IpAddr>,
+    // Where the viewer connects from, for the access log.
+    client_ip: Option<String>,
     state: Arc<SignalingState>,
 ) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
@@ -1143,6 +1189,7 @@ async fn handle_client_socket(
     if let Some(scope) = scope {
         state.client_scopes.write().unwrap().insert(conn_id_str.clone(), scope);
     }
+    state.audit.conn_opened(&conn_id_str, &client_id, client_ip);
     info!("Client WebSocket connected: {} (conn: {})", client_id, conn_id_str);
 
     // Spawn a task to handle outbound messages to the client (with heartbeat to prevent idle timeouts)
@@ -1256,6 +1303,7 @@ async fn handle_client_socket(
     state.client_scopes.write().unwrap().remove(&conn_id_str);
     state.chat_waiting.write().unwrap().remove(&conn_id_str);
     state.client_asked.write().unwrap().retain(|(c, _)| *c != conn_id_str);
+    state.audit.conn_closed(&conn_id_str);
 
     // Its file session and its stream session (agents know the client by
     // its conn_id) end with it, both of them.
@@ -1340,6 +1388,12 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                 debug!("Agent {} ended a session it does not have ({}); ignored", agent_id, target_id);
                 return;
             }
+            if stream {
+                state.audit.stream_ended(&target_id, crate::audit::reason::HOST_ENDED);
+            }
+            if file {
+                state.audit.files_ended(&target_id, crate::audit::reason::HOST_ENDED);
+            }
             state.send_to_conn(
                 &target_id,
                 ServerToClientMessage::Signaling(SignalingMessage::EndSession {
@@ -1418,6 +1472,7 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
             if status == "waiting" {
                 state.chat_waiting.write().unwrap().insert(target_id.clone());
             }
+            state.audit.stream_access(&target_id, agent_id, &status);
             if let Some(client_tx) = state.clients.read().unwrap().get(&target_id) {
                 let _ = client_tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest {
                     target_id: agent_id.to_string(),
@@ -1449,6 +1504,9 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                 debug!("Chat line from agent {} refused (empty or over a limit)", agent_id);
                 return;
             };
+            if let Some(f) = &file {
+                state.audit.chat_file(None, agent_id, &f.name, f.size);
+            }
             let line = SignalingMessage::ChatMessage {
                 host_id: agent_id.to_string(),
                 id,
@@ -1511,6 +1569,14 @@ async fn handle_client_signaling(
         // A file-transfer connection (on its own client WebSocket): routed
         // like a session, without touching the host's streaming state.
         SignalingMessage::RequestFileSession { host_id, source_id } => {
+            // Guests of an invite link get no file transfer.
+            if crate::invites::is_guest(client_id) {
+                state.send_to_conn(
+                    conn_id,
+                    ServerToClientMessage::Signaling(SignalingMessage::Error { message: "File transfer is not offered to guests.".to_string() }),
+                );
+                return;
+            }
             let agent_tx = state.agents.read().unwrap().get(&host_id).cloned();
             match agent_tx {
                 Some(agent_tx) => {
@@ -1519,6 +1585,7 @@ async fn handle_client_signaling(
                     // One file session per connection: a new request ends the
                     // one it had (on that host or another), not leave it running.
                     let previous = state.file_sessions.write().unwrap().insert(conn_id.to_string(), host_id.clone());
+                    state.audit.files_started(conn_id, &host_id, source_id.as_deref());
                     if let Some(previous) = previous {
                         if let Some(tx) = state.agents.read().unwrap().get(&previous) {
                             let _ = tx.send(ServerToAgentMessage::Signaling(SignalingMessage::EndSession {
@@ -1546,6 +1613,7 @@ async fn handle_client_signaling(
         }
         SignalingMessage::EndSession { .. } if state.file_sessions.read().unwrap().contains_key(conn_id) => {
             let host_id = state.file_sessions.write().unwrap().remove(conn_id).unwrap_or_default();
+            state.audit.files_ended(conn_id, crate::audit::reason::CLOSED);
             if let Some(agent_tx) = state.agents.read().unwrap().get(&host_id).cloned() {
                 let _ = agent_tx.send(ServerToAgentMessage::Signaling(SignalingMessage::EndSession {
                     target_id: conn_id.to_string(),
@@ -1586,6 +1654,9 @@ async fn handle_client_signaling(
             }
 
             let previous_host = state.client_to_agent.write().unwrap().remove(conn_id);
+            if previous_host.as_ref().is_some_and(|h| *h != host_id) {
+                state.audit.stream_ended(conn_id, crate::audit::reason::SWITCHED);
+            }
             let mut stopped_previous_agent_session = false;
             if let Some(previous_host_id) = previous_host {
                 if let Some(agent_tx) = state.agents.read().unwrap().get(&previous_host_id).cloned() {
@@ -1621,9 +1692,30 @@ async fn handle_client_signaling(
                 agents.get(&host_id).cloned()
             };
 
+            // A guest of an invite link: what its invite allows, said to the
+            // agent (watch only, ask the person there first).
+            let guest = if crate::invites::is_guest(client_id) {
+                match crate::invites::terms(&state.db, client_id).await {
+                    // Only an agent that says it keeps a guest to what the
+                    // invite allows (an older one would ignore view-only).
+                    Some(t) if t.host_id == host_id && crate::invites::takes_guests(&state.db, &host_id).await => Some(t),
+                    _ => {
+                        state.send_to_conn(
+                            conn_id,
+                            ServerToClientMessage::Signaling(SignalingMessage::Error { message: "This invite has ended.".to_string() }),
+                        );
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             if let Some(agent_tx) = agent_tx_opt {
                 let ice_servers = state.ice_servers_for_agent(&host_id).await;
-                let requester = state.username(client_id).await;
+                let requester = match &guest {
+                    Some(t) => Some(t.label.clone()),
+                    None => state.username(client_id).await,
+                };
                 let incoming_msg =
                     ServerToAgentMessage::Signaling(SignalingMessage::IncomingSession {
                         client_id: conn_id.to_string(),
@@ -1642,6 +1734,8 @@ async fn handle_client_signaling(
                         decode_codecs: decode_codecs.clone(),
                         ice_servers: Some(ice_servers),
                         requester,
+                        view_only: guest.as_ref().is_some_and(|t| !t.allow_control),
+                        ask_first: guest.as_ref().is_some_and(|t| t.ask_first),
                     });
                 // Client-to-host routing first, so the agent's first answer
                 // finds it. An agent that runs one session replaces any
@@ -1677,6 +1771,7 @@ async fn handle_client_signaling(
                         "Failed to send IncomingSession to agent {}: {:?}",
                         host_id, e
                     );
+                    state.audit.stream_ended(conn_id, crate::audit::reason::UNREACHABLE);
                     let mut map = state.client_to_agent.write().unwrap();
                     map.remove(conn_id);
                     for c in replaced {
@@ -1684,6 +1779,11 @@ async fn handle_client_signaling(
                     }
                     // Fall through to fallback Agent-less code below
                 } else {
+                    for c in &replaced {
+                        state.audit.stream_ended(c, crate::audit::reason::REPLACED);
+                    }
+                    let took_over = replaced.iter().any(|c| owners.get(c).is_some_and(|u| u != client_id));
+                    state.audit.stream_started(conn_id, &host_id, source_id.as_deref(), took_over);
                     state.set_host_status(&host_id, HostStatus::Busy).await;
                     info!(
                         "IncomingSession successfully forwarded to agent {} for client {}",
@@ -1831,6 +1931,7 @@ async fn handle_client_signaling(
                 debug!("EndSession from {} for {} without a session there; ignored", conn_id, target_id);
                 return;
             }
+            state.audit.stream_ended(conn_id, crate::audit::reason::CLOSED);
 
             // Check if there is an online Agent registered for this host_id
             let agent_tx_opt = {
@@ -1944,17 +2045,20 @@ async fn handle_client_signaling(
                 debug!("Chat line from connection {} without a session on {}; dropped", conn_id, host_id);
                 return;
             }
+            // Guests send no files, so they name none.
+            if file.is_some() && crate::invites::is_guest(client_id) {
+                debug!("Chat line naming a file from guest connection {}: refused", conn_id);
+                return;
+            }
             let Some((text, file)) = common::chat_clean(&id, &text, file.as_ref()) else {
                 debug!("Chat line from connection {} refused (empty or over a limit)", conn_id);
                 return;
             };
+            if let Some(f) = &file {
+                state.audit.chat_file(Some(conn_id), &host_id, &f.name, f.size);
+            }
             // Who wrote it is the server's to say, never the client's.
-            let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
-                .bind(client_id)
-                .fetch_optional(&state.db)
-                .await
-                .ok()
-                .flatten();
+            let name: Option<String> = state.username(client_id).await;
             let line = SignalingMessage::ChatMessage {
                 host_id: host_id.clone(),
                 id,
@@ -2134,7 +2238,7 @@ async fn client_may_address(
         }
         match sig {
             SignalingMessage::StopActiveStream { .. } if scope_source.is_some() || !own_stream() => return false,
-            SignalingMessage::GetAppList { .. } if scope_source.is_some() => return false,
+            SignalingMessage::GetAppList { .. } if scope_source.is_some() || crate::invites::is_guest(user_id) => return false,
             // A link for a source shows that one computer: not the chat of
             // the computer it is shown through.
             SignalingMessage::ChatMessage { .. } if scope_source.is_some() => return false,
@@ -2428,6 +2532,178 @@ mod tests {
             Some(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { .. }))
         ));
         assert_eq!(host_status(&state, "h1").await, "Online");
+    }
+
+    /// A guest of an invite link reaches only its computer, as its invite
+    /// says (watch only, asked first, no files), until the invite is revoked.
+    #[tokio::test]
+    async fn a_guest_gets_what_its_invite_says_and_no_more() {
+        let state = state().await;
+        for sql in [
+            "INSERT INTO users (id, username, password_hash, role, is_active) VALUES ('u1', 'bob', 'x', 'admin', 1)",
+            "INSERT INTO hosts (id, name, status, agent_guests) VALUES ('h1', 'H1', 'Online', NULL), ('h2', 'H2', 'Online', 1)",
+        ] {
+            sqlx::query(sql).execute(&state.db).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO invites (id, token_hash, host_id, created_by, label, allow_control, ask_first, created_at, expires_at, max_uses, uses, revoked)
+             VALUES ('i1', 'x', 'h1', 'u1', '', 0, 1, 0, ?, 1, 1, 0)",
+        )
+        .bind(chrono::Utc::now().timestamp() + 600)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO invite_guests (id, invite_id, name, created_at) VALUES ('g1', 'i1', 'Ann', 0)").execute(&state.db).await.unwrap();
+        let guest = "invite:i1:g1";
+        let mut agents = Vec::new();
+        for h in ["h1", "h2"] {
+            let (tx, rx) = crate::queue::channel::<ServerToAgentMessage>();
+            state.agents.write().unwrap().insert(h.into(), tx);
+            agents.push(rx);
+        }
+        let (tx, mut client_rx) = crate::queue::channel::<ServerToClientMessage>();
+        state.clients.write().unwrap().insert("c1".into(), tx);
+        state.client_connections.write().unwrap().insert("c1".into(), guest.into());
+        state.client_scopes.write().unwrap().insert("c1".into(), ("h1".into(), None));
+        let request = |host: &str| SignalingMessage::RequestSession {
+            host_id: host.into(),
+            width: None,
+            height: None,
+            fps: None,
+            bitrate: None,
+            codec: None,
+            app_id: None,
+            encoder: None,
+            display_id: None,
+            chroma: None,
+            encoder_csc_mode: None,
+            microphone: None,
+            source_id: None,
+            decode_codecs: None,
+        };
+        // Another computer: refused.
+        handle_client_signaling(request("h2"), guest, "c1", state.clone()).await;
+        assert!(agents[1].rx_try().is_none());
+        assert!(matches!(client_rx.rx_try(), Some(ServerToClientMessage::Signaling(SignalingMessage::Error { .. }))));
+        // Its computer, but its agent does not say it keeps guests to their
+        // invite (an older one): refused.
+        handle_client_signaling(request("h1"), guest, "c1", state.clone()).await;
+        assert!(agents[0].rx_try().is_none());
+        assert!(matches!(client_rx.rx_try(), Some(ServerToClientMessage::Signaling(SignalingMessage::Error { .. }))));
+        sqlx::query("UPDATE hosts SET agent_guests = 1 WHERE id = 'h1'").execute(&state.db).await.unwrap();
+        // No app list.
+        handle_client_signaling(SignalingMessage::GetAppList { target_id: "h1".into() }, guest, "c1", state.clone()).await;
+        assert!(agents[0].rx_try().is_none());
+        while client_rx.rx_try().is_some() {}
+        // Its computer: asked first, watch only, named as a guest.
+        handle_client_signaling(request("h1"), guest, "c1", state.clone()).await;
+        match agents[0].rx_try() {
+            Some(ServerToAgentMessage::Signaling(SignalingMessage::IncomingSession { view_only, ask_first, requester, .. })) => {
+                assert!(view_only && ask_first);
+                assert_eq!(requester.as_deref(), Some("Guest Ann, view only (invited by bob)"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // No files.
+        handle_client_signaling(SignalingMessage::RequestFileSession { host_id: "h1".into(), source_id: None }, guest, "c1", state.clone()).await;
+        assert!(agents[0].rx_try().is_none());
+        // In the chat: it names no file, and sees no path of one.
+        let chat = |file: Option<common::ChatFile>| SignalingMessage::ChatMessage {
+            host_id: "h1".into(),
+            id: "m1".into(),
+            text: "hi".into(),
+            file,
+            from: None,
+            from_host: false,
+            sender: None,
+            sent_at: None,
+        };
+        let file = common::ChatFile { name: "a.txt".into(), size: 1, path: Some("C:\\Users\\bob\\a.txt".into()) };
+        while client_rx.rx_try().is_some() {}
+        handle_client_signaling(chat(Some(file.clone())), guest, "c1", state.clone()).await;
+        assert!(client_rx.rx_try().is_none());
+        handle_agent_signaling(chat(Some(file)), "h1", state.clone()).await;
+        match client_rx.rx_try() {
+            Some(ServerToClientMessage::Signaling(SignalingMessage::ChatMessage { file: Some(f), .. })) => assert_eq!(f.path, None),
+            other => panic!("{other:?}"),
+        }
+        // Revoked: the session ends now.
+        sqlx::query("UPDATE invites SET revoked = 1").execute(&state.db).await.unwrap();
+        end_sessions_without_access(&state).await;
+        assert!(state.client_to_agent.read().unwrap().get("c1").is_none());
+        assert!(matches!(agents[0].rx_try(), Some(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { .. }))));
+    }
+
+    /// The access log hears of a session from its start to its end, and of
+    /// a file session, through the signaling as it runs.
+    #[tokio::test]
+    async fn sessions_reach_the_access_log() {
+        use crate::audit::{kind, reason};
+        let state = state().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash, role, is_active) VALUES ('a', 'alice', 'x', 'admin', 1)")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO hosts (id, name, status) VALUES ('h1', 'H1', 'Online')").execute(&state.db).await.unwrap();
+        let (agent_tx, mut agent_rx) = crate::queue::channel::<ServerToAgentMessage>();
+        state.agents.write().unwrap().insert("h1".into(), agent_tx);
+        for conn in ["c1", "c2"] {
+            let (tx, _rx) = crate::queue::channel::<ServerToClientMessage>();
+            state.clients.write().unwrap().insert(conn.into(), tx);
+            state.client_connections.write().unwrap().insert(conn.into(), "a".into());
+            state.audit.conn_opened(conn, "a", Some("192.0.2.7".into()));
+        }
+        let request = || SignalingMessage::RequestSession {
+            host_id: "h1".into(),
+            width: None,
+            height: None,
+            fps: None,
+            bitrate: None,
+            codec: None,
+            app_id: None,
+            encoder: None,
+            display_id: None,
+            chroma: None,
+            encoder_csc_mode: None,
+            microphone: None,
+            source_id: None,
+            decode_codecs: None,
+        };
+        handle_client_signaling(request(), "a", "c1", state.clone()).await;
+        handle_agent_signaling(SignalingMessage::AccessRequest { target_id: "c1".into(), status: "accepted".into() }, "h1", state.clone()).await;
+        // New settings: still the same session.
+        handle_client_signaling(request(), "a", "c1", state.clone()).await;
+        // c2 takes the computer (an agent that runs one session).
+        handle_client_signaling(request(), "a", "c2", state.clone()).await;
+        // The computer ends c2's session.
+        handle_agent_signaling(SignalingMessage::EndSession { target_id: "c2".into() }, "h1", state.clone()).await;
+        // A file session on c1, closed when c1 goes away.
+        handle_client_signaling(SignalingMessage::RequestFileSession { host_id: "h1".into(), source_id: None }, "a", "c1", state.clone()).await;
+        state.audit.conn_closed("c1");
+        while agent_rx.rx_try().is_some() {}
+
+        state.audit.flush(&state.db).await;
+        let rows = crate::audit::query(&state.db, &crate::audit::Filter { limit: Some(50), ..Default::default() }, 50).await.unwrap();
+        let got: Vec<(String, String, String)> = rows
+            .iter()
+            .rev()
+            .map(|r| (r.kind.clone(), r.detail["conn"].as_str().unwrap_or("").to_string(), r.detail["reason"].as_str().unwrap_or("").to_string()))
+            .collect();
+        let want: Vec<(String, String, String)> = [
+            (kind::SESSION_START, "c1", ""),
+            (kind::SESSION_ACCESS, "c1", ""),
+            (kind::SESSION_END, "c1", reason::REPLACED),
+            (kind::SESSION_START, "c2", ""),
+            (kind::SESSION_END, "c2", reason::HOST_ENDED),
+            (kind::FILES_START, "c1", ""),
+            (kind::FILES_END, "c1", reason::DISCONNECTED),
+        ]
+        .iter()
+        .map(|(k, c, r)| (k.to_string(), c.to_string(), r.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        assert!(rows.iter().all(|r| r.username.as_deref() == Some("alice") && r.host_name.as_deref() == Some("H1")));
+        assert!(rows.iter().all(|r| r.ip.as_deref() == Some("192.0.2.7")));
     }
 
     #[tokio::test]

@@ -486,6 +486,7 @@ pub async fn login_mfa_handler(
 ) -> Result<Response, ApiError> {
     let now = Instant::now();
     let ip_key = security::client_limit_key(addrs.remote.ip(), &headers);
+    let audit_ip = Some(security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string());
     // Taken before anything is awaited: requests sent at once count too.
     let Some(ip_attempt) = state.mfa.ip_limit.try_begin(&ip_key, now) else {
         return Err(too_many());
@@ -506,6 +507,20 @@ pub async fn login_mfa_handler(
         ip_attempt.fail();
         user_attempt.fail();
         let msg = if req.code.as_deref().is_some_and(|c| !c.trim().is_empty()) { "Wrong code" } else { "Wrong recovery code" };
+        let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+            .bind(&user_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+        state.audit.record(crate::audit::Event {
+            kind: crate::audit::kind::LOGIN_FAILED,
+            user_id: Some(user_id.clone()),
+            username: name,
+            ip: audit_ip,
+            detail: serde_json::json!({ "reason": "two_factor" }),
+            ..Default::default()
+        });
         return Err(err(StatusCode::UNAUTHORIZED, msg));
     }
     ip_attempt.succeed();
@@ -533,6 +548,8 @@ pub async fn login_mfa_handler(
         error!("Token error: {}", e);
         err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to generate token")
     })?;
+    let method = if req.code.as_deref().is_none_or(|c| c.trim().is_empty()) { "recovery_code" } else { "two_factor" };
+    state.audit.login(&user_id, &username, audit_ip, method);
     Ok((StatusCode::OK, Json(common::AuthResponse { token, username, role })).into_response())
 }
 
@@ -681,6 +698,7 @@ pub async fn enable(
     let codes = replace_recovery_codes(&state.db, &user.user_id).await.map_err(db_error)?;
     state.mfa.user_limit.reset(&key);
     info!("User {} turned on two-factor sign-in", user.username);
+    state.audit.action(&user.user_id, &user.username, crate::audit::kind::MFA_ENABLED, None, serde_json::Value::Null);
     Ok(Json(serde_json::json!({ "enabled": true, "recovery_codes": codes })).into_response())
 }
 
@@ -728,6 +746,7 @@ pub async fn disable(
         err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to generate token")
     })?;
     info!("User {} turned off two-factor sign-in; their other sessions were ended", user.username);
+    state.audit.action(&user.user_id, &user.username, crate::audit::kind::MFA_DISABLED, None, serde_json::Value::Null);
     Ok(Json(serde_json::json!({ "enabled": false, "token": token })).into_response())
 }
 
@@ -781,6 +800,7 @@ pub async fn admin_reset(
         "AUDIT: admin {} ({}) reset two-factor sign-in of user {} ({}); their sessions were ended",
         admin.username, admin.user_id, username, user_id
     );
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::MFA_RESET, None, serde_json::json!({ "target": username }));
     Ok(Json(serde_json::json!({ "enabled": false })).into_response())
 }
 

@@ -432,7 +432,10 @@ fn refused(status: StatusCode, text: &str) -> axum::response::Response {
 }
 
 /// GET /api/admin/server/backup: the backup, as a download.
-pub async fn download(admin: crate::auth::AdminUser) -> axum::response::Response {
+pub async fn download(
+    admin: crate::auth::AdminUser,
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::signaling::SignalingState>>,
+) -> axum::response::Response {
     let data = match data_folder(&crate::find_database_url()) {
         Ok(dir) => dir,
         Err(e) => return refused(StatusCode::CONFLICT, &e),
@@ -445,6 +448,7 @@ pub async fn download(admin: crate::auth::AdminUser) -> axum::response::Response
     match (made, bytes) {
         (Ok(manifest), Some(bytes)) => {
             tracing::info!("Admin {} downloaded a backup ({} account(s), {} computer(s), {} bytes)", admin.username, manifest.users, manifest.hosts, bytes.len());
+            state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::BACKUP_DOWNLOADED, None, serde_json::Value::Null);
             (
                 [
                     (axum::http::header::CONTENT_TYPE, "application/gzip".to_string()),

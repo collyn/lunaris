@@ -215,14 +215,24 @@ pub async fn put_settings(
     State(state): State<Arc<SignalingState>>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
+    // Which settings, not their values (one may be a password).
+    let fields: Vec<String> = body.as_object().map(|o| o.keys().take(32).cloned().collect()).unwrap_or_default();
     let change = match change_of(body) {
         Ok(change) => change,
         Err(response) => return response,
     };
-    match ask(&state, &host_id, SettingsRequest::Change { change }, &admin.username).await {
+    let response = match ask(&state, &host_id, SettingsRequest::Change { change }, &admin.username).await {
         Ok(answer) => settings_response(answer),
         Err(response) => response,
-    }
+    };
+    state.audit.action(
+        &admin.user_id,
+        &admin.username,
+        crate::audit::kind::HOST_SETTINGS,
+        Some(&host_id),
+        serde_json::json!({ "changed": fields, "done": response.status().is_success() }),
+    );
+    response
 }
 
 #[derive(Deserialize)]
@@ -264,12 +274,21 @@ pub async fn password(
         _ => return refused(StatusCode::BAD_REQUEST, common::SETTINGS_INVALID, "The action is \"show\", \"random\" or \"set\""),
     };
     let show = matches!(request, SettingsRequest::ShowPassword);
-    match ask(&state, &host_id, request, &admin.username).await {
+    let response = match ask(&state, &host_id, request, &admin.username).await {
         Ok(Answer { password: Some(SecretString(password)), .. }) if show => not_stored(Json(serde_json::json!({ "password": password }))),
         Ok(_) if show => refused(StatusCode::BAD_GATEWAY, common::SETTINGS_FAILED, "That computer did not say its password"),
         Ok(answer) => settings_response(answer),
         Err(response) => response,
-    }
+    };
+    // The action only, never the password.
+    state.audit.action(
+        &admin.user_id,
+        &admin.username,
+        crate::audit::kind::HOST_SETTINGS,
+        Some(&host_id),
+        serde_json::json!({ "access_password": form.action, "done": response.status().is_success() }),
+    );
+    response
 }
 
 #[cfg(test)]

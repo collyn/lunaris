@@ -406,6 +406,9 @@ pub async fn setup_bridge_session(
     source: Option<crate::connector::Target>,
     // The codecs the client says it decodes; None from older clients.
     decode_codecs: Option<Vec<String>>,
+    // A guest who may only watch (an invite link): nothing of the viewer
+    // reaches this computer.
+    view_only: bool,
 ) -> Result<Arc<BridgeSession>> {
     info!("Media library active: host cursor visible by default (toggle with Ctrl+Alt+Shift+N)");
     // Do NOT hide host cursor by default — keeping cursor visible ensures:
@@ -1075,13 +1078,15 @@ pub async fn setup_bridge_session(
         }
     } else {
         drop(source_clipboard_rx);
-        match crate::share::attach(&peer_connection, agent_config.allow_clipboard).await {
+        match crate::share::attach(&peer_connection, agent_config.allow_clipboard && !view_only).await {
             Ok(tasks) => spawned_tasks.extend(tasks),
             Err(e) => warn!("Clipboard channel unavailable: {}", e),
         }
-        // Game controllers (gamepad.rs).
-        if let Err(e) = crate::gamepad::attach(&peer_connection).await {
-            warn!("Controller channel unavailable: {}", e);
+        // Game controllers (gamepad.rs): not for a guest who only watches.
+        if !view_only {
+            if let Err(e) = crate::gamepad::attach(&peer_connection).await {
+                warn!("Controller channel unavailable: {}", e);
+            }
         }
     }
 
@@ -1218,7 +1223,7 @@ pub async fn setup_bridge_session(
     // The viewer's input is for the computer shown: with a connector as the
     // source it must never reach this one (the connectors do not take input
     // yet, so it is dropped).
-    let no_local_input = from_connector || std::env::var_os(crate::connector::media::TEST_NO_LOCAL_INPUT_ENV).is_some();
+    let no_local_input = from_connector || view_only || std::env::var_os(crate::connector::media::TEST_NO_LOCAL_INPUT_ENV).is_some();
     let local_injector = if no_local_input { None } else { lunaris_media::input::InputInjector::new() };
     if let Some(injector) = local_injector {
         // Absolute moves land on the screen this viewer watches (the id its
@@ -1228,6 +1233,24 @@ pub async fn setup_bridge_session(
         // Windows: the USB mouse the viewer may turn on (game_mouse.rs).
         crate::game_mouse::init();
         let injector = std::sync::Arc::new(injector);
+        // Linux: wake the screen. A laptop on its lock screen switches the
+        // screen off to save power, and the capture then has nothing to show:
+        // the viewer saw black until it sent a key itself and connected
+        // again (the capture waits a few seconds for a screen to light up).
+        // A pointer nudge there and back moves nothing; it is sent once the
+        // compositor has had time to pick up this session's new input device.
+        #[cfg(target_os = "linux")]
+        {
+            let waker = injector.clone();
+            std::thread::spawn(move || {
+                for wait in [500u64, 1000] {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                    waker.move_mouse_relative(1, 0);
+                    waker.move_mouse_relative(-1, 0);
+                    waker.flush();
+                }
+            });
+        }
         let injector_clone = injector.clone();
         // The keys the viewer holds, let go when its input ends (below).
         let held_keys = std::sync::Arc::new(HeldKeys::default());
@@ -1274,6 +1297,8 @@ pub async fn setup_bridge_session(
             .expect("Failed to spawn keyboard input thread");
     } else if from_connector {
         info!("Showing another computer through a connector: the viewer's input is not injected here");
+    } else if view_only {
+        info!("A guest who may only watch: the viewer's input is not injected here");
     } else {
         error!(
             "InputInjector: no input backend available — remote mouse/keyboard disabled. \

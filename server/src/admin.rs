@@ -193,6 +193,7 @@ pub async fn create_user(
         })?;
 
     info!("Admin created user: {}", payload.username);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::USER_CREATED, None, serde_json::json!({ "target": payload.username, "role": role }));
 
     let user_info = fetch_user_info(&state.db, &user_id).await?.unwrap();
 
@@ -320,6 +321,21 @@ pub async fn update_user(
 
     let user_info = fetch_user_info(&state.db, &user_id).await?.unwrap();
 
+    let mut changes = serde_json::json!({ "target": user_info.username });
+    if let Some(role) = &payload.role {
+        changes["role"] = serde_json::json!(role);
+    }
+    if let Some(active) = payload.is_active {
+        changes["active"] = serde_json::json!(active);
+    }
+    if payload.password.is_some() {
+        changes["new_password"] = serde_json::json!(true);
+    }
+    if payload.group_ids.is_some() {
+        changes["groups"] = serde_json::json!(user_info.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+    }
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::USER_CHANGED, None, changes);
+
     Ok((StatusCode::OK, Json(user_info)))
 }
 
@@ -387,6 +403,11 @@ pub async fn delete_user(
     if user_id == _admin.user_id {
         return Err(own_account_refused());
     }
+    let target: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| db_failed(e, "Failed to delete user"))?;
     // In one transaction, undone when no active administrator would be left
     // (writes first: concurrent deletions are serialized).
     let fail = |e| db_failed(e, "Failed to delete user");
@@ -416,6 +437,7 @@ pub async fn delete_user(
 
     state.close_user_connections(&user_id);
     info!("Admin deleted user: {}", user_id);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::USER_DELETED, None, serde_json::json!({ "target": target, "target_id": user_id }));
 
     Ok(StatusCode::OK)
 }
@@ -432,6 +454,7 @@ pub async fn logout_all(
         (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal Database Error" })))
     })?;
     info!("User {} signed out everywhere", user.username);
+    state.audit.action(&user.user_id, &user.username, crate::audit::kind::SIGNED_OUT_EVERYWHERE, None, serde_json::Value::Null);
     Ok(Json(serde_json::json!({ "signed_out": true })))
 }
 
@@ -475,6 +498,7 @@ pub async fn reset_host_key(
     // The agent connected now proved the old key: it goes too.
     crate::signaling::disconnect_agent(&state, &host_id).await;
     info!("Admin {} reset the agent key of host {}", admin.username, host_id);
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::HOST_KEY_RESET, Some(&host_id), serde_json::Value::Null);
     Ok(StatusCode::OK)
 }
 
@@ -596,6 +620,7 @@ pub async fn create_group(
     })?;
 
     info!("Admin created group: {}", payload.name);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::GROUP_CREATED, None, serde_json::json!({ "group": payload.name }));
 
     Ok((
         StatusCode::CREATED,
@@ -733,6 +758,25 @@ pub async fn update_group(
     }
 
     info!("Admin updated group: {}", group_id);
+    {
+        let name: Option<String> = sqlx::query_scalar("SELECT name FROM groups WHERE id = ?")
+            .bind(&group_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+        let mut changes = serde_json::json!({ "group": name });
+        if payload.name.is_some() {
+            changes["renamed"] = serde_json::json!(true);
+        }
+        if let Some(users) = &payload.user_ids {
+            changes["members"] = serde_json::json!(users.len());
+        }
+        if let Some(hosts) = &payload.host_ids {
+            changes["computers"] = serde_json::json!(hosts.len());
+        }
+        state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::GROUP_CHANGED, None, changes);
+    }
     if payload.user_ids.is_some() || payload.host_ids.is_some() {
         // Members or computers left the group: what they lost ends now.
         crate::signaling::end_sessions_without_access(&state).await;
@@ -796,6 +840,12 @@ pub async fn delete_group(
     State(state): State<Arc<SignalingState>>,
     Path(group_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let group_name: Option<String> = sqlx::query_scalar("SELECT name FROM groups WHERE id = ?")
+        .bind(&group_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten();
     // Check group exists
     let existing: Option<String> = sqlx::query_scalar("SELECT id FROM groups WHERE id = ?")
         .bind(&group_id)
@@ -854,6 +904,7 @@ pub async fn delete_group(
         })?;
 
     info!("Admin deleted group: {}", group_id);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::GROUP_DELETED, None, serde_json::json!({ "group": group_name }));
     crate::signaling::end_sessions_without_access(&state).await;
 
     Ok(StatusCode::OK)
@@ -972,6 +1023,7 @@ pub async fn create_turn_server(
     })?;
 
     info!("Admin added TURN server: {}", payload.urls);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_added": payload.urls }));
 
     Ok((
         StatusCode::CREATED,
@@ -1024,6 +1076,7 @@ pub async fn delete_turn_server(
         })?;
 
     info!("Admin deleted TURN server: {}", server_id);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_removed": server_id }));
 
     Ok(StatusCode::OK)
 }

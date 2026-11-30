@@ -140,6 +140,12 @@ pub struct AgentConfig {
     /// this computer, never from the server).
     #[serde(default = "default_true")]
     pub allow_server_update: bool,
+    /// The people who may use this computer through the server may restart
+    /// it (or only the agent) from the web (restart.rs). On by default;
+    /// `lunaris-agent set server-restart deny` turns it off (only on this
+    /// computer, never from the server).
+    #[serde(default = "default_true")]
+    pub allow_server_restart: bool,
 }
 
 fn default_wayland_capture() -> String {

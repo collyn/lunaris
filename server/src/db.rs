@@ -254,6 +254,12 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         ("agent_game_mouse", "ALTER TABLE hosts ADD COLUMN agent_game_mouse TEXT;"),
         // Whether it can be updated from the web (host_update.rs): 1, 0, or NULL (not said).
         ("agent_remote_update", "ALTER TABLE hosts ADD COLUMN agent_remote_update INTEGER;"),
+        // Its network cards (JSON of common::NetInterface), to wake it (wake.rs).
+        ("interfaces", "ALTER TABLE hosts ADD COLUMN interfaces TEXT;"),
+        // Whether it can be restarted from the web (host_restart.rs): 1, 0, or NULL (not said).
+        ("agent_remote_restart", "ALTER TABLE hosts ADD COLUMN agent_remote_restart INTEGER;"),
+        // Whether its agent takes guests' sessions as asked (invites.rs): 1, or NULL.
+        ("agent_guests", "ALTER TABLE hosts ADD COLUMN agent_guests INTEGER;"),
     ] {
         if !columns.iter().any(|c| c == column) {
             sqlx::query(add).execute(&pool).await?;
@@ -385,6 +391,65 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
     )
     .execute(&pool)
     .await?;
+
+    // Invite links (invites.rs): only the token's SHA-256 (hex) is kept;
+    // times in Unix seconds. A guest who opened one: `invite_guests`.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS invites (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            host_id TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            allow_control INTEGER NOT NULL,
+            ask_first INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            max_uses INTEGER NOT NULL,
+            uses INTEGER NOT NULL DEFAULT 0,
+            revoked INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS invite_guests (
+            id TEXT PRIMARY KEY,
+            invite_id TEXT NOT NULL REFERENCES invites(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );",
+    )
+    .execute(&pool)
+    .await?;
+
+    // The access log (audit.rs): sign-ins, sessions, file transfers and
+    // administrators' changes. Names are copied into each row so it still
+    // reads right after a user or computer is renamed or removed; `at` in
+    // Unix milliseconds, `detail` JSON.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            user_id TEXT,
+            username TEXT,
+            host_id TEXT,
+            host_name TEXT,
+            ip TEXT,
+            detail TEXT
+        );",
+    )
+    .execute(&pool)
+    .await?;
+    for index in [
+        "CREATE INDEX IF NOT EXISTS audit_events_at ON audit_events (at);",
+        "CREATE INDEX IF NOT EXISTS audit_events_host ON audit_events (host_id, id);",
+        "CREATE INDEX IF NOT EXISTS audit_events_user ON audit_events (user_id, id);",
+        "CREATE INDEX IF NOT EXISTS audit_events_kind ON audit_events (kind, id);",
+    ] {
+        sqlx::query(index).execute(&pool).await?;
+    }
 
     // The server's own settings changed on its web page (key, value): the
     // server gateway's switch and its computer id (gateway.rs).

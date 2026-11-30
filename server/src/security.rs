@@ -433,6 +433,10 @@ pub async fn user_status(db: &SqlitePool, user_id: &str) -> Result<Option<(Strin
 /// Which hosts `user_id` may use: admins all of them, others the hosts of
 /// their groups.
 pub async fn host_access(db: &SqlitePool, user_id: &str) -> Result<HostAccess, sqlx::Error> {
+    // A guest of an invite link: its one computer, while the invite holds.
+    if crate::invites::is_guest(user_id) {
+        return crate::invites::guest_access(db, user_id).await;
+    }
     match user_status(db, user_id).await? {
         Some((_, false)) | None => Ok(HostAccess::None),
         Some((role, true)) if role == "admin" => Ok(HostAccess::All),

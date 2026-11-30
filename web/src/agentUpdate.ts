@@ -15,6 +15,10 @@ export interface AgentBuild {
    *  it installs a signed release by itself and its computer allows it.
    *  Absent from agents before 0.8.3. */
   remote_update?: boolean;
+  /** It can be restarted from the session (server/src/host_restart.rs). */
+  remote_restart?: boolean;
+  /** It takes invite links' guests as asked (server/src/invites.rs). */
+  guests?: boolean;
 }
 
 /** Whether "Update now" is offered: an older agent that says it can, online. */

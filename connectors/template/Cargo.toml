@@ -2,7 +2,7 @@
 name = "connector-template"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "AGPL-3.0-or-later"
 description = "A minimal external Lunaris connector: plays a recorded test pattern and exercises every message of the protocol"
 publish = false
 

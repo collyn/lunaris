@@ -43,6 +43,8 @@ pub enum SettingKey {
     LegacyDirect,
     /// The server's administrators may update this agent from the web: allow|deny
     ServerUpdate,
+    /// People who may use this computer may restart it from the web: allow|deny
+    ServerRestart,
     /// The access password: `random`, or `-` to read it from stdin
     Password,
     /// This computer's name on the server
@@ -113,6 +115,10 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
         }
         SettingKey::ServerUpdate => {
             config.allow_server_update = on_off(value)?;
+            return Ok(());
+        }
+        SettingKey::ServerRestart => {
+            config.allow_server_restart = on_off(value)?;
             return Ok(());
         }
         SettingKey::LegacyDirect => {
@@ -287,6 +293,10 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
         "Server updates:  {}",
         if config.allow_server_update { "allowed (the server's administrators may update this agent to a signed release; `set server-update deny`)" } else { "not allowed (`set server-update allow`)" }
     );
+    println!(
+        "Server restarts: {}",
+        if config.allow_server_restart { "allowed (people who may use this computer may restart it from the web; `set server-restart deny`)" } else { "not allowed (`set server-restart allow`)" }
+    );
     if !config.sources.is_empty() {
         println!("Sources:         {} computer(s) of other types reached through this one", config.sources.len());
     }
@@ -378,6 +388,9 @@ mod tests {
         assert!(!c.allow_server_update);
         apply(&mut c, SettingKey::ServerUpdate, "allow", no_stdin).unwrap();
         assert!(c.allow_server_update);
+        assert!(c.allow_server_restart, "on by default");
+        apply(&mut c, SettingKey::ServerRestart, "deny", no_stdin).unwrap();
+        assert!(!c.allow_server_restart);
     }
 
     #[test]

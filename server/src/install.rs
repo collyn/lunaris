@@ -132,6 +132,7 @@ pub async fn create_token(
         .await
         .map_err(db_error)?;
     info!("Admin {} created install token {} ({})", admin.username, id, if label.is_empty() { "no label" } else { &label });
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::INSTALL_TOKEN_CREATED, None, serde_json::json!({ "token_id": id, "label": label }));
     let mut body = token_json(row);
     // (Shown again only through `token_command`.)
     body["token"] = serde_json::Value::String(token);
@@ -307,6 +308,7 @@ pub async fn revoke_token(
         return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Install token not found" }))));
     }
     info!("Admin {} revoked install token {}", admin.username, id);
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::INSTALL_TOKEN_REVOKED, None, serde_json::json!({ "token_id": id }));
     Ok(StatusCode::NO_CONTENT)
 }
 
