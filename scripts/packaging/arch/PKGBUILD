@@ -8,12 +8,12 @@
 
 pkgbase=lunaris
 pkgname=(lunaris-agent lunaris-approval-helper lunaris-client)
-pkgver=0.8.10
+pkgver=0.8.11
 pkgrel=1
 pkgdesc="Low-latency remote desktop"
 arch=(x86_64)
 url="https://github.com/collyn/lunaris"
-license=(GPL-3.0-or-later)
+license=(AGPL-3.0-or-later)
 makedepends=(rust clang cmake meson ninja nasm git pkgconf
              qt6-base qt6-declarative qt6-multimedia
              pipewire libpipewire libva libdrm opus alsa-lib openssl

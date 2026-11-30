@@ -13,9 +13,9 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.8.10"
+version = "0.8.11"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "AGPL-3.0-or-later"
 
 [profile.release]
 opt-level = 3
