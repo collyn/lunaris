@@ -2,7 +2,7 @@
   "name": "web",
   "private": true,
   "version": "0.0.0",
-  "license": "GPL-3.0-or-later",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -23,7 +23,11 @@
     "test:agent-update": "node --test tests/agentUpdate.test.ts",
     "test:game-mouse": "node --test tests/gameMouse.test.ts",
     "test:chat": "node --test tests/chat.test.ts",
-    "test:page-locks": "node --test tests/pageLocks.test.ts"
+    "test:page-locks": "node --test tests/pageLocks.test.ts",
+    "test:audit": "node --test tests/audit.test.ts",
+    "test:restart": "node --test tests/restartWait.test.ts",
+    "test:invite": "node --test tests/invite.test.ts",
+    "test:quality": "node --test tests/quality.test.ts"
   },
   "dependencies": {
     "react": "^19.2.6",

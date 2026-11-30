@@ -206,6 +206,13 @@ fn sign(
     )
 }
 
+/// A guest's token (invites.rs): subject `invite:<invite>:<guest>`, the
+/// guest's name, the one computer, until the invite ends.
+pub fn create_guest_jwt(subject: &str, name: &str, host_id: &str, until_unix: i64) -> Result<String, jsonwebtoken::errors::Error> {
+    let left = (until_unix - chrono::Utc::now().timestamp()).max(60);
+    sign(subject, name, "guest", 0, chrono::Duration::seconds(left), Some((host_id.to_string(), None)))
+}
+
 pub fn verify_jwt(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
     let token_data = decode::<Claims>(
         token,
@@ -231,6 +238,12 @@ pub enum SessionCheck {
 
 /// Whether the session `claims` stand for is still good.
 pub async fn check_session(db: &sqlx::SqlitePool, claims: &Claims) -> Result<SessionCheck, sqlx::Error> {
+    // A guest (invites.rs): good while its invite lets it use its computer.
+    if crate::invites::is_guest(&claims.sub) {
+        let host = claims.host.as_deref().unwrap_or("");
+        let ok = !host.is_empty() && crate::invites::guest_access(db, &claims.sub).await?.allows(host);
+        return Ok(if ok { SessionCheck::Ok("guest".into()) } else { SessionCheck::Revoked });
+    }
     let row: Option<(String, i64, i64)> =
         sqlx::query_as("SELECT COALESCE(role, 'user'), is_active, token_version FROM users WHERE id = ?")
             .bind(&claims.sub)

@@ -244,6 +244,8 @@ pub fn from_direct_client(sig: SignalingMessage, conn_id: &str) -> Option<Signal
             decode_codecs,
             ice_servers: None,
             requester: None,
+            view_only: false,
+            ask_first: false,
         }),
         RequestFileSession { source_id, .. } => Some(IncomingFileSession {
             client_id: conn_id.to_string(),

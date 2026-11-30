@@ -5704,3 +5704,207 @@ select option:disabled { color: var(--text-subtle); }
 @media (max-width: 640px) {
   .chat-panel { right: 8px; left: 8px; width: auto; bottom: 64px; height: min(420px, calc(100% - 128px)); }
 }
+
+/* ---- Access log (AdminAuditLog.tsx) ------------------------------------- */
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+.audit-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 13px;
+  color: var(--text-muted);
+  min-width: 11rem;
+}
+.audit-filters select {
+  padding: 0.45rem 0.6rem;
+  font-size: 0.9rem;
+}
+.audit-table td {
+  font-size: 0.88rem;
+  vertical-align: top;
+}
+.audit-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.audit-ip {
+  font-family: monospace;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.audit-table tr.audit-warning td {
+  color: var(--danger);
+}
+.audit-more {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0;
+  min-height: 2.5rem;
+}
+.audit-retention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.8rem;
+  margin-top: 0.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+.audit-retention label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.audit-retention input {
+  width: 6rem;
+  padding: 0.4rem 0.5rem;
+}
+.audit-retention small {
+  flex-basis: 100%;
+  font-size: 0.8rem;
+}
+.audit-retention-note {
+  font-size: 0.85rem;
+}
+
+/* ---- Wake-on-LAN on a card (App.tsx wakeHost) ---------------------------- */
+.host-card-wake {
+  padding: 0.45rem 0.9rem;
+  font-size: 0.85rem;
+}
+.wake-note {
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+/* ---- Restart from the session (StreamPlayer askRestart) ------------------ */
+.stream-restart-note {
+  font-size: 0.8rem;
+  color: #f87171;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Invite links (InviteDialog.tsx, GuestPage.tsx) ---------------------- */
+.invite-dialog { max-width: 560px; }
+.invite-intro { color: var(--text-muted); font-size: 0.9rem; line-height: 1.55; margin: 0 0 0.75rem; }
+.invite-form { display: flex; flex-direction: column; gap: 0.75rem; }
+.invite-form label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 13px; color: var(--text-muted); }
+.invite-form input.admin-select, .invite-form select { padding: 0.5rem 0.6rem; font-size: 0.9rem; }
+.invite-row { display: flex; gap: 0.75rem; }
+.invite-row label { flex: 1; }
+.invite-form label.invite-check { flex-direction: row; align-items: flex-start; gap: 0.5rem; color: var(--text-strong); font-size: 0.9rem; }
+.invite-check input { margin-top: 0.2rem; }
+.invite-warn { color: var(--danger); font-size: 0.8rem; }
+.invite-link-box { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: center; }
+.invite-link-box input { padding: 0.55rem 0.6rem; font-family: monospace; font-size: 0.82rem; background: var(--surface); color: var(--text-strong); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.invite-link-box small { grid-column: 1 / -1; color: var(--text-muted); font-size: 0.8rem; }
+.invite-link-box .btn-secondary { grid-column: 1 / -1; justify-self: start; }
+.invite-list { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 0.75rem; }
+.invite-list-title { font-weight: 600; margin-bottom: 0.5rem; }
+.invite-item { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.45rem 0; }
+.invite-item-name { font-size: 0.9rem; color: var(--text-strong); }
+.invite-item-sub { font-size: 0.8rem; color: var(--text-muted); }
+.guest-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+.invite-hint { color: var(--text-muted); font-size: 0.8rem; }
+
+/* ---- Simple stream bar (SimpleToolbar.tsx, uiMode.ts) -------------------- */
+.simple-bar { display: flex; align-items: center; gap: 0.25rem; }
+.simple-bar-host { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0 0.35rem 0 0.15rem; max-width: 16rem; white-space: nowrap; }
+.simple-bar-dot { width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--ink-rgb) / 0.35); flex-shrink: 0; }
+.simple-bar-dot.on { background: #22c55e; }
+.simple-bar-name { font-weight: 600; font-size: 0.875rem; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
+.simple-bar-link { font-size: 0.78rem; color: var(--text-muted); }
+.simple-btn {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  height: 32px; padding: 0 0.65rem;
+  border: none; border-radius: 8px; background: none;
+  color: var(--text-strong); font: inherit; font-size: 0.84rem; font-weight: 500;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.simple-btn svg { flex-shrink: 0; }
+.simple-btn:hover { background: rgb(var(--ink-rgb) / 0.06); color: var(--accent-cyan); }
+.simple-btn.active { background: rgb(var(--accent-rgb) / 0.15); color: var(--accent-cyan); }
+.simple-btn:focus-visible, .simple-icon:focus-visible, .simple-quality-option:focus-visible, .simple-link:focus-visible, .stream-mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.simple-btn .chat-badge {
+  position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff; font-size: 0.65rem; font-weight: 700; line-height: 16px; text-align: center;
+}
+.simple-icon { width: 32px; height: 32px; flex-shrink: 0; }
+.simple-end { background: var(--danger); color: #fff; font-weight: 600; }
+.simple-end:hover { background: #b91c1c; color: #fff; }
+.simple-menu { min-width: 240px; }
+.simple-more { left: auto; right: 0; transform: none; min-width: 270px; }
+.simple-menu-title { padding: 4px 10px 6px; font-size: 0.78rem; color: var(--text-muted); }
+.simple-menu-sep { height: 1px; margin: 4px 6px; background: rgb(var(--ink-rgb) / 0.1); }
+.simple-check { color: var(--accent-cyan); font-weight: 700; }
+.simple-quality { min-width: 320px; gap: 6px; padding: 10px; }
+.simple-quality-list { display: flex; flex-direction: column; gap: 6px; }
+.simple-quality-option {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%;
+  padding: 10px; border-radius: 10px; text-align: left; cursor: pointer;
+  border: 1px solid rgb(var(--ink-rgb) / 0.12); background: none; color: var(--text-strong); font: inherit; font-size: 0.85rem;
+}
+.simple-quality-option:hover { background: rgb(var(--ink-rgb) / 0.05); }
+.simple-quality-option.on { border-color: var(--accent-cyan); background: rgb(var(--accent-rgb) / 0.12); }
+.simple-quality-name { font-weight: 600; }
+.simple-radio { flex-shrink: 0; margin-top: 2px; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; border: 2px solid rgb(var(--ink-rgb) / 0.45); }
+.simple-quality-option.on .simple-radio { border: 5px solid var(--accent-cyan); }
+.simple-link { margin-top: 2px; padding: 6px 4px; border: none; background: none; color: var(--accent-cyan); font: inherit; font-size: 0.8rem; text-align: left; cursor: pointer; }
+.simple-link:hover { text-decoration: underline; }
+.stream-mode-btn {
+  flex-shrink: 0; height: 28px; padding: 0 0.6rem; border-radius: 6px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.15); background: none; color: var(--text-strong);
+  font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+}
+.stream-mode-btn:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+@media (max-width: 1100px) {
+  .simple-bar-link { display: none; }
+  .simple-btn span:not(.chat-badge) { display: none; }
+  .simple-btn { padding: 0 0.5rem; }
+  .simple-btn.simple-end span:not(.chat-badge) { display: inline; }
+}
+
+/* The pages under "Administration" (App.tsx isAdminTab). */
+.admin-sub-tabs { margin-top: -1.5rem; margin-bottom: 1.75rem; border-bottom-color: transparent; }
+.admin-sub-tabs .nav-tab { padding: 0.5rem 0.9rem; font-size: 13px; }
+
+/* Simple / Advanced switch in the top bar (uiMode.ts). */
+.mode-switch { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--border); border-radius: 10px; background: rgb(var(--ink-rgb) / 0.04); }
+.mode-switch button { padding: 6px 12px; border: none; border-radius: 7px; background: none; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.mode-switch button.on { background: var(--surface); color: var(--text-strong); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15); }
+.mode-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mode-switch button { white-space: nowrap; }
+/* A phone: the switch gets a line of its own under the top bar. */
+@media (max-width: 720px) {
+  .navbar { height: auto; min-height: 56px; flex-wrap: wrap; row-gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  .nav-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+  .mode-switch { order: 99; flex: 1 0 100%; }
+  .mode-switch button { flex: 1; padding: 8px; }
+}
+.host-card.menu-open { overflow: visible; z-index: 30; }
+.simple-card-menu {
+  position: absolute; top: calc(100% - 14px); right: 12px; width: min(320px, calc(100% - 24px));
+  max-height: min(70vh, 520px); overflow-y: auto; z-index: 40;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+.simple-card-danger .method-option-name, .simple-card-danger .card-menu-icon { color: var(--danger); }
+
+/* Add computer, Simple mode (App.tsx simpleAdd). */
+.simple-add-steps { margin: 0 0 1rem; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 0.92rem; color: var(--text-strong); }
+.simple-add-steps li { display: flex; align-items: center; gap: 10px; }
+.simple-add-steps span { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.simple-add-other { margin-top: 1rem; padding: 0.75rem 0 0; width: 100%; border: none; border-top: 1px solid var(--border); background: none; color: var(--accent-cyan); font: inherit; font-size: 0.88rem; font-weight: 600; text-align: left; cursor: pointer; }
+.simple-add-other:hover { text-decoration: underline; }

@@ -159,6 +159,10 @@ windows = { version = "0.62", features = [
     "Win32_System_JobObjects",
     # main.rs: SetDefaultDllDirectories.
     "Win32_System_LibraryLoader",
+    # wake.rs: GetAdaptersAddresses (the network cards' MACs).
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_System_Memory",
     "Win32_System_RemoteDesktop",
     "Win32_System_Services",

@@ -61,6 +61,9 @@ pub struct HostInfo {
     /// said; left out when not known (agents from before this).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentBuild>,
+    /// Its network cards are known: it can be woken when off (Wake-on-LAN).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_wake: bool,
 }
 
 /// Adds a computer by address: the server connects to its agent (direct
@@ -651,6 +654,16 @@ pub enum SignalingMessage {
         /// host when the connection must be accepted there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requester: Option<String>,
+        /// A guest's session (an invite link) that may only watch: nothing
+        /// of the viewer reaches this computer (pointer, keys, clipboard,
+        /// controllers). Sent only to agents that say `guests`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        view_only: bool,
+        /// The person at the computer is asked first, whatever the agent's
+        /// `server_sessions` says (a guest's session). Sent only to agents
+        /// that say `guests`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ask_first: bool,
     },
     /// Client: a file-transfer connection to `host_id`, separate from any
     /// stream (agent/src/files.rs). Sent on its own signaling connection.
@@ -811,6 +824,78 @@ pub struct ChatFile {
 }
 
 /// Longest chat text (bytes), file name and file path the server passes on.
+/// A network card of a computer, as its agent says it (Wake-on-LAN).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NetInterface {
+    /// IPv4 address.
+    pub ip: String,
+    /// Length of the network prefix (24 for 255.255.255.0).
+    pub prefix: u8,
+    /// "aa:bb:cc:dd:ee:ff", lower case.
+    pub mac: String,
+}
+
+/// A MAC address from "aa:bb:cc:dd:ee:ff", "AA-BB-CC-DD-EE-FF" or
+/// "aabbccddeeff"; None for anything else, and for all-zero and broadcast
+/// (group) addresses, which no card has.
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let hex: String = text.trim().chars().filter(|c| *c != ':' && *c != '-').collect();
+    if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    for (i, byte) in mac.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    if mac == [0; 6] || mac[0] & 1 == 1 {
+        return None;
+    }
+    Some(mac)
+}
+
+/// "aa:bb:cc:dd:ee:ff".
+pub fn format_mac(mac: &[u8; 6]) -> String {
+    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// The Wake-on-LAN "magic packet" for `mac`: six 0xff, then the MAC 16 times.
+pub fn magic_packet(mac: &[u8; 6]) -> [u8; 102] {
+    let mut packet = [0xffu8; 102];
+    for i in 0..16 {
+        packet[6 + i * 6..12 + i * 6].copy_from_slice(mac);
+    }
+    packet
+}
+
+impl NetInterface {
+    /// The address and prefix, when they are a usable IPv4 network (a
+    /// prefix of 8 to 30: wider or narrower ones have no broadcast worth
+    /// sending to).
+    pub fn network(&self) -> Option<(std::net::Ipv4Addr, u8)> {
+        let ip: std::net::Ipv4Addr = self.ip.parse().ok()?;
+        (8..=30).contains(&self.prefix).then_some((ip, self.prefix))
+    }
+
+    /// The broadcast address of this card's network.
+    pub fn broadcast(&self) -> Option<std::net::Ipv4Addr> {
+        let (ip, prefix) = self.network()?;
+        let mask = u32::MAX << (32 - prefix);
+        Some(std::net::Ipv4Addr::from(u32::from(ip) | !mask))
+    }
+
+    /// Whether `other` is on the same network as this card.
+    pub fn same_network(&self, other: &NetInterface) -> bool {
+        match (self.network(), other.network()) {
+            (Some((a, pa)), Some((b, pb))) => {
+                let prefix = pa.min(pb);
+                let mask = u32::MAX << (32 - prefix);
+                u32::from(a) & mask == u32::from(b) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
 pub const CHAT_MAX_TEXT: usize = 4000;
 pub const CHAT_MAX_FILE_NAME: usize = 255;
 pub const CHAT_MAX_FILE_PATH: usize = 1024;
@@ -872,7 +957,29 @@ pub struct AgentBuild {
     /// here and the computer allows it. Absent from agents before 0.8.3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_update: Option<bool>,
+    /// The computer (or this agent) can be restarted from the web
+    /// (`ServerToAgentMessage::Restart`) and allows it. Absent from agents
+    /// before 0.8.11.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_restart: Option<bool>,
+    /// It takes guests' sessions as asked (`IncomingSession` `view_only`,
+    /// `ask_first`). Absent from agents before 0.8.11, which would let a
+    /// view-only guest control the computer: they are not offered invites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guests: Option<bool>,
 }
+
+/// `ServerToAgentMessage::Restart.what`: the whole computer.
+pub const RESTART_COMPUTER: &str = "computer";
+/// `ServerToAgentMessage::Restart.what`: only the agent.
+pub const RESTART_AGENT: &str = "agent";
+/// `RestartAnswer.code`: the person at the computer turned it off
+/// (`lunaris-agent set server-restart deny`).
+pub const RESTART_NOT_ALLOWED: &str = "not_allowed";
+/// `RestartAnswer.code`: the restart could not be started there.
+pub const RESTART_FAILED: &str = "failed";
+/// `RestartAnswer.code`: not one of the `RESTART_*` targets.
+pub const RESTART_INVALID: &str = "invalid";
 
 /// `UpdateAnswer.code`: this agent cannot install an update by itself (how
 /// it was installed, or what it runs as): the update command is run there.
@@ -938,6 +1045,12 @@ pub enum AgentMessage {
         /// out by agents from before this.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         build: Option<AgentBuild>,
+        /// This computer's network cards (address, prefix, MAC), so it can
+        /// be woken up when it is off (Wake-on-LAN). An agent that says
+        /// them also takes `ServerToAgentMessage::Wake`. Left out by agents
+        /// from before this.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        interfaces: Vec<NetInterface>,
     },
     /// The answer to `ServerToAgentMessage::ChangeSource`.
     SourceChanged {
@@ -965,6 +1078,16 @@ pub enum AgentMessage {
         settings: Option<AgentSettingsMsg>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretString>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+    },
+    /// The answer to `ServerToAgentMessage::Restart`, once: without `error`
+    /// the restart starts within a few seconds; with it, nothing happens
+    /// (`code`: the `RESTART_*` values).
+    RestartAnswer {
+        request_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1010,6 +1133,28 @@ pub enum ServerToAgentMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requester: Option<String>,
     },
+    /// Restart the computer (`RESTART_COMPUTER`) or only the agent
+    /// (`RESTART_AGENT`); answered with `AgentMessage::RestartAnswer`
+    /// before it happens. Agents that do not say `remote_restart` in their
+    /// `AgentBuild` are not sent this.
+    Restart {
+        request_id: String,
+        what: String,
+        /// Who asked (user name), for the agent's log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester: Option<String>,
+    },
+    /// Send Wake-on-LAN packets for these MACs ("aa:bb:cc:dd:ee:ff") on
+    /// this computer's own networks: another computer there is off. The
+    /// agent picks where to send (its networks' broadcast addresses), never
+    /// the server; nothing is answered. Agents that do not say their
+    /// `interfaces` are not sent this.
+    Wake {
+        macs: Vec<String>,
+        /// Who asked (user name), for the agent's log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester: Option<String>,
+    },
     /// Update this agent to release `version` ("0.8.3"); answered with
     /// `AgentMessage::UpdateAnswer`. The agent downloads the release from
     /// the project's GitHub releases only and installs it only when the
@@ -1023,6 +1168,11 @@ pub enum ServerToAgentMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requester: Option<String>,
     },
+}
+
+impl ServerToAgentMessage {
+    /// The most MACs one `Wake` names.
+    pub const MAX_WAKE_MACS: usize = 8;
 }
 
 // Message from Client to Server via WebSocket
@@ -1042,6 +1192,33 @@ pub enum ServerToClientMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macs_and_magic_packets() {
+        assert_eq!(parse_mac("AA-bb-CC-dd-EE-f0"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0]));
+        assert_eq!(parse_mac(" 001122334455 "), Some([0, 0x11, 0x22, 0x33, 0x44, 0x55]));
+        for bad in ["", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01", "aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:gg", "aa:bb:cc:dd:ee:ff:00"] {
+            assert_eq!(parse_mac(bad), None, "{bad}");
+        }
+        let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0];
+        assert_eq!(format_mac(&mac), "aa:bb:cc:dd:ee:f0");
+        let p = magic_packet(&mac);
+        assert_eq!(&p[..6], &[0xff; 6]);
+        assert!(p[6..].chunks(6).all(|c| c == mac));
+    }
+
+    #[test]
+    fn networks_of_cards() {
+        let card = |ip: &str, prefix: u8| NetInterface { ip: ip.into(), prefix, mac: "aa:bb:cc:dd:ee:f0".into() };
+        assert_eq!(card("192.168.10.45", 24).broadcast(), Some("192.168.10.255".parse().unwrap()));
+        assert_eq!(card("10.1.2.3", 16).broadcast(), Some("10.1.255.255".parse().unwrap()));
+        assert_eq!(card("10.1.2.3", 32).broadcast(), None);
+        assert_eq!(card("fe80::1", 64).broadcast(), None);
+        assert!(card("192.168.10.45", 24).same_network(&card("192.168.10.7", 24)));
+        assert!(!card("192.168.10.45", 24).same_network(&card("192.168.11.7", 24)));
+        // The wider prefix decides.
+        assert!(card("10.1.2.3", 16).same_network(&card("10.1.9.9", 24)));
+    }
 
     #[test]
     fn the_group_of_a_source_is_a_short_plain_word() {

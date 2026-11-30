@@ -16,6 +16,9 @@ import { AdminUsers } from './components/AdminUsers';
 import { AdminGroups } from './components/AdminGroups';
 import { AdminTurnServers } from './components/AdminTurnServers';
 import { AdminInstallAgents } from './components/AdminInstallAgents';
+import { AdminAuditLog } from './components/AdminAuditLog';
+import { InviteDialog } from './components/InviteDialog';
+import { readUiMode, saveUiMode, type UiMode } from './uiMode';
 import { AccountSecurity } from './components/AccountSecurity';
 import { isCompleteTotp, isPlausibleRecoveryCode, normalizeRecoveryInput, normalizeTotpInput, parseLoginAnswer, type LoginAnswer } from './mfa';
 import FileManager from './components/FileManager';
@@ -61,7 +64,12 @@ interface Host {
   /** What its agent is (version, OS, how it was installed), as it last
    *  said; not there for agents from before 0.7.7. */
   agent?: AgentBuild;
+  /** Its network cards are known: it can be woken when off (server/src/wake.rs). */
+  can_wake?: boolean;
 }
+
+/** Its agent takes invite links' guests (server/src/invites.rs). */
+const takesGuests = (host: Host) => host.agent?.guests === true && !host.gateway && !host.address;
 
 /** One field of a connector's form ("kind": text, port, secret, or choice:
  *  one of `options`). */
@@ -159,6 +167,7 @@ const ICON_CHEVRON = cardIcon(<polyline points="6 9 12 15 18 9" />, 14);
 const ICON_STAR = cardIcon(<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />);
 const ICON_UPDATE = cardIcon(<><path d="M12 19V5" /><polyline points="5 12 12 5 19 12" /></>);
 const ICON_MORE = cardIcon(<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>);
+const ICON_INVITE = cardIcon(<><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>);
 const ICON_KEY = cardIcon(<><circle cx="7.5" cy="15.5" r="4.5" /><path d="M10.7 12.3 21 2M16 7l3 3M18 5l2 2" /></>);
 const ICON_INFO = cardIcon(<><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></>, 18);
 
@@ -330,7 +339,20 @@ function App() {
 
   // Admin State
   const [userRole, setUserRole] = useState<string | null>(localStorage.getItem('lunaris_role'));
-  const [activeTab, setActiveTab] = useState<'devices' | 'users' | 'groups' | 'turn_servers' | 'install_tokens' | 'server'>('devices');
+  // Simple or Advanced page (uiMode.ts), per user on this browser.
+  const [uiMode, setUiModeState] = useState<UiMode>(() => readUiMode(localStorage, localStorage.getItem('lunaris_username'), localStorage.getItem('lunaris_role')));
+  useEffect(() => { setUiModeState(readUiMode(localStorage, username, userRole)); }, [username, userRole]);
+  const setUiMode = (mode: UiMode) => { saveUiMode(localStorage, username, mode); setUiModeState(mode); };
+  const simple = uiMode === 'simple';
+  const [activeTab, setActiveTabState] = useState<'devices' | 'users' | 'groups' | 'turn_servers' | 'install_tokens' | 'audit' | 'server'>('devices');
+  // The administration pages sit under one "Administration" tab; the last
+  // one opened is where it opens again.
+  const [lastAdminTab, setLastAdminTab] = useState<'users' | 'groups' | 'turn_servers' | 'install_tokens' | 'audit' | 'server'>('users');
+  const isAdminTab = activeTab !== 'devices';
+  const setActiveTab = (tab: typeof activeTab) => {
+    setActiveTabState(tab);
+    if (tab !== 'devices') setLastAdminTab(tab);
+  };
   // The update banner's "How to update": the Server page scrolls to its steps.
   const [serverFocusUpdate, setServerFocusUpdate] = useState(0);
   // A newer Lunaris for administrators: a notice on every page and a dot on the Server tab.
@@ -883,6 +905,8 @@ function App() {
   // token and one command; administrators) or, when it already runs one, by
   // its address. One dialog for both (it used to be a page of its own too).
   const [lunarisWay, setLunarisWay] = useState<'install' | 'enroll' | 'address'>('install');
+  // Simple mode: the dialog shows the one usual way until "Other ways" is chosen.
+  const [addOther, setAddOther] = useState(false);
   const [sourceName, setSourceName] = useState('');
   const [sourceHostId, setSourceHostId] = useState('');
   const [sourceValues, setSourceValues] = useState<Record<string, string>>({});
@@ -983,6 +1007,31 @@ function App() {
   }, [chooserCard]);
   // A card's menu (administrators): closes at Escape and at a click elsewhere.
   const [menuCard, setMenuCard] = useState<string | null>(null);
+  // The invite links dialog of a computer.
+  const [inviteHost, setInviteHost] = useState<Host | null>(null);
+  // Wake-on-LAN asked from a card: what happened, by host id.
+  const [wakeNotes, setWakeNotes] = useState<Record<string, { text: string; error: boolean }>>({});
+  const wakeHost = async (host: Host) => {
+    const note = (text: string, error: boolean) => setWakeNotes(prev => ({ ...prev, [host.id]: { text, error } }));
+    note(t('Sending the wake-up…'), false);
+    try {
+      const r = await fetch(`${getBackendProtocol().http}//${getBackendHost()}/api/hosts/${encodeURIComponent(host.id)}/wake`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        note(t(typeof data.error === 'string' ? data.error : 'Could not send the wake-up'), true);
+        return;
+      }
+      const relays: string[] = Array.isArray(data.relays) ? data.relays : [];
+      note(relays.length
+        ? t('Wake-up sent (also through %1). It can take a minute to come online.', relays.join(', '))
+        : t('Wake-up sent. It can take a minute to come online.'), false);
+    } catch {
+      note(t('Could not send the wake-up'), true);
+    }
+  };
   useEffect(() => {
     if (!menuCard) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuCard(null); };
@@ -1038,7 +1087,8 @@ function App() {
   const throughBesideName = dialogHosts.length <= 2;
   // The types as a list beside the form (a wide window) or above it (a narrow
   // one): when a computer is being added and there is more than one type.
-  const hasTypeRail = !sourceSetup && !editSource && dialogTypes.length > 1;
+  const simpleAdd = simple && !addOther && !editSource && !addTo && !addType;
+  const hasTypeRail = !sourceSetup && !editSource && dialogTypes.length > 1 && !simpleAdd;
 
   const defaultsOf = (connector: Connector | null | undefined): Record<string, string> => {
     const values: Record<string, string> = {};
@@ -1065,6 +1115,7 @@ function App() {
     setSourceValues({});
     setSourceSetup(null);
     setLunarisWay(userRole === 'admin' ? 'install' : 'address');
+    setAddOther(false);
     setAddHostOpen(true);
     fetchConnectors();
   };
@@ -1593,6 +1644,9 @@ function App() {
   if (token && selectedSource) {
     return (
       <StreamPlayer
+        isAdmin={userRole === 'admin'}
+        simple={simple}
+        onUiMode={setUiMode}
         key={`source:${selectedSource.host_id}:${selectedSource.id}`}
         hostId={selectedSource.host_id}
         hostName={selectedSource.name}
@@ -1614,6 +1668,9 @@ function App() {
   if (token && selectedHost) {
     return (
       <StreamPlayer
+        isAdmin={userRole === 'admin'}
+        simple={simple}
+        onUiMode={setUiMode}
         hostId={selectedHost.id}
         hostName={selectedHost.name}
         hostAddress={hostAddressText(hosts.find(h => h.id === selectedHost.id) || selectedHost)}
@@ -1642,6 +1699,12 @@ function App() {
           <span className="brand-name">Lunaris</span>
         </div>
         <div className="nav-actions">
+          {token && (
+            <div className="mode-switch" role="group" aria-label={t('Page layout')}>
+              <button type="button" aria-pressed={simple} className={simple ? 'on' : ''} onClick={() => setUiMode('simple')}>{t('Simple')}</button>
+              <button type="button" aria-pressed={!simple} className={!simple ? 'on' : ''} onClick={() => setUiMode('advanced')}>{t('Advanced')}</button>
+            </div>
+          )}
           <select
             className="lang-select"
             value={getLang()}
@@ -1869,6 +1932,22 @@ function App() {
                     {t('Devices')}
                   </button>
                   <button
+                    className={`nav-tab ${isAdminTab ? 'active' : ''}`}
+                    onClick={() => setActiveTab(isAdminTab ? activeTab : lastAdminTab)}
+                    aria-expanded={isAdminTab}
+                    aria-label={serverUpdate.available ? `${t('Administration')} (${t('update available')})` : undefined}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                    </svg>
+                    {t('Administration')}
+                    {serverUpdate.available && <span className="nav-tab-dot" aria-hidden="true" title={t('update available')} />}
+                  </button>
+                </div>
+              )}
+              {userRole === 'admin' && !viewingHost && isAdminTab && (
+                <div className="admin-nav-tabs admin-sub-tabs" aria-label={t('Administration')}>
+                  <button
                     className={`nav-tab ${activeTab === 'users' ? 'active' : ''}`}
                     onClick={() => setActiveTab('users')}
                   >
@@ -1909,6 +1988,18 @@ function App() {
                       <circle cx="7.5" cy="15.5" r="4.5" /><path d="M10.7 12.3 21 2" /><path d="m16 7 3 3" /><path d="m19 4 2 2" />
                     </svg>
                     {t('Install tokens')}
+                  </button>
+                  <button
+                    className={`nav-tab ${activeTab === 'audit' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('audit')}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <polyline points="14 2 14 8 20 8" />
+                      <line x1="8" y1="13" x2="16" y2="13" />
+                      <line x1="8" y1="17" x2="13" y2="17" />
+                    </svg>
+                    {t('Access log')}
                   </button>
                   <button
                     className={`nav-tab ${activeTab === 'server' ? 'active' : ''}`}
@@ -2299,7 +2390,7 @@ function App() {
                               <div
                                 key={card.key}
                                 data-card={card.key}
-                                className={`host-card ${card.host ? '' : 'source-card '}${status.toLowerCase()} ${isOnline ? 'clickable-host-card' : ''}`}
+                                className={`host-card ${card.host ? '' : 'source-card '}${status.toLowerCase()} ${isOnline ? 'clickable-host-card' : ''}${simple && menuCard === card.key ? ' menu-open' : ''}`}
                                 onClick={() => connectWith(card, method)}
                               >
                                 {/* (The list's row starts with the type of the way chosen.) */}
@@ -2308,7 +2399,7 @@ function App() {
                                   <div className="source-card-title">
                                     <div className="host-name-row">
                                       <h3 className="host-name" title={card.host?.agent_name ? `${card.title} (${card.host.agent_name})` : undefined}>{card.title}</h3>
-                                      {card.host && userRole === 'admin' && (
+                                      {card.host && userRole === 'admin' && !simple && (
                                         <button
                                           type="button"
                                           className="host-rename-btn"
@@ -2320,10 +2411,10 @@ function App() {
                                         </button>
                                       )}
                                     </div>
-                                    {card.host && !isPlaceholderHost(card.host) && (
+                                    {card.host && !isPlaceholderHost(card.host) && !simple && (
                                       <span className="host-id">ID: {card.host.id.slice(0, 8)}...</span>
                                     )}
-                                    {card.host && agentOutdated(card.host) && (
+                                    {card.host && agentOutdated(card.host) && !simple && (
                                       <button
                                         type="button"
                                         className="agent-update-badge"
@@ -2354,7 +2445,7 @@ function App() {
                                 </div>
 
                                 {/* The ways to connect to this computer: one is picked. */}
-                                {many && (
+                                {many && !simple && (
                                   <div className="method-chips" role="radiogroup" aria-label={t('Ways to connect')} onClick={(e) => e.stopPropagation()}>
                                     {card.methods.map((m) => (
                                       <button
@@ -2375,7 +2466,7 @@ function App() {
                                 )}
 
                                 <div className="host-card-body">
-                                  {host && hostAddressText(host) && (
+                                  {host && hostAddressText(host) && !simple && (
                                     <div className="host-meta-item">
                                       <span className="meta-label">{t('IP Address')}</span>
                                       <span className="meta-value meta-address" title={hostAddressText(host)}>{hostAddressText(host)}</span>
@@ -2396,6 +2487,11 @@ function App() {
                                   {host?.link_error && (
                                     <div className="host-link-error" title={host.link_error}>{t(host.link_error)}</div>
                                   )}
+                                  {card.host && !card.host.agent_connected && wakeNotes[card.host.id] && (
+                                    <div className={wakeNotes[card.host.id].error ? 'host-link-error wake-note' : 'wake-note'} role="status">
+                                      {wakeNotes[card.host.id].text}
+                                    </div>
+                                  )}
                                   {source && many && (
                                     <div className="host-meta-item">
                                       <span className="meta-label">{t('Through')}</span>
@@ -2412,7 +2508,17 @@ function App() {
                                 </div>
 
                                 <div className="host-card-actions" onClick={(e) => e.stopPropagation()}>
-                                  {(isOnline || many) && (
+                                  {card.host && card.host.can_wake && !card.host.agent_connected && !card.host.address && !isOnline && (
+                                    <button
+                                      type="button"
+                                      className="btn-secondary host-card-wake"
+                                      title={t('Turn this computer on over the network (Wake-on-LAN)')}
+                                      onClick={() => wakeHost(card.host!)}
+                                    >
+                                      {t('Wake up')}
+                                    </button>
+                                  )}
+                                  {(isOnline || (many && !simple)) && (
                                     <div className="connect-split">
                                       {isOnline && (
                                         <button
@@ -2423,7 +2529,7 @@ function App() {
                                           {t('Connect')}
                                         </button>
                                       )}
-                                      {many && (
+                                      {many && !simple && (
                                         <button
                                           type="button"
                                           className={`${isOnline ? 'btn-primary' : 'btn-secondary'} connect-more`}
@@ -2438,6 +2544,20 @@ function App() {
                                       )}
                                     </div>
                                   )}
+                                  {simple && (
+                                    <button
+                                      type="button"
+                                      className="host-action-btn card-menu-btn simple-card-more"
+                                      title={t('More actions')}
+                                      aria-label={t('More actions for %1', card.title)}
+                                      aria-haspopup="menu"
+                                      aria-expanded={menuCard === card.key}
+                                      onClick={() => setMenuCard(menuCard === card.key ? null : card.key)}
+                                    >
+                                      {ICON_MORE}
+                                    </button>
+                                  )}
+                                  {!simple && (<>
                                   {isOnline && (host || source) && (
                                     <button
                                       type="button"
@@ -2515,6 +2635,17 @@ function App() {
                                       {ICON_UPDATE}
                                     </button>
                                   )}
+                                  {host && userRole === 'admin' && takesGuests(host) && (
+                                    <button
+                                      type="button"
+                                      className="host-action-btn"
+                                      title={t('Invite someone (a link)')}
+                                      aria-label={t('Invite someone (a link)')}
+                                      onClick={() => setInviteHost(host)}
+                                    >
+                                      {ICON_INVITE}
+                                    </button>
+                                  )}
                                   {host && userRole === 'admin' && (
                                     <button
                                       type="button"
@@ -2551,10 +2682,111 @@ function App() {
                                       {ICON_TRASH}
                                     </button>
                                   )}
+                                  </>)}
                                 </div>
 
                                 {/* An administrator's changes to the Lunaris computer. */}
-                                {host && userRole === 'admin' && menuCard === card.key && (
+                                {/* Simple mode: every action of the card, in words (the icons of the Advanced row). */}
+                                {simple && menuCard === card.key && (
+                                  <div className="method-chooser card-menu simple-card-menu" role="menu" aria-label={t('More actions for %1', card.title)} onClick={(e) => e.stopPropagation()}>
+                                    {many && card.methods.map((m) => (
+                                      <button key={m.key} type="button" role="menuitem" className={`method-option ${m.online ? 'online' : 'offline'}`} disabled={!m.online}
+                                        onClick={() => { setMenuCard(null); connectWith(card, m); }}>
+                                        <span className="card-menu-icon"><TypeMark id={m.source ? m.source.connector : 'lunaris'} name={m.label} small /></span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Connect with %1', m.label)}</span>
+                                          <span className="method-option-sub">{t(m.online ? 'Online' : 'Offline')}</span>
+                                        </span>
+                                      </button>
+                                    ))}
+                                    {isOnline && (host || source) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); noteUsed(card.key); openInDesktopApp(host ? { host } : { source: source! }); }}>
+                                        <span className="card-menu-icon">{ICON_APP}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Open in the Lunaris app')}</span></span>
+                                      </button>
+                                    )}
+                                    {isOnline && (host || (source && sourceHasFiles(source))) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); if (host) setFilesHost(host); else if (source) setFilesSource(source); }}>
+                                        <span className="card-menu-icon">{ICON_FILES}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Send and receive files')}</span></span>
+                                      </button>
+                                    )}
+                                    {host && userRole === 'admin' && takesGuests(host) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); setInviteHost(host); }}>
+                                        <span className="card-menu-icon">{ICON_INVITE}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Invite someone (a link)')}</span></span>
+                                      </button>
+                                    )}
+                                    {(host || source) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); if (host) openHostSettings(host); else if (source) openSourceSettings(source); }}>
+                                        <span className="card-menu-icon">{ICON_GEAR}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Stream settings')}</span></span>
+                                      </button>
+                                    )}
+                                    {host && userRole === 'admin' && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); setComputerSettingsHost(host); }}>
+                                        <span className="card-menu-icon">{ICON_SLIDERS}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Computer settings')}</span></span>
+                                      </button>
+                                    )}
+                                    {card.host && userRole === 'admin' && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openRename(card.host!); }}>
+                                        <span className="card-menu-icon">{ICON_EDIT}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Rename')}</span></span>
+                                      </button>
+                                    )}
+                                    {source && userRole === 'admin' && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openEditSource(source); }}>
+                                        <span className="card-menu-icon">{ICON_EDIT}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Edit')}</span></span>
+                                      </button>
+                                    )}
+                                    {canAddMethod && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openAddMethod(card); }}>
+                                        <span className="card-menu-icon">{ICON_PLUS}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Add a connection method')}</span></span>
+                                      </button>
+                                    )}
+                                    {host && userRole === 'admin' && host.address && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openEditAddress(host); }}>
+                                        <span className="card-menu-icon">{ICON_APP}</span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Edit address and password')}</span>
+                                          <span className="method-option-sub">{shortAddress(host.address)}</span>
+                                        </span>
+                                      </button>
+                                    )}
+                                    {host && userRole === 'admin' && !isPlaceholderHost(host) && !host.gateway && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openAgentUpdate(host); }}>
+                                        <span className="card-menu-icon">{agentOutdated(host) ? ICON_UPDATE : ICON_APP}</span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Agent and updates')}</span>
+                                          <span className="method-option-sub">
+                                            {host.agent ? t('Version %1', host.agent.version) : t('Version not known')}
+                                            {agentOutdated(host) ? ` · ${t('update available')}` : ''}
+                                          </span>
+                                        </span>
+                                      </button>
+                                    )}
+                                    {host && userRole === 'admin' && !isPlaceholderHost(host) && !host.address && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openResetKey(host); }}>
+                                        <span className="card-menu-icon">{ICON_KEY}</span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Reset its key')}</span>
+                                          <span className="method-option-sub">{t('After a reinstall, when it can no longer sign in')}</span>
+                                        </span>
+                                      </button>
+                                    )}
+                                    {(host || source) && userRole === 'admin' && (
+                                      <button type="button" role="menuitem" className="method-option simple-card-danger" disabled={!!host && deleteHostLoading === host.id}
+                                        onClick={() => { setMenuCard(null); if (host) setPendingDeleteHost(host); else if (source) { setDeleteSourceError(''); setPendingDeleteSource(source); } }}>
+                                        <span className="card-menu-icon">{ICON_TRASH}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Delete')}</span></span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {!simple && host && userRole === 'admin' && menuCard === card.key && (
                                   <div className="method-chooser card-menu" role="menu" aria-label={t('More')} onClick={(e) => e.stopPropagation()}>
                                     {host.address && (
                                       <button type="button" role="menuitem" className="method-option" onClick={() => openEditAddress(host)}>
@@ -2636,12 +2868,24 @@ function App() {
               {activeTab === 'install_tokens' && userRole === 'admin' && (
                 <AdminInstallAgents token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} view="tokens" />
               )}
+              {activeTab === 'audit' && userRole === 'admin' && (
+                <AdminAuditLog token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} />
+              )}
               {activeTab === 'server' && userRole === 'admin' && (
                 <AdminServerInfo token={token!} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} focusUpdate={serverFocusUpdate} />
               )}
             </div>
           </div>
         )}
+      {inviteHost && token && (
+        <InviteDialog
+          hostId={inviteHost.id}
+          hostName={inviteHost.name}
+          token={token}
+          apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
+          onClose={() => setInviteHost(null)}
+        />
+      )}
       {filesHost && token && (
         <FileManager
           hostId={filesHost.id}
@@ -2810,7 +3054,14 @@ function App() {
                 )}
                 <div className="add-host-body">
                   {/* What the chosen type is and says about itself (in its connector's words), once. */}
-                  {!editSource && dialogType && (
+                  {simpleAdd && userRole === 'admin' && (
+                    <ol className="simple-add-steps">
+                      <li><span aria-hidden="true">1</span>{t('Choose the system of the computer to control.')}</li>
+                      <li><span aria-hidden="true">2</span>{t('Run the command below on that computer (as administrator).')}</li>
+                      <li><span aria-hidden="true">3</span>{t('It shows up in your list by itself.')}</li>
+                    </ol>
+                  )}
+                  {!editSource && dialogType && !simpleAdd && (
                     <p className="type-note" id="addHostTypeNote">
                       <strong>{t(dialogType.name)}</strong>
                       {dialogType.note ? <span>{t(dialogType.note)}</span> : null}
@@ -2818,7 +3069,7 @@ function App() {
                   )}
                   {/* RustDesk, Sunshine, RDP, VNC… are reached through a Lunaris
                       agent that is online and offers them: none now. */}
-                  {!editSource && !addTo && connectorTypes.length === 0 && (
+                  {!editSource && !addTo && connectorTypes.length === 0 && !simpleAdd && (
                     <p className="type-note add-types-missing" role="note">
                       <span>{t('To add a RustDesk, Sunshine, RDP or VNC computer, a Lunaris computer must be online to reach it through: install lunaris-agent on a computer in that network (a VPS works too).')}</span>
                       {userRole === 'admin' && (
@@ -2832,7 +3083,7 @@ function App() {
                       )}
                     </p>
                   )}
-                  {!sourceDialog && !addTo && userRole === 'admin' && (
+                  {!sourceDialog && !addTo && userRole === 'admin' && !simpleAdd && (
                     <div className="option-cards lunaris-ways" role="radiogroup" aria-label={t('How to add it')}>
                       <button type="button" role="radio" aria-checked={lunarisWay === 'install'}
                         className={`option-card${lunarisWay === 'install' ? ' selected' : ''}`} onClick={() => { setLunarisWay('install'); setAddHostError(''); }}>
@@ -2859,6 +3110,11 @@ function App() {
                   )}
                   {installWay && (
                     <AdminInstallAgents key={lunarisWay} token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded enroll={lunarisWay === 'enroll'} view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} />
+                  )}
+                  {simpleAdd && (
+                    <button type="button" className="simple-add-other" onClick={() => setAddOther(true)}>
+                      {t('Other ways: RustDesk, Sunshine, Remote Desktop (RDP), VNC, by address, a computer that already has the agent')}
+                    </button>
                   )}
                   {!sourceDialog && !installWay && (
                     <div className="form-grid">

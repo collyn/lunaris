@@ -245,6 +245,10 @@ void create_widgets_application() {
         g_app = new QApplication(g_argc, g_argv);
         // Only a tray and a window that hides: keep running.
         QApplication::setQuitOnLastWindowClosed(false);
+        // Nor when the tray icon is hidden while the agent is away (it
+        // restarted): Qt 6 then quit through its quit lock, and the helper
+        // was gone until the next login. Only "Exit" in the menu quits.
+        QCoreApplication::setQuitLockEnabled(false);
     }
 }
 

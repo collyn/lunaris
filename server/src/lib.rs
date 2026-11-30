@@ -13,12 +13,15 @@ use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod admin;
+mod audit;
 mod auth;
 pub mod bridge;
 mod db;
 mod gateway;
 mod host_admin;
 mod host_settings;
+mod host_restart;
+mod invites;
 mod host_update;
 mod backup;
 mod server_info;
@@ -37,6 +40,7 @@ mod sources;
 mod tls;
 mod turn;
 pub mod update_notice;
+mod wake;
 mod web;
 #[cfg(windows)]
 mod win_acl;
@@ -350,6 +354,8 @@ pub(crate) async fn run_server(
 
     let turn = turn::TurnService::start_from_env().await;
     let signaling_state = Arc::new(SignalingState::new(pool.clone(), agent_token, turn));
+    signaling_state.audit.start(pool.clone());
+    invites::start_sweeper(signaling_state.clone());
     links::start_saved(&signaling_state).await;
     // The agent the server runs itself, when it is on and found (gateway.rs).
     gateway::start(&signaling_state).await;
@@ -400,6 +406,14 @@ pub(crate) async fn run_server(
         .route("/api/admin/hosts/{id}/settings/password", post(host_settings::password))
         // The computer's agent becomes this server's version (host_update.rs).
         .route("/api/admin/hosts/{id}/update", post(host_update::update))
+        .route("/api/hosts/{id}/wake", post(wake::wake))
+        .route("/api/hosts/{id}/restart", post(host_restart::restart))
+        .route("/api/hosts/{id}/invites", get(invites::list).post(invites::create))
+        .route("/api/invites/{id}", delete(invites::revoke))
+        .route("/api/invites/redeem", post(invites::redeem))
+        .route("/api/admin/audit", get(audit::list))
+        .route("/api/admin/audit/export", get(audit::export))
+        .route("/api/admin/audit/settings", get(audit::get_settings).put(audit::put_settings))
         .route("/api/hosts/address", post(add_host_by_address_handler))
         // Computers of other types, shown through a Lunaris computer (sources.rs).
         .route("/api/sources", get(sources::list_sources))
@@ -629,6 +643,7 @@ async fn login_handler(
 ) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
     let now = std::time::Instant::now();
     let ip_key = security::client_limit_key(addrs.remote.ip(), &headers);
+    let audit_ip = Some(security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string());
     // Per name *and* address: guessing from one address can't lock the
     // account for everyone else.
     let user_key = format!("{}\n{}", payload.username, ip_key);
@@ -683,6 +698,7 @@ async fn login_handler(
         if let Some(a) = name_attempt {
             a.fail();
         }
+        state.audit.login_failed(&payload.username, audit_ip, "password");
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Invalid username or password" })),
@@ -716,6 +732,7 @@ async fn login_handler(
             Json(serde_json::json!({ "error": "Failed to generate token" })),
         )
     })?;
+    state.audit.login(&user_id, &payload.username, audit_ip, "password");
 
     Ok((
         StatusCode::OK,
@@ -760,13 +777,13 @@ async fn hosts_handler(
     // the signaling WebSocket applies).
     let access = security::host_access(&state.db, &user.user_id).await.map_err(db_error)?;
     #[allow(clippy::type_complexity)]
-    let all: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>)> =
-        sqlx::query_as("SELECT id, name, status, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update FROM hosts")
+    let all: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>)> =
+        sqlx::query_as("SELECT id, name, status, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests FROM hosts")
             .fetch_all(&state.db)
             .await
             .map_err(db_error)?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>)> = all
+    let rows: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>)> = all
             .into_iter()
             .filter(|(id, ..)| access.allows(id))
             .collect();
@@ -786,9 +803,9 @@ async fn hosts_handler(
 
     let mut futures = Vec::new();
 
-    for (id, agent_name, status_str, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update) in rows {
+    for (id, agent_name, status_str, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests) in rows {
         let agent = match (agent_version, agent_os) {
-            (Some(version), Some(os)) => Some(common::AgentBuild { version, os, install: agent_install.unwrap_or_default(), game_mouse: agent_game_mouse, remote_update: agent_remote_update }),
+            (Some(version), Some(os)) => Some(common::AgentBuild { version, os, install: agent_install.unwrap_or_default(), game_mouse: agent_game_mouse, remote_update: agent_remote_update, remote_restart: agent_remote_restart, guests: agent_guests }),
             _ => None,
         };
         // An administrator's name for it, else the one its agent announces.
@@ -848,12 +865,18 @@ async fn hosts_handler(
                 agent_name,
                 gateway: is_gateway,
                 agent,
+                can_wake: false,
             }
         };
         futures.push(fut);
     }
 
     let mut hosts: Vec<HostInfo> = futures_util::future::join_all(futures).await;
+    // Whose network cards are known: they can be woken when off (wake.rs).
+    let wakeable = wake::wakeable(&state).await;
+    for h in hosts.iter_mut() {
+        h.can_wake = wakeable.contains(&h.id);
+    }
 
     // Computers added by address: where they are, and why they can't be
     // reached. Admins also see the ones that never answered yet.
@@ -884,6 +907,7 @@ async fn hosts_handler(
                 needs_approval: link.needs_approval,
                 gateway: false,
                 agent: None,
+                can_wake: false,
             }),
             None => {}
         }
@@ -949,8 +973,19 @@ async fn delete_host_handler(
         )
             .into_response();
     }
+    let name = audit::host_name(&state.db, &host_id).await;
     match remove_host(&state, &host_id).await {
-        Ok(()) => StatusCode::OK.into_response(),
+        Ok(()) => {
+            state.audit.record(audit::Event {
+                kind: audit::kind::HOST_REMOVED,
+                user_id: Some(_admin.user_id.clone()),
+                username: Some(_admin.username.clone()),
+                host_id: Some(host_id.clone()),
+                host_name: name,
+                ..Default::default()
+            });
+            StatusCode::OK.into_response()
+        }
         Err(e) => {
             error!("Database error: {}", e);
             (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to delete host from database" }))).into_response()

@@ -339,7 +339,7 @@ QtObject {
         "Video decoding": "Giải mã video",
         "Software is slower; use it if the picture stays black.": "Phần mềm chậm hơn; chỉ dùng khi hình bị đen.",
         "Software": "Phần mềm",
-        "Low-latency remote desktop. Free software under the GNU GPL v3 or later.": "Điều khiển máy tính từ xa độ trễ thấp. Phần mềm tự do theo giấy phép GNU GPL v3 trở lên.",
+        "Low-latency remote desktop. Free software under the GNU AGPL v3 or later.": "Điều khiển máy tính từ xa độ trễ thấp. Phần mềm tự do theo giấy phép GNU AGPL v3 trở lên.",
         "Website": "Trang web",
         "Report a problem": "Báo lỗi",
         "Releases": "Các bản phát hành",

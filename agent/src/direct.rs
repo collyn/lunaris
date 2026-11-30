@@ -639,6 +639,8 @@ static KNOWN_ADDRESSES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Ve
 pub async fn refresh_local_addresses() {
     let addresses = local_addresses().await;
     *KNOWN_ADDRESSES.lock().unwrap() = addresses;
+    // The cards with their MACs, for Wake-on-LAN (wake.rs).
+    crate::wake::refresh().await;
 }
 
 /// This computer's addresses as last looked up (empty before the first).
@@ -1210,6 +1212,18 @@ async fn serve_link(ws: Ws, config: Arc<DirectConfig>, conn: Conn) {
                 tokio::task::spawn_blocking(move || {
                     let _ = tx.send(crate::settings::reply(request_id, &request, requester.as_deref(), &channel, crate::pairing::config_path()));
                 });
+                continue;
+            }
+            Ok(ServerToAgentMessage::Restart { request_id, what, requester }) => {
+                // Only for a server that proved the password (restart.rs).
+                let _ = tx.send(crate::restart::reply(request_id, &what, requester.as_deref(), conn.trusted, crate::pairing::config_path()));
+                continue;
+            }
+            Ok(ServerToAgentMessage::Wake { macs, requester }) => {
+                // Only for a server that proved the password (wake.rs).
+                if conn.trusted {
+                    tokio::spawn(crate::wake::wake(macs, requester));
+                }
                 continue;
             }
             Ok(ServerToAgentMessage::Update { request_id, version, requester }) => {

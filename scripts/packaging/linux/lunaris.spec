@@ -9,7 +9,7 @@ Name:           lunaris
 Version:        %{lunaris_version}
 Release:        1%{?dist}
 Summary:        Low-latency remote desktop
-License:        GPL-3.0-or-later
+License:        AGPL-3.0-or-later
 URL:            https://github.com/collyn/lunaris
 
 %description

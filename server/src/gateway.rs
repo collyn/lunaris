@@ -731,6 +731,7 @@ pub async fn put_gateway(
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal Database Error" }))).into_response();
     }
     info!("Server gateway: turned {} by {}", value, admin.username);
+    state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "gateway": value }));
     gw.set_wish(if switch.enabled { Wish::Run } else { Wish::Stop });
     // The answer says where it is then: a few seconds for it to stop, or
     // to be started (or found missing).

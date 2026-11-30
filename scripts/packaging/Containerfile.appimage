@@ -3,7 +3,7 @@
 # Ubuntu 22.04 base → the AppImage needs glibc >= 2.35 (Ubuntu 22.04+, Debian 12+,
 # Fedora 36+, Arch, openSUSE Tumbleweed, Mint 21+ ...).
 #
-# Lunaris is GPL-3.0-or-later; everything bundled is compatible, nothing "nonfree":
+# Lunaris is AGPL-3.0-or-later; everything bundled is compatible, nothing "nonfree":
 #   Qt 6.8 LTS (LGPLv3, dynamically linked)   FFmpeg 8.1 (GPL build, static)
 #   x264 (GPLv2+)   SVT-AV1 (BSD-3-Clause-Clear + AOM royalty-free patents)
 #   libva (MIT)   oneVPL dispatcher (MIT)   nv-codec-headers (MIT)

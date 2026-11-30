@@ -92,7 +92,16 @@ async fn stored_build(state: &SignalingState, host_id: &str) -> Option<(Option<S
 /// there, else why not (`code`: "offline", "agent_too_old", "current",
 /// "timeout", or the agent's `UPDATE_*`).
 pub async fn update(admin: crate::auth::AdminUser, Path(host_id): Path<String>, State(state): State<Arc<SignalingState>>) -> axum::response::Response {
-    update_to(&state, &host_id, env!("CARGO_PKG_VERSION"), &admin.username).await
+    let version = env!("CARGO_PKG_VERSION");
+    let response = update_to(&state, &host_id, version, &admin.username).await;
+    state.audit.action(
+        &admin.user_id,
+        &admin.username,
+        crate::audit::kind::HOST_UPDATE,
+        Some(&host_id),
+        serde_json::json!({ "version": version, "started": response.status().is_success() }),
+    );
+    response
 }
 
 /// Asks the agent of `host_id` to become `version`.

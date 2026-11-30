@@ -13,6 +13,11 @@ import { PictureReader, PointerInPictureDrag, looksForPointerInPicture, SentPosi
 import { relativeMovePacket, takeRelativeStep } from '../relativePointer';
 import { gameMousePacket, readGameMouseOn, saveGameMouseOn } from '../gameMouse';
 import { CONNECT_TIMEOUT_MS, DISCONNECTED_GRACE_MS, HOST_GONE_MESSAGE, MAX_RECONNECTS, STABLE_AFTER_MS, reconnectDelay, signalingCloseLosesSession } from '../reconnect';
+import { RESTART_POLL_MS, hostOnline, restartStep, type RestartWait, type RestartWhat } from '../restartWait';
+import { SimpleToolbar } from './SimpleToolbar';
+import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type QualityPreset } from '../quality';
+import type { UiMode } from '../uiMode';
+import { loadRefresh } from '../streamPrefs';
 import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } from '../pageLocks';
 import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
 import { agentRoundTripMs, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
@@ -174,6 +179,16 @@ interface StreamPlayerProps {
   gameMouse?: string;
   /** The computer is a Windows one (the game mouse setting is shown). */
   windowsHost?: boolean;
+  /** A guest of an invite link (GuestPage.tsx): no restart, no files. */
+  guest?: boolean;
+  /** An administrator: may restart the computer (server/src/host_restart.rs). */
+  isAdmin?: boolean;
+  /** The Simple bar (uiMode.ts) instead of the full one. */
+  simple?: boolean;
+  /** A guest who may only watch: no keys to send. */
+  viewOnly?: boolean;
+  /** Switches the page between Simple and Advanced. */
+  onUiMode?: (mode: UiMode) => void;
 }
 
 /**
@@ -225,6 +240,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   sourceFiles,
   gameMouse,
   windowsHost,
+  guest,
+  isAdmin,
+  simple,
+  viewOnly,
+  onUiMode,
 }) => {
   // The files of what is shown can be offered (a computer of another type
   // only when its connector has files).
@@ -352,7 +372,23 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // Settings States: this computer's own (streamPrefs.ts), else this
   // browser's defaults. Changes made in the session are kept for this computer.
   const prefsKey = sourceId ? sourcePrefsKey(hostId, sourceId) : hostPrefsKey(hostId);
-  const [initialPrefs] = useState(() => prefsFor(localStorage, prefsKey));
+  const [initialPrefs] = useState(() => {
+    const prefs = prefsFor(localStorage, prefsKey);
+    // Simple mode, nothing chosen yet: start at Automatic (quality.ts), from
+    // this screen (the remote one is not known yet).
+    if (simple && qualityUntouched(localStorage, prefsKey)) {
+      const dpr = window.devicePixelRatio || 1;
+      const auto = qualitySettings('auto', {
+        hostWidth: 0,
+        hostHeight: 0,
+        clientWidth: Math.round((window.screen?.width || 0) * dpr),
+        clientHeight: Math.round((window.screen?.height || 0) * dpr),
+        clientHz: loadRefresh(localStorage),
+      });
+      return { ...prefs, ...auto };
+    }
+    return prefs;
+  });
   const rememberPrefs = (change: Partial<ComputerPrefs>) => updateComputerPrefs(localStorage, prefsKey, change);
   const [activeResolution, setActiveResolution] = useState<string>(initialPrefs.resolution);
   const [activeFps, setActiveFps] = useState<number>(initialPrefs.fps);
@@ -448,6 +484,18 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   };
   /** Starts the next try; false when none is left. */
   const tryReconnect = (why: string): boolean => {
+    // Restarted from here: the wait for the computer to come back connects
+    // again (restartWait.ts), not these tries.
+    if (restartRef.current) {
+      addLog(`Connection lost (${why}) while the computer restarts`);
+      clearReconnectTimers();
+      cleanup();
+      setErrorMsg(null);
+      setStatus(restartRef.current.what === 'agent'
+        ? t('Restarting the agent… connecting again when it is back.')
+        : t('Restarting the computer… connecting again when it is back.'));
+      return true;
+    }
     const r = reconnectRef.current;
     const delay = reconnectDelay(r.attempts);
     if (delay === null) {
@@ -479,6 +527,109 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   };
   /** A try is running (waiting or connecting). */
   const reconnecting = () => reconnectRef.current.timer !== null || reconnectRef.current.deadline !== null;
+
+  // Restarting the computer (or its agent) from here (server/src/host_restart.rs).
+  const restartRef = useRef<RestartWait | null>(null);
+  const [restartWaiting, setRestartWaiting] = useState(false);
+  const askRestart = async (what: RestartWhat) => {
+    const question = what === 'agent'
+      ? t('Restart the Lunaris agent on %1? The picture stops for a few seconds, then this page connects again.', hostName)
+      : t('Restart %1? Programs on it are closed and unsaved work there is lost. This page connects again when it is back.', hostName);
+    if (!window.confirm(question)) return;
+    const url = `${getBackendProtocol().http}//${getBackendHost()}/api/hosts/${encodeURIComponent(hostId)}/restart`;
+    const send = (confirm: boolean) => fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ what, confirm }),
+    });
+    try {
+      let r = await send(false);
+      let data = await r.json().catch(() => ({}));
+      if (r.status === 409 && data.code === 'others') {
+        if (!window.confirm(t('%1 other person(s) are connected to this computer too: they lose their session. Restart anyway?', Number(data.others) || 1))) return;
+        r = await send(true);
+        data = await r.json().catch(() => ({}));
+      }
+      if (!r.ok) {
+        setRestartNote(t(typeof data.error === 'string' ? data.error : 'Could not restart it'));
+        return;
+      }
+      addLog(`Restart of the ${what} asked for; waiting for it to come back`);
+      restartRef.current = { what, since: Date.now(), sawDown: false };
+      setRestartWaiting(true);
+      setStatus(what === 'agent'
+        ? t('Restarting the agent… connecting again when it is back.')
+        : t('Restarting the computer… connecting again when it is back.'));
+    } catch {
+      setRestartNote(t('Could not restart it'));
+    }
+  };
+  const [restartNote, setRestartNote] = useState<string | null>(null);
+
+  // The Simple bar's picture quality (quality.ts): from the shown remote
+  // screen and this one.
+  const qualityInputs = (): QualityInputs => {
+    const shown = availableDisplays.find((d) => d.id === activeDisplay) || availableDisplays.find((d) => d.is_primary) || availableDisplays[0];
+    const dpr = window.devicePixelRatio || 1;
+    return {
+      hostWidth: shown?.width || 0,
+      hostHeight: shown?.height || 0,
+      clientWidth: Math.round((window.screen?.width || 0) * dpr),
+      clientHeight: Math.round((window.screen?.height || 0) * dpr),
+      clientHz: loadRefresh(localStorage),
+    };
+  };
+  // A function, called while the bar is drawn: what it reads is declared further down.
+  const currentQuality = (): QualityPreset | 'custom' => presetOf({ resolution: activeResolution, fps: activeFps, bitrate: activeBitrate }, qualityInputs());
+  const applyQuality = (preset: QualityPreset) => {
+    const s = qualitySettings(preset, qualityInputs());
+    addLog(`Quality: ${preset} (${s.resolution}, ${s.fps} fps, ${s.bitrate} kbps)`);
+    if (s.fps !== activeFps) updateSetting('fps', s.fps);
+    if (s.bitrate !== activeBitrate) updateSetting('bitrate', s.bitrate);
+    if (s.resolution !== activeResolution) updateSetting('res', s.resolution);
+  };
+  useEffect(() => {
+    if (!restartNote) return;
+    const timer = window.setTimeout(() => setRestartNote(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [restartNote]);
+  useEffect(() => {
+    if (!restartWaiting) return;
+    let stopped = false;
+    const look = async () => {
+      const w = restartRef.current;
+      if (!w || stopped) return;
+      let online: boolean | null;
+      try {
+        const r = await fetch(`${getBackendProtocol().http}//${getBackendHost()}/api/hosts`, { headers: { Authorization: `Bearer ${token}` } });
+        online = r.ok ? hostOnline(await r.json(), hostId) : null;
+      } catch {
+        online = null;
+      }
+      if (stopped || !restartRef.current) return;
+      const step = restartStep(restartRef.current, online, Date.now());
+      if (step.kind === 'wait') {
+        restartRef.current = step.wait;
+        return;
+      }
+      restartRef.current = null;
+      setRestartWaiting(false);
+      if (step.kind === 'give_up') {
+        setErrorMsg(t('The computer did not come back within 10 minutes.'));
+        setStatus('Error');
+        return;
+      }
+      addLog('The computer is back: connecting again');
+      clearReconnectTimers();
+      reconnectRef.current.attempts = 0;
+      cleanup();
+      setErrorMsg(null);
+      setStatus(t('Connecting again…'));
+      setSourceRestart(n => n + 1);
+    };
+    const timer = window.setInterval(look, RESTART_POLL_MS);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [restartWaiting]);
   useEffect(() => () => clearReconnectTimers(), []);
   const lastSourceRestartRef = useRef(0);
   const [availableDisplays, setAvailableDisplays] = useState<{id: string; name: string; width: number; height: number; refresh_rate: number; is_primary: boolean}[]>([]);
@@ -4713,6 +4864,42 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }
         }}
       >
+        {simple ? (
+          <SimpleToolbar
+            hostName={hostName}
+            ping={stats.ping}
+            streaming={status === 'Streaming'}
+            chat={chatOffered ? { open: chatOpen, unread: chatUnread, toggle: () => (chatOpen ? setChatOpen(false) : openChat()) } : undefined}
+            onFiles={filesOffered ? () => (fileTransfer ? setFileManager({}) : showShareToast(t('File transfer is turned off in Settings'))) : null}
+            combos={viewOnly ? [] : combosFor(agentHostOs)}
+            onCombo={(id) => {
+              const combo = KEY_COMBOS.find((c) => c.id === id);
+              if (combo) for (const [vk, isDown] of comboStrokes(combo.keys)) sendRawKeyEvent(vk, isDown, 0);
+            }}
+            displays={availableDisplays}
+            activeDisplay={activeDisplay}
+            onDisplay={(id) => updateSetting('display', id)}
+            quality={currentQuality()}
+            onQuality={applyQuality}
+            onDetails={() => setShowSettingsModal(true)}
+            fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
+            sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
+            pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
+            localCursor={{ on: !hideLocalCursor, toggle: () => { const v = !hideLocalCursor; setHideLocalCursor(v); localStorage.setItem('lunaris_stream_hide_cursor', String(v)); } }}
+            gameMouse={windowsHost && !sourceId ? {
+              on: gameMouseActive,
+              available: gameMouse === 'usbip',
+              why: gameMouse === 'usbip' ? undefined : gameMouse === 'none' ? t('Needs usbip-win2') : t('Needs a newer agent'),
+              toggle: () => setGameMouseOn(!gameMouseOn),
+            } : undefined}
+            stats={{ on: showStats, toggle: () => { const v = !showStats; setShowStats(v); localStorage.setItem('lunaris_show_stats', String(v)); } }}
+            pinned={{ on: isHeaderPinned, toggle: () => { const v = !isHeaderPinned; setIsHeaderPinned(v); localStorage.setItem('lunaris_header_pinned', String(v)); } }}
+            restart={!sourceId && !guest && isAdmin ? { disabled: restartWaiting, computer: () => void askRestart('computer'), agent: () => void askRestart('agent') } : undefined}
+            onCollapse={() => { setIsHeaderVisible(false); if (headerTimeoutRef.current) clearTimeout(headerTimeoutRef.current); }}
+            onAdvanced={onUiMode ? () => onUiMode('advanced') : undefined}
+            onEnd={leaveSession}
+          />
+        ) : (<>
         <button onClick={leaveSession} className="stream-action-btn" title="Leave Session" style={{ marginRight: '0.25rem' }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <polyline points="15 18 9 12 15 6" />
@@ -4842,6 +5029,27 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <option key={combo.id} value={combo.id}>{combo.id === 'win' ? t('Windows key (Super)') : combo.label}</option>
           ))}
         </select>
+
+        {/* Restart the computer or its agent, then connect again (restartWait.ts). */}
+        {!sourceId && !guest && isAdmin && (
+          <select
+            value=""
+            onChange={(e) => {
+              const what = e.target.value as RestartWhat | '';
+              e.currentTarget.blur();
+              if (what) void askRestart(what);
+            }}
+            className="stream-select"
+            title={t('Restart the computer or its agent')}
+            aria-label={t('Restart the computer or its agent')}
+            disabled={restartWaiting}
+          >
+            <option value="">{t('Power')}</option>
+            <option value="computer">{t('Restart the computer')}</option>
+            <option value="agent">{t('Restart only the agent')}</option>
+          </select>
+        )}
+        {restartNote && <span className="stream-restart-note" role="status">{restartNote}</span>}
 
         {/* Separator */}
         <div className="stream-menu-separator"></div>
@@ -5068,6 +5276,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <polyline points="18 15 12 9 6 15" />
           </svg>
         </button>
+        {onUiMode && (
+          <button type="button" className="stream-mode-btn" onClick={() => onUiMode('simple')} title={t('Fewer, labelled buttons')}>
+            {t('Simple')}
+          </button>
+        )}
+        </>)}
       </div>
 
       {/* Main Stream Area */}

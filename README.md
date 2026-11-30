@@ -516,12 +516,21 @@ Web Client                    Central Server                  Host Agent
 
 Lunaris stands on the shoulders of several excellent open-source projects. Special thanks to:
 
-- **[RustDesk](https://rustdesk.com/)** — Inspiration for the device management model and user experience.
+- **[RustDesk](https://rustdesk.com/)** — Inspiration for the device management model and user experience. Lunaris's RustDesk connector ports parts of RustDesk 1.5.3 (AGPL-3.0): its wire protocol (`agent/proto/rustdesk/message.proto`), file transfer and quality-of-service logic.
+- **[Sunshine](https://github.com/LizardByte/Sunshine)** (GPL-3.0) — The Windows screen capture, encoding, input and service code of Lunaris and lunaris-media are ports of Sunshine's.
+- **[Moonlight](https://github.com/moonlight-stream)** (moonlight-common-c, moonlight-qt; GPL-3.0) — The Sunshine connector ports their GameStream client code.
 
 ## License
 
-Lunaris is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`) — see [LICENSE](LICENSE).
-Releases before this change were published under the MIT licence.
+Lunaris is licensed under the **GNU Affero General Public License v3.0 or later** (`AGPL-3.0-or-later`) — see [LICENSE](LICENSE).
+In short: you may use, study, change and share it, also commercially; whoever distributes it, changed or not, or lets people use a changed version over a network (for example a hosted Lunaris server), must offer them its complete source code under the same licence.
+
+Code ported from Sunshine and Moonlight (GPL-3.0) keeps its licence; GPL-3.0 §13 and AGPL-3.0 §13 let the two be combined in one work.
+
+Earlier releases: MIT up to the move to the GPL, then `GPL-3.0-or-later` up to 0.8.10; each keeps the licence it was published under.
+
+The name "Lunaris" and its logo are not covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).
 
 Prebuilt packages bundle third-party components (Qt, FFmpeg, x264, …); see
 [`scripts/packaging/THIRD-PARTY-NOTICES.md`](scripts/packaging/THIRD-PARTY-NOTICES.md).
+

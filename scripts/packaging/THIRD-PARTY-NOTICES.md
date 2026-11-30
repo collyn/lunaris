@@ -1,13 +1,13 @@
 # Third-party components in Lunaris packages
 
-Lunaris is free software, licensed under the GNU General Public License v3.0 or
-later (`GPL-3.0-or-later`, see `LICENSE`). Its corresponding source code is the
+Lunaris is free software, licensed under the GNU Affero General Public License
+v3.0 or later (`AGPL-3.0-or-later`, see `LICENSE`). Its corresponding source code is the
 Lunaris repository at the tag of the release: https://github.com/collyn/lunaris
 (plus https://github.com/collyn/lunaris-media at the revision pinned in
 `Cargo.lock`).
 
-The prebuilt packages also contain the third-party components below. All are
-GPL-3.0-compatible; nothing "nonfree" is included. The LGPL libraries are
+The prebuilt packages also contain the third-party components below. All are compatible with the
+AGPL-3.0 (GPL-2.0-or-later code through its GPL-3.0 option and §13); nothing "nonfree" is included. The LGPL libraries are
 dynamically linked shared objects that you may replace. Licence texts are
 shipped next to this file (AppImage: `usr/share/licenses/`).
 

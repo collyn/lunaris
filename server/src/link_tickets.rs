@@ -233,6 +233,15 @@ pub async fn redeem_ticket(
     match crate::auth::create_host_jwt(&r.user_id, &username, &role, version, &r.host_id, r.source_id.as_deref()) {
         Ok(token) => {
             info!("Link ticket used by {} for computer {}", username, r.host_id);
+            state.audit.record(crate::audit::Event {
+                kind: crate::audit::kind::LINK_OPENED,
+                user_id: Some(r.user_id.clone()),
+                username: Some(username.clone()),
+                host_id: Some(r.host_id.clone()),
+                ip: Some(security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string()),
+                detail: r.source_id.as_ref().map(|s| serde_json::json!({ "source_id": s })).unwrap_or_default(),
+                ..Default::default()
+            });
             (StatusCode::OK, Json(serde_json::json!({ "token": token, "account": username }))).into_response()
         }
         Err(e) => {

@@ -219,12 +219,14 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
         warn!("{} said an agent version that is not one: not kept", agent_id);
         return;
     };
-    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ? WHERE id = ?")
+    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ?, agent_remote_restart = ?, agent_guests = ? WHERE id = ?")
         .bind(&build.version)
         .bind(&build.os)
         .bind(&build.install)
         .bind(&build.game_mouse)
         .bind(build.remote_update)
+        .bind(build.remote_restart)
+        .bind(build.guests)
         .bind(agent_id)
         .execute(&state.db)
         .await
@@ -837,7 +839,7 @@ mod tests {
             assert_eq!(group, &None, "a form without a group says nothing about it");
             assert_eq!((name.as_str(), connector.as_str()), ("Den PC", "rustdesk"));
             assert_eq!(values.get("password").map(String::as_str), Some("s3cret-pw"));
-            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![source("den-pc-ab12", "Den PC")], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None }).await;
+            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![source("den-pc-ab12", "Den PC")], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None, interfaces: vec![] }).await;
             // An answer from another agent with the same request id is not believed.
             crate::signaling::agent_message(&agent_state, "h2", AgentMessage::SourceChanged { request_id: request_id.clone(), id: None, error: Some("forged".into()), setup: None }).await;
             crate::signaling::agent_message(&agent_state, "h1", AgentMessage::SourceChanged { request_id, id: Some("den-pc-ab12".into()), error: None, setup: None }).await;
@@ -889,7 +891,7 @@ mod tests {
         let agent = tokio::spawn(async move {
             let Some(ServerToAgentMessage::ChangeSource { request_id, change, .. }) = to_agent.recv().await else { panic!("no ChangeSource") };
             assert_eq!(change, SourceChange::Remove { id: "den-pc-ab12".into() });
-            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None }).await;
+            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None, interfaces: vec![] }).await;
             crate::signaling::agent_message(&agent_state, "h1", AgentMessage::SourceChanged { request_id, id: Some("den-pc-ab12".into()), error: None, setup: None }).await;
         });
         let (status, _) = body(remove_source(admin(), Path(("h1".into(), "den-pc-ab12".into())), State(state.clone())).await).await;
@@ -908,7 +910,8 @@ mod tests {
             connectors: vec![],
             manageable: true,
             addresses: vec![],
-            build: Some(common::AgentBuild { version: version.into(), os: os.into(), install: install.into(), game_mouse: None, remote_update: None }),
+            build: Some(common::AgentBuild { version: version.into(), os: os.into(), install: install.into(), game_mouse: None, remote_update: None, remote_restart: None, guests: None }),
+            interfaces: vec![],
         };
         let kept = || async {
             sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>("SELECT agent_version, agent_os, agent_install FROM hosts WHERE id = 'h1'")
@@ -932,7 +935,8 @@ mod tests {
             connectors: vec![],
             manageable: true,
             addresses: vec![],
-            build: Some(common::AgentBuild { version: "0.7.8".into(), os: "windows".into(), install: "windows".into(), game_mouse: Some(game_mouse.into()), remote_update: Some(true) }),
+            build: Some(common::AgentBuild { version: "0.7.8".into(), os: "windows".into(), install: "windows".into(), game_mouse: Some(game_mouse.into()), remote_update: Some(true), remote_restart: None, guests: None }),
+            interfaces: vec![],
         };
         let mouse = || async {
             sqlx::query_scalar::<_, Option<String>>("SELECT agent_game_mouse FROM hosts WHERE id = 'h1'")
@@ -945,7 +949,7 @@ mod tests {
         crate::signaling::agent_message(&state, "h1", with_mouse("<b>")).await;
         assert_eq!(mouse().await, None);
         // An older agent says nothing: what was kept stays.
-        crate::signaling::agent_message(&state, "h1", AgentMessage::Sources { sources: vec![], connectors: vec![], manageable: true, addresses: vec![], build: None }).await;
+        crate::signaling::agent_message(&state, "h1", AgentMessage::Sources { sources: vec![], connectors: vec![], manageable: true, addresses: vec![], build: None, interfaces: vec![] }).await;
         assert_eq!(kept().await.0.as_deref(), Some("0.7.8"));
     }
 
@@ -961,7 +965,7 @@ mod tests {
         crate::signaling::agent_message(
             &state,
             "h1",
-            AgentMessage::Sources { sources: vec![den, source("old-2", "Old agent's")], connectors: vec![rustdesk()], manageable: true, addresses: vec!["192.168.1.20".into(), "not an ip".into()], build: None },
+            AgentMessage::Sources { sources: vec![den, source("old-2", "Old agent's")], connectors: vec![rustdesk()], manageable: true, addresses: vec!["192.168.1.20".into(), "not an ip".into()], build: None, interfaces: vec![] },
         )
         .await;
 
@@ -1273,7 +1277,7 @@ mod tests {
         assert_eq!(status(&list), [("a-off".into(), true, Some(true)), ("b-on".into(), false, Some(false)), ("c-new".into(), true, None)]);
 
         // Through the agent's connection, as the agent sends it.
-        crate::signaling::agent_message(&state, "h1", AgentMessage::Sources { sources: vec![checked("a-off", "A off", Some(false))], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None }).await;
+        crate::signaling::agent_message(&state, "h1", AgentMessage::Sources { sources: vec![checked("a-off", "A off", Some(false))], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None, interfaces: vec![] }).await;
         let (_, list) = body(list_sources(user("alice"), State(state.clone())).await).await;
         assert_eq!(status(&list), [("a-off".into(), false, Some(false))]);
 
@@ -1405,7 +1409,7 @@ mod tests {
         let agent_state = state.clone();
         let agent = tokio::spawn(async move {
             let (request_id, _) = asked(&mut to_agent).await;
-            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![SourceInfoMsg { id: "den-pc-ab12".into(), name: "Den PC".into(), connector: "sunshine".into(), group: None, online: None, values: None }], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None }).await;
+            crate::signaling::agent_message(&agent_state, "h1", AgentMessage::Sources { sources: vec![SourceInfoMsg { id: "den-pc-ab12".into(), name: "Den PC".into(), connector: "sunshine".into(), group: None, online: None, values: None }], connectors: vec![rustdesk()], manageable: true, addresses: vec![], build: None, interfaces: vec![] }).await;
             crate::signaling::agent_message(&agent_state, "h1", AgentMessage::SourceChanged { request_id, id: Some("den-pc-ab12".into()), error: None, setup: None }).await;
             to_agent
         });

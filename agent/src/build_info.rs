@@ -14,6 +14,8 @@ pub fn current() -> common::AgentBuild {
         install: install_kind().to_string(),
         game_mouse: crate::game_mouse::availability().map(str::to_string),
         remote_update: Some(crate::remote_update::offered()),
+        remote_restart: Some(crate::restart::offered()),
+        guests: Some(true),
     }
 }
 
