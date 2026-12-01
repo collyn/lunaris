@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BITRATES, CHROMAS, RESOLUTIONS, bitrateLabel, readDisplayMode, readVolume, objectFitFor, pictureClip, pointerReference, resolutionSize, shownPictureSize, type DisplayMode } from '../streamOptions';
+import { BITRATES, CHROMAS, NATIVE_RESOLUTION, RESOLUTIONS, bitrateLabel, readDisplayMode, readVolume, objectFitFor, pictureClip, pointerReference, resolutionSize, shownPictureSize, type DisplayMode } from '../streamOptions';
 import StreamSettingsDialog, { type StreamSettingsValues, type ViewerSettings } from './StreamSettingsDialog';
 import { t } from '../i18n';
 import { WebShare, readClipboardSync, readFileTransfer } from '../share';
@@ -1727,9 +1727,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         addLog("Sent GetAppList command.");
       } else {
         setStatus("Signaling...");
-        let width = 1920;
-        let height = 1080;
-        {
+        // Native: no size asked, the agent sends its screen's own.
+        let width: number | undefined;
+        let height: number | undefined;
+        if (activeResolution !== NATIVE_RESOLUTION) {
           const size = resolutionSize(activeResolution);
           width = size.width;
           height = size.height;
@@ -4926,6 +4927,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           className="stream-select"
           title="Resolution"
         >
+          <option value={NATIVE_RESOLUTION}>{t('Native')}</option>
           {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
         </select>
 

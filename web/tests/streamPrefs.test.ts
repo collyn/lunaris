@@ -20,7 +20,7 @@ const memory = (init: Record<string, string> = {}) => {
 
 test('defaults when nothing is saved', () => {
   const d = loadDefaults(memory());
-  assert.deepEqual(d, { resolution: '1080p', fps: 60, bitrate: 15000, codec: 'auto', chroma: '420', encoder: 'auto', display: 'default' });
+  assert.deepEqual(d, { resolution: 'native', fps: 60, bitrate: 15000, codec: 'auto', chroma: '420', encoder: 'auto', display: 'default' });
 });
 
 test('saved defaults are read back; nonsense falls back', () => {
@@ -68,7 +68,7 @@ test('a computer keeps only what differs from the defaults', () => {
   const own = saveComputerPrefs(s, key, { ...loadDefaults(s), fps: 120, display: '\\\\.\\DISPLAY2' });
   assert.deepEqual(own, { fps: 120, display: '\\\\.\\DISPLAY2' });
   assert.equal(prefsFor(s, key).fps, 120);
-  assert.equal(prefsFor(s, key).resolution, '1080p');
+  assert.equal(prefsFor(s, key).resolution, 'native');
   // Other computers follow the defaults.
   assert.equal(prefsFor(s, hostPrefsKey('h2')).fps, 60);
   // The defaults change: what the computer did not change follows them.

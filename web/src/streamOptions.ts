@@ -12,7 +12,11 @@ export const RESOLUTIONS = [
   { value: '540p', label: '540p', width: 960, height: 540 },
 ] as const;
 
-export const DEFAULT_RESOLUTION = '1080p';
+/** The remote screen's own size: no size is asked, the agent sends the
+ *  shown display's (agents before 0.8.13 send 1080p then). */
+export const NATIVE_RESOLUTION = 'native';
+
+export const DEFAULT_RESOLUTION = NATIVE_RESOLUTION;
 
 export const FPS_OPTIONS = [240, 144, 120, 90, 75, 60, 30];
 

@@ -375,6 +375,18 @@ pub(crate) fn hardware_encoder_opens_blocking(
     ok
 }
 
+/// The pixel size of display `id` (else the primary one), even, for a viewer
+/// that asks for this computer's own size.
+async fn native_display_size(id: Option<&str>) -> Option<(u32, u32)> {
+    let displays = lunaris_media::capture::list_displays_for_capabilities().await.ok()?;
+    let display = id
+        .filter(|id| *id != "default")
+        .and_then(|id| displays.iter().find(|d| d.id == id))
+        .or_else(|| displays.iter().find(|d| d.is_primary))
+        .or(displays.first())?;
+    (display.width >= 64 && display.height >= 64).then(|| (display.width.min(8192) & !1, display.height.min(8192) & !1))
+}
+
 async fn hardware_encoder_opens(
     codec: lunaris_media::VideoCodec,
     width: u32,
@@ -423,8 +435,15 @@ pub async fn setup_bridge_session(
         tokio::sync::mpsc::unbounded_channel::<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>(
         );
 
-    let mut resolution_width = width.unwrap_or(1920);
-    let mut resolution_height = height.unwrap_or(1080);
+    // No size asked (the viewer's "Native"): the size of the display shown,
+    // else 1080p as before.
+    let native = if width.is_none() || height.is_none() {
+        native_display_size(display_id.as_deref()).await
+    } else {
+        None
+    };
+    let mut resolution_width = width.or(native.map(|n| n.0)).unwrap_or(1920);
+    let mut resolution_height = height.or(native.map(|n| n.1)).unwrap_or(1080);
     let mut stream_fps = fps.unwrap_or(60);
     let mut stream_bitrate = bitrate.unwrap_or(8000);
     let mut yuv444 = yuv444;

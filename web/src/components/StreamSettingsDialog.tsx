@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  BITRATES, CHROMAS, CODECS, DISPLAY_MODES, FPS_OPTIONS, MOUSE_QUEUES, RESOLUTIONS,
+  BITRATES, CHROMAS, CODECS, DISPLAY_MODES, FPS_OPTIONS, MOUSE_QUEUES, NATIVE_RESOLUTION, RESOLUTIONS,
   bitrateLabel, mouseQueueLabel, readDisplayMode, readVolume, type DisplayMode,
 } from '../streamOptions';
 import { t } from '../i18n';
@@ -237,8 +237,9 @@ export default function StreamSettingsDialog({
               <>
                 <h3 className="ssd-section">{t('Picture')}</h3>
                 <div className="ssd-card">
-                  <Row title={t('Resolution')} hint={t('Size of the picture the remote computer sends. Default 1080p (FHD).')}>
+                  <Row title={t('Resolution')} hint={t("Size of the picture the remote computer sends. Default: its screen's own size.")}>
                     <select value={values.resolution} onChange={(e) => onChange('resolution', e.target.value)}>
+                      <option value={NATIVE_RESOLUTION}>{t("Native (the remote screen's size)")}</option>
                       {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label} ({r.width} × {r.height})</option>)}
                     </select>
                   </Row>
