@@ -23,13 +23,14 @@ cd "$WORK"
 cd ffmpeg
 
 FLAGS="-arch $ARCH -mmacosx-version-min=$MIN_MACOS"
+# bash 3.2 (macOS) calls an empty array unbound under set -u: expanded with +.
 cross=()
 if [ "$ARCH" != "$(uname -m)" ]; then
   cross=(--enable-cross-compile --target-os=darwin --arch="$ARCH")
 fi
 
 echo "== FFmpeg $FFMPEG_VERSION for macOS $ARCH (min $MIN_MACOS)"
-./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" "${cross[@]}" \
+./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" ${cross[@]+"${cross[@]}"} \
   --cc="clang $FLAGS" --extra-ldflags="$FLAGS" \
   --enable-static --disable-shared --enable-pic \
   --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-everything \
