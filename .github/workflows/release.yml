@@ -526,9 +526,138 @@ jobs:
           name: agent-installer-windows
           path: lunaris-agent-installer.exe
 
+  # macOS: Lunaris.app (agent + menu bar helper) and the server, for Apple
+  # Silicon and Intel (cross-compiled on the Apple Silicon runner; the Qt
+  # from aqt is universal). The agent captures with ScreenCaptureKit and
+  # encodes with VideoToolbox (trimmed static FFmpeg, build-ffmpeg-macos.sh).
+  # Signed ad hoc: no Developer ID yet.
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      # The server embeds web/dist.
+      - name: Build Web Frontend
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly-2026-04-17
+          targets: ${{ matrix.target }}
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-${{ matrix.arch }}
+          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/packaging/build-ffmpeg-macos.sh') }}
+
+      - name: Build FFmpeg (VideoToolbox only)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: scripts/packaging/build-ffmpeg-macos.sh "$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}" ${{ matrix.arch }}
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with:
+          version: '6.7.3'
+          host: 'mac'
+          target: 'desktop'
+          arch: 'clang_64'
+
+      - name: Tools for the app icon
+        run: brew install librsvg
+
+      - name: Build agent, menu bar helper and server
+        run: |
+          set -euo pipefail
+          Q="$QT_ROOT_DIR"
+          # cxx-qt 0.6 looks for Qt's headers in include/, the macOS Qt keeps
+          # them in its frameworks.
+          inc=""
+          for m in QtCore QtGui QtQml QtQuick QtWidgets QtNetwork QtQmlModels; do inc="$inc -I$Q/lib/$m.framework/Headers"; done
+          export QMAKE="$Q/bin/qmake" CXXFLAGS="-F$Q/lib $inc" FFMPEG_DIR="$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}"
+          cargo build --release --locked --target ${{ matrix.target }} -p agent -p approval-helper -p server
+
+      # The project's self-signed code signing certificate (MACOS_SIGNING_P12,
+      # base64 of a .p12, and its password): every release signed by it keeps
+      # the Screen Recording and Accessibility permissions through updates.
+      # Without the secret (forks) the app is signed ad hoc.
+      - name: Signing certificate
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${P12:-}" ]; then
+            echo "::warning::MACOS_SIGNING_P12 is not set: the macOS app is signed ad hoc (permissions are asked again after each update)"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/lunaris-signing.keychain-db"
+          kcpw="$(openssl rand -base64 24)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          # Self-signed: not "valid" to macOS, so it is named by its SHA-1.
+          id="$(security find-identity -p codesigning "$kc" | awk '/Lunaris Code Signing/ { print $2; exit }')"
+          [ -n "$id" ] || { echo "::error::no Lunaris Code Signing identity in MACOS_SIGNING_P12"; exit 1; }
+          echo "LUNARIS_MAC_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          out="target/${{ matrix.target }}/release"
+          mkdir -p dist
+          scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist
+          cp "$out/server" dist/lunaris-server
+          codesign --force --sign "${LUNARIS_MAC_SIGN_IDENTITY:--}" --identifier dev.lunaris.server dist/lunaris-server
+          tar -C dist -czf "dist/lunaris-server-macos-${{ matrix.arch }}.tar.gz" lunaris-server
+          ls -la dist
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist/Lunaris-*-macos-*.zip
+            dist/lunaris-server-macos-*.tar.gz
+
   release:
     name: Create Release
-    needs: [build-server-linux, build-server-docker, build-linux-packages, test-linux-packages, build-agent-appimage, build-windows]
+    needs: [build-server-linux, build-server-docker, build-linux-packages, test-linux-packages, build-agent-appimage, build-windows, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # Signs and publishes: runs in the "release" environment, so the signing
@@ -612,6 +741,13 @@ jobs:
 
 
 
+      - name: Download macOS Artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: macos-*
+          merge-multiple: true
+          path: ./artifacts/macos
+
       - name: Organize Release Files
         run: |
           mkdir -p release-files
@@ -630,6 +766,10 @@ jobs:
           mv ./artifacts/windows-agent/lunaris-agent-windows.zip ./release-files/
           mv ./artifacts/windows-agent-installer/lunaris-agent-installer.exe ./release-files/lunaris-agent-installer-windows.exe
           mv ./artifacts/windows-client-desktop-installer/lunaris-client-installer.exe ./release-files/lunaris-client-installer-windows.exe
+
+          # macOS
+          mv ./artifacts/macos/Lunaris-*-macos-*.zip ./release-files/
+          mv ./artifacts/macos/lunaris-server-macos-*.tar.gz ./release-files/
 
       # SHA256SUMS over every release file, and SHA256SUMS.sig: an Ed25519
       # signature over its exact bytes. The app and the agent install an
@@ -699,6 +839,8 @@ jobs:
             release-files/lunaris-agent-windows.zip
             release-files/lunaris-agent-installer-windows.exe
             release-files/lunaris-client-installer-windows.exe
+            release-files/Lunaris-*-macos-*.zip
+            release-files/lunaris-server-macos-*.tar.gz
             release-files/SHA256SUMS
             release-files/SHA256SUMS.sig
 

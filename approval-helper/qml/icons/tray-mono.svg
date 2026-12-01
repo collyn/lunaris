@@ -1,0 +1,35 @@
+<!-- The Lunaris mark in one colour (web/src/components/BrandMark.tsx, same
+     shapes): the macOS menu bar icon. Black on clear; macOS recolours it
+     (template image) for light and dark menu bars. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="160 230 784 556" width="784" height="556">
+  <defs>
+    <mask id="arc" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="white"/>
+      <rect x="144" y="400" width="480" height="332" rx="84" fill="black"/>
+      <rect x="509" y="218" width="451" height="336" rx="84" fill="black"/>
+      <circle cx="572" cy="478" r="88" fill="black"/>
+    </mask>
+    <mask id="rear" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="white"/>
+      <rect x="569" y="279" width="331" height="213" rx="29" fill="black"/>
+      <rect x="144" y="400" width="480" height="332" rx="84" fill="black"/>
+      <circle cx="572" cy="478" r="88" fill="black"/>
+    </mask>
+    <mask id="front" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="white"/>
+      <rect x="204" y="461" width="360" height="209" rx="29" fill="black"/>
+      <circle cx="572" cy="478" r="88" fill="black"/>
+    </mask>
+  </defs>
+  <g fill="#000">
+    <path d="M440 405 C500 272 682 280 740 390 C814 538 705 659 590 640" fill="none" stroke="#000" stroke-width="39" stroke-linecap="round" mask="url(#arc)"/>
+    <g mask="url(#rear)"><rect x="533" y="242" width="403" height="288" rx="62"/></g>
+    <g mask="url(#front)">
+      <rect x="168" y="424" width="432" height="284" rx="62"/>
+      <path d="M345 708 v35 h85 v-35"/>
+      <rect x="286" y="740" width="205" height="36" rx="18"/>
+    </g>
+    <circle cx="572" cy="478" r="52" fill="none" stroke="#000" stroke-width="26"/>
+    <circle cx="572" cy="478" r="20"/>
+  </g>
+</svg>

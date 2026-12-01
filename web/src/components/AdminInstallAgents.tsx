@@ -168,7 +168,8 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   useEffect(() => {
     if (created) revealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [created]);
-  const [os, setOs] = useState<InstallOs>(() => (navigator.userAgent.includes('Windows') ? 'windows' : 'linux'));
+  const [os, setOs] = useState<InstallOs>(() =>
+    navigator.userAgent.includes('Windows') ? 'windows' : navigator.userAgent.includes('Mac OS') ? 'macos' : 'linux');
   const [computerName, setComputerName] = useState('');
   const [insecure, setInsecure] = useState(false);
 
@@ -468,7 +469,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
           {enroll ? (
             <>
               <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
-                {([['windows', 'Windows'], ['linux-desktop', 'Linux (desktop)'], ['linux-headless', 'Linux (no desktop)']] as [EnrollKind, string][]).map(([kind, name]) => (
+                {([['windows', 'Windows'], ['macos', 'macOS'], ['linux-desktop', 'Linux (desktop)'], ['linux-headless', 'Linux (no desktop)']] as [EnrollKind, string][]).map(([kind, name]) => (
                   <button key={kind} type="button" role="tab" aria-selected={enrollKind === kind} className={enrollKind === kind ? 'active' : ''} onClick={() => setEnrollKind(kind)}>
                     {t(name)}
                   </button>
@@ -477,7 +478,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
               <p className="install-hint">
                 {enrollKind === 'windows'
                   ? t('Paste into PowerShell opened as Administrator on that computer:')
-                  : enrollKind === 'linux-desktop'
+                  : enrollKind === 'linux-desktop' || enrollKind === 'macos'
                     ? t('Paste into a terminal on that computer, as the person who uses its desktop (no sudo):')
                     : t('Paste into a terminal on that computer (needs sudo):')}
               </p>
@@ -485,7 +486,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
           ) : (
             <>
               <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
-                {(['linux', 'windows'] as InstallOs[]).map((o) => (
+                {(['linux', 'windows', 'macos'] as InstallOs[]).map((o) => (
                   <button
                     key={o}
                     type="button"
@@ -494,7 +495,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
                     className={os === o ? 'active' : ''}
                     onClick={() => setOs(o)}
                   >
-                    {o === 'linux' ? 'Linux' : 'Windows'}
+                    {o === 'linux' ? 'Linux' : o === 'macos' ? 'macOS' : 'Windows'}
                   </button>
                 ))}
               </div>
@@ -502,7 +503,9 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
               <p className="install-hint">
                 {os === 'linux'
                   ? t('Paste into a terminal on each computer (needs sudo):')
-                  : t('Paste into PowerShell opened as Administrator on each computer:')}
+                  : os === 'macos'
+                    ? t('Paste into Terminal on each Mac, as the person who uses it (no sudo):')
+                    : t('Paste into PowerShell opened as Administrator on each computer:')}
               </p>
             </>
           )}

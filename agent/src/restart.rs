@@ -125,7 +125,23 @@ fn restart_computer() -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn restart_computer() -> Result<(), String> {
+    // The "restart" Apple event to loginwindow: what Apple menu > Restart
+    // does for the logged-in user (no administrator needed); apps are asked
+    // to quit first, and one with unsaved work may hold it, as on Linux.
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "tell application \"loginwindow\" to «event aevtrrst»"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn restart_computer() -> Result<(), String> {
     Err("not on this system".into())
 }

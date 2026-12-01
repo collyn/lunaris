@@ -15,6 +15,8 @@ import {
   relativeParts,
   tokenStatus,
   WINDOWS_PIN_CLASS,
+  updateCommand,
+  enrollCommand,
 } from '../src/installCommand.ts';
 
 const TOKEN = 'abc_DEF-123';
@@ -30,6 +32,20 @@ test('linux command with name and self-signed certificate', () => {
   assert.equal(
     installCommand('linux', 'http://10.0.0.5:8090/', TOKEN, { name: 'PC 01', insecure: true }),
     "curl -fsSLk http://10.0.0.5:8090/install/agent.sh | sudo LUNARIS_INSTALL_TOKEN='abc_DEF-123' bash -s -- --name 'PC 01'",
+  );
+});
+
+test('macOS command: run as the person, no sudo', () => {
+  assert.equal(
+    installCommand('macos', 'https://lunaris.example', TOKEN, { name: 'Mac 1' }),
+    "curl -fsSL https://lunaris.example/install/agent-macos.sh | LUNARIS_INSTALL_TOKEN='abc_DEF-123' bash -s -- --name 'Mac 1'",
+  );
+  assert.equal(installScriptUrl('macos', 'https://x/'), 'https://x/install/agent-macos.sh');
+  assert.equal(updateCommand('macos', 'https://x'), 'curl -fsSL https://x/install/agent-macos.sh | bash -s -- --update');
+  assert.equal(
+    enrollCommand('macos', 'https://x', TOKEN),
+    'a=/Applications/Lunaris.app/Contents/MacOS/lunaris-agent; [ -x "$a" ] || a="$HOME$a"; '
+      + "LUNARIS_INSTALL_TOKEN='abc_DEF-123' \"$a\" --enroll --server 'https://x'",
   );
 });
 

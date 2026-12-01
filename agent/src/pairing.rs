@@ -485,40 +485,109 @@ pub fn import_config_file(imported_path: &str, target_path: &str) -> Result<(), 
 
 
 
-/// macOS: starts the agent (`--cli`) at login with the default config
-/// (`--enroll`), as a LaunchAgent.
-#[cfg(target_os = "macos")]
-pub fn enable_macos_login_start() {
-    let exe = match std::env::current_exe() {
-        Ok(path) => path.to_string_lossy().into_owned(),
-        Err(_) => return,
+/// A LaunchAgent property list for `program` with `args`, started at login
+/// in the person's desktop session (ScreenCaptureKit and the privacy
+/// permissions work only there).
+#[cfg(any(target_os = "macos", test))]
+fn launch_agent_plist(label: &str, program: &str, args: &[&str], keep_alive: bool, log: Option<&str>) -> String {
+    let esc = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut argv = format!("        <string>{}</string>\n", esc(program));
+    for a in args {
+        argv.push_str(&format!("        <string>{}</string>\n", esc(a)));
+    }
+    // Restarted when it stops (a crash, or a restart of the agent asked for
+    // from the server, which exits 75); a helper the person quits stays quit.
+    let keep = if keep_alive {
+        "    <key>KeepAlive</key>\n    <true/>\n    <key>ThrottleInterval</key>\n    <integer>5</integer>\n".to_string()
+    } else {
+        "    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n".to_string()
     };
-    let Some(home) = std::env::var_os("HOME") else { return };
-    let dir = std::path::Path::new(&home).join("Library").join("LaunchAgents");
-    let _ = std::fs::create_dir_all(&dir);
-    let content = format!(
+    let logs = log
+        .map(|l| format!("    <key>StandardOutPath</key>\n    <string>{0}</string>\n    <key>StandardErrorPath</key>\n    <string>{0}</string>\n", esc(l)))
+        .unwrap_or_default();
+    format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.lunaris.agent</string>
+    <string>{label}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{}</string>
-        <string>--cli</string>
-    </array>
+{argv}    </array>
     <key>RunAtLoad</key>
     <true/>
-</dict>
-</plist>"#,
-        exe
-    );
-    let _ = std::fs::write(dir.join("com.lunaris.agent.plist"), content);
+{keep}    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+{logs}</dict>
+</plist>
+"#
+    )
+}
+
+/// macOS: starts the agent (`--cli`, the default config) and, when it is
+/// installed beside it, the menu bar helper at login, as LaunchAgents of
+/// this user, and starts them now.
+#[cfg(target_os = "macos")]
+pub fn enable_macos_login_start() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
+    let agents = home.join("Library").join("LaunchAgents");
+    let logs = home.join("Library").join("Logs").join("Lunaris");
+    let _ = std::fs::create_dir_all(&agents);
+    let _ = std::fs::create_dir_all(&logs);
+    let uid = unsafe { libc::getuid() };
+    let mut started = Vec::new();
+    let mut install = |label: &str, program: &std::path::Path, args: &[&str], keep_alive: bool, log: Option<std::path::PathBuf>| {
+        let plist = agents.join(format!("{label}.plist"));
+        let content = launch_agent_plist(
+            label,
+            &program.to_string_lossy(),
+            args,
+            keep_alive,
+            log.as_deref().map(|l| l.to_string_lossy()).as_deref(),
+        );
+        if let Err(e) = std::fs::write(&plist, content) {
+            eprintln!("warning: could not write {}: {e}", plist.display());
+            return;
+        }
+        // Replaced if it was loaded already, then started.
+        let domain = format!("gui/{uid}");
+        let _ = std::process::Command::new("/bin/launchctl").args(["bootout", &format!("{domain}/{label}")]).output();
+        match std::process::Command::new("/bin/launchctl").arg("bootstrap").arg(&domain).arg(&plist).output() {
+            Ok(o) if o.status.success() => started.push(label.to_string()),
+            Ok(o) => eprintln!("warning: launchctl bootstrap {label}: {}", String::from_utf8_lossy(&o.stderr).trim()),
+            Err(e) => eprintln!("warning: launchctl: {e}"),
+        }
+    };
+    install("com.lunaris.agent", &exe, &["--cli"], true, Some(logs.join("agent.log")));
+    let helper = exe.with_file_name("lunaris-approval-helper");
+    if helper.exists() {
+        install("com.lunaris.approval-helper", &helper, &[], false, Some(logs.join("approval-helper.log")));
+    }
+    if !started.is_empty() {
+        println!("Started at login and now: {} (logs in {})", started.join(", "), logs.display());
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn macos_launch_agents_run_in_the_desktop_session() {
+        let agent = super::launch_agent_plist("com.lunaris.agent", "/Applications/Lunaris & Co.app/x", &["--cli"], true, Some("/tmp/a.log"));
+        assert!(agent.contains("<string>/Applications/Lunaris &amp; Co.app/x</string>"));
+        assert!(agent.contains("<string>--cli</string>"));
+        assert!(agent.contains("<key>KeepAlive</key>\n    <true/>"));
+        assert!(agent.contains("<string>Aqua</string>"));
+        assert!(agent.contains("<key>StandardErrorPath</key>"));
+        // A helper the person quits stays quit.
+        let helper = super::launch_agent_plist("com.lunaris.approval-helper", "/x/helper", &[], false, None);
+        assert!(helper.contains("<key>SuccessfulExit</key>\n        <false/>"));
+        assert!(!helper.contains("StandardOutPath"));
+    }
+
     use super::*;
 
     #[test]

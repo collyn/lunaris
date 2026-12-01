@@ -135,7 +135,77 @@ fn windows_interfaces() -> Vec<NetInterface> {
     tidy(out)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// macOS: getifaddrs gives each card's MAC (its AF_LINK entry) and its IPv4
+/// addresses; tunnels, Apple's peer-to-peer links and VM bridges are left out.
+#[cfg(target_os = "macos")]
+pub async fn interfaces() -> Vec<NetInterface> {
+    tokio::task::spawn_blocking(macos_interfaces).await.unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_interfaces() -> Vec<NetInterface> {
+    use std::collections::HashMap;
+    const SKIP: [&str; 10] = ["lo", "utun", "awdl", "llw", "bridge", "ap", "gif", "stf", "anpi", "vmnet"];
+    let mut macs: HashMap<String, [u8; 6]> = HashMap::new();
+    let mut ips: Vec<(String, Ipv4Addr, u8)> = Vec::new();
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list`, freed below; every entry is read
+    // while the list lives.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            warn!("Wake-on-LAN: the network cards could not be listed");
+            return Vec::new();
+        }
+        let mut cur = list;
+        while let Some(ifa) = cur.as_ref() {
+            cur = ifa.ifa_next;
+            if ifa.ifa_addr.is_null() || ifa.ifa_name.is_null() {
+                continue;
+            }
+            let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned();
+            if SKIP.iter().any(|p| name.starts_with(p)) || ifa.ifa_flags & libc::IFF_UP as u32 == 0 {
+                continue;
+            }
+            match (*ifa.ifa_addr).sa_family as i32 {
+                libc::AF_LINK => {
+                    let dl = &*(ifa.ifa_addr as *const libc::sockaddr_dl);
+                    if dl.sdl_alen == 6 {
+                        let start = dl.sdl_nlen as usize;
+                        let data = std::slice::from_raw_parts(dl.sdl_data.as_ptr() as *const u8, start + 6);
+                        let mut mac = [0u8; 6];
+                        mac.copy_from_slice(&data[start..start + 6]);
+                        macs.insert(name, mac);
+                    }
+                }
+                libc::AF_INET => {
+                    let addr = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                    let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
+                    let prefix = if ifa.ifa_netmask.is_null() {
+                        24
+                    } else {
+                        let mask = &*(ifa.ifa_netmask as *const libc::sockaddr_in);
+                        u32::from_be(mask.sin_addr.s_addr).count_ones() as u8
+                    };
+                    ips.push((name, ip, prefix));
+                }
+                _ => {}
+            }
+        }
+        libc::freeifaddrs(list);
+    }
+    let out = ips
+        .into_iter()
+        .filter(|(_, ip, _)| usable(*ip))
+        .filter_map(|(name, ip, prefix)| {
+            let mac = macs.get(&name)?;
+            let mac = common::parse_mac(&common::format_mac(mac))?;
+            Some(NetInterface { ip: ip.to_string(), prefix, mac: common::format_mac(&mac) })
+        })
+        .collect();
+    tidy(out)
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub async fn interfaces() -> Vec<NetInterface> {
     Vec::new()
 }

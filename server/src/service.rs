@@ -1,6 +1,7 @@
-#![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 //! `lunaris-server install | uninstall | status`: run the server as a system
-//! service (systemd on Linux, a Windows service on Windows).
+//! service (systemd on Linux, a Windows service on Windows, a launchd
+//! LaunchDaemon on macOS).
 
 const USAGE_INSTALL: &str = "lunaris-server install [--port <port>]";
 
@@ -560,12 +561,156 @@ pub mod imp {
     }
 }
 
+// ───────────────────────────────── macOS (launchd) ─────────────────────────────────
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    pub(crate) const LABEL: &str = "dev.lunaris.server";
+    const PLIST_PATH: &str = "/Library/LaunchDaemons/dev.lunaris.server.plist";
+    const BIN_PATH: &str = "/usr/local/bin/lunaris-server";
+    const CONF_DIR: &str = "/usr/local/etc/lunaris";
+    const ENV_FILE: &str = "/usr/local/etc/lunaris/server.env";
+    const DATA_DIR: &str = "/Library/Application Support/Lunaris Server";
+    const LOG_FILE: &str = "/Library/Logs/lunaris-server.log";
+
+    /// The LaunchDaemon: started at boot, kept running, its settings file
+    /// read by the server itself (`LUNARIS_ENV_FILE`; launchd has no
+    /// EnvironmentFile).
+    pub fn plist() -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{BIN_PATH}</string>
+        <string>run</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>LUNARIS_DATA_DIR</key>
+        <string>{DATA_DIR}</string>
+        <key>LUNARIS_ENV_FILE</key>
+        <string>{ENV_FILE}</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>3</integer>
+    <key>StandardOutPath</key>
+    <string>{LOG_FILE}</string>
+    <key>StandardErrorPath</key>
+    <string>{LOG_FILE}</string>
+</dict>
+</plist>
+"#
+        )
+    }
+
+    fn require_root() -> Result<(), String> {
+        if unsafe { libc::geteuid() } != 0 {
+            return Err("this command needs root: run it with sudo".into());
+        }
+        Ok(())
+    }
+
+    fn launchctl(args: &[&str]) -> Result<(), String> {
+        let out = Command::new("/bin/launchctl").args(args).output().map_err(|e| format!("launchctl: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!("`launchctl {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    fn env_port() -> Option<u16> {
+        std::fs::read_to_string(ENV_FILE).ok()?.lines().find_map(|l| {
+            l.trim().strip_prefix("SERVER_PORT=").and_then(|v| v.trim().parse().ok())
+        })
+    }
+
+    pub fn install(args: &[String]) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let port_arg = parse_port(args)?;
+        require_root()?;
+
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if exe != Path::new(BIN_PATH) {
+            std::fs::create_dir_all("/usr/local/bin").map_err(|e| format!("/usr/local/bin: {e}"))?;
+            let tmp = format!("{BIN_PATH}.new");
+            std::fs::copy(&exe, &tmp).map_err(|e| format!("copy to {tmp}: {e}"))?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, BIN_PATH).map_err(|e| format!("install {BIN_PATH}: {e}"))?;
+        }
+
+        std::fs::create_dir_all(CONF_DIR).map_err(|e| format!("{CONF_DIR}: {e}"))?;
+        if !Path::new(ENV_FILE).exists() {
+            std::fs::write(ENV_FILE, default_env_file(port_arg.unwrap_or(8090))).map_err(|e| format!("{ENV_FILE}: {e}"))?;
+        } else if let Some(p) = port_arg {
+            let text = std::fs::read_to_string(ENV_FILE).unwrap_or_default();
+            let mut lines: Vec<String> =
+                text.lines().filter(|l| !l.trim().starts_with("SERVER_PORT=")).map(String::from).collect();
+            lines.push(format!("SERVER_PORT={p}"));
+            std::fs::write(ENV_FILE, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
+        }
+        // The settings may hold secrets (LUNARIS_ADMIN_PASSWORD): root only.
+        let _ = std::fs::set_permissions(ENV_FILE, std::fs::Permissions::from_mode(0o600));
+        std::fs::create_dir_all(DATA_DIR).map_err(|e| format!("{DATA_DIR}: {e}"))?;
+        std::fs::set_permissions(DATA_DIR, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+
+        std::fs::write(PLIST_PATH, plist()).map_err(|e| format!("{PLIST_PATH}: {e}"))?;
+        std::fs::set_permissions(PLIST_PATH, std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+        let existing_db = Path::new(DATA_DIR).join("lunaris.db").exists();
+        // Replaced if it was loaded, then started.
+        let _ = launchctl(&["bootout", &format!("system/{LABEL}")]);
+        launchctl(&["bootstrap", "system", PLIST_PATH])?;
+        println!("Installed {BIN_PATH} and the `{LABEL}` LaunchDaemon (starts at boot).");
+        print_summary(Path::new(DATA_DIR), ENV_FILE, env_port().unwrap_or(8090), existing_db);
+        println!();
+        println!("Manage it with: sudo launchctl kickstart -k system/{LABEL} (restart), sudo lunaris-server status");
+        println!("Log: {LOG_FILE}");
+        Ok(())
+    }
+
+    pub fn uninstall(args: &[String]) -> Result<(), String> {
+        let purge = args.iter().any(|a| a == "--purge");
+        require_root()?;
+        let _ = launchctl(&["bootout", &format!("system/{LABEL}")]);
+        let _ = std::fs::remove_file(PLIST_PATH);
+        let _ = std::fs::remove_file(BIN_PATH);
+        if purge {
+            let _ = std::fs::remove_dir_all(DATA_DIR);
+            let _ = std::fs::remove_dir_all(CONF_DIR);
+            let _ = std::fs::remove_file(LOG_FILE);
+            println!("Removed the service, {BIN_PATH}, {CONF_DIR} and all data.");
+        } else {
+            println!("Removed the service and {BIN_PATH}.");
+            println!("Kept settings ({CONF_DIR}) and data ({DATA_DIR}); add --purge to delete them.");
+        }
+        Ok(())
+    }
+
+    pub fn status() -> Result<(), String> {
+        let _ = Command::new("/bin/launchctl").args(["print", &format!("system/{LABEL}")]).status();
+        Ok(())
+    }
+}
+
 // ───────────────────────────────── Other platforms ─────────────────────────────────
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
     pub fn install(_: &[String]) -> Result<(), String> {
-        Err("installing as a service is supported on Linux (systemd) and Windows".into())
+        Err("installing as a service is supported on Linux (systemd), Windows and macOS".into())
     }
     pub fn uninstall(_: &[String]) -> Result<(), String> {
         install(&[])

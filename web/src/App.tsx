@@ -3053,7 +3053,7 @@ function App() {
                   {simpleAdd && userRole === 'admin' && (
                     <ol className="simple-add-steps">
                       <li><span aria-hidden="true">1</span>{t('Choose the system of the computer to control.')}</li>
-                      <li><span aria-hidden="true">2</span>{t('Run the command below on that computer (as administrator).')}</li>
+                      <li><span aria-hidden="true">2</span>{t('Run the command below on that computer, as the line above it says.')}</li>
                       <li><span aria-hidden="true">3</span>{t('It shows up in your list by itself.')}</li>
                     </ol>
                   )}

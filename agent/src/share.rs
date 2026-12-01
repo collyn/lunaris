@@ -283,10 +283,12 @@ fn paste(injector: &lunaris_media::input::InputInjector, text: &str) -> bool {
     drop(guard);
     // Let the clipboard reach the compositor before the app asks for it.
     std::thread::sleep(Duration::from_millis(30));
-    injector.keyboard_key(17, true); // Ctrl
+    // Ctrl+V; Command+V on a Mac (the Windows key is Command there).
+    let modifier = if cfg!(target_os = "macos") { 0x5B } else { 17 };
+    injector.keyboard_key(modifier, true);
     injector.keyboard_key(86, true); // V
     injector.keyboard_key(86, false);
-    injector.keyboard_key(17, false);
+    injector.keyboard_key(modifier, false);
     injector.flush();
     true
 }

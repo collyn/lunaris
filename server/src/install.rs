@@ -581,6 +581,7 @@ async fn usable_token(db: &SqlitePool, token: &str) -> Result<Option<String>, sq
 
 const SH_TEMPLATE: &str = include_str!("install/agent.sh");
 const PS1_TEMPLATE: &str = include_str!("install/agent.ps1");
+const MACOS_TEMPLATE: &str = include_str!("install/agent-macos.sh");
 
 /// What a script is made with.
 #[derive(Debug, PartialEq, Eq)]
@@ -594,12 +595,14 @@ pub struct ScriptValues {
 }
 
 /// The release files the scripts install, by their placeholder.
-fn release_files(version: &str) -> [(&'static str, String); 4] {
+fn release_files(version: &str) -> [(&'static str, String); 6] {
     [
         ("@@SHA256_AGENT_DEB@@", format!("lunaris-agent_{version}_amd64.deb")),
         ("@@SHA256_HELPER_DEB@@", format!("lunaris-approval-helper_{version}_amd64.deb")),
         ("@@SHA256_APPIMAGE@@", "lunaris-agent-linux-x86_64.AppImage".to_string()),
         ("@@SHA256_INSTALLER@@", "lunaris-agent-installer-windows.exe".to_string()),
+        ("@@SHA256_MAC_X86_64@@", format!("Lunaris-{version}-macos-x86_64.zip")),
+        ("@@SHA256_MAC_ARM64@@", format!("Lunaris-{version}-macos-arm64.zip")),
     ]
 }
 
@@ -918,6 +921,11 @@ pub async fn agent_sh(req: axum::extract::Request) -> Response {
 // GET /install/agent.ps1
 pub async fn agent_ps1(req: axum::extract::Request) -> Response {
     script_response(req, PS1_TEMPLATE).await
+}
+
+// GET /install/agent-macos.sh
+pub async fn agent_macos_sh(req: axum::extract::Request) -> Response {
+    script_response(req, MACOS_TEMPLATE).await
 }
 
 #[cfg(test)]
@@ -1403,11 +1411,12 @@ mod tests {
             cert_sha256: Some("cd".repeat(32)),
         };
         let sums = format!(
-            "# lunaris 9.8.7\n{}  lunaris-agent_9.8.7_amd64.deb\n{}  lunaris-agent-installer-windows.exe\n",
+            "# lunaris 9.8.7\n{}  lunaris-agent_9.8.7_amd64.deb\n{}  lunaris-agent-installer-windows.exe\n{}  Lunaris-9.8.7-macos-arm64.zip\n",
             "11".repeat(32),
-            "22".repeat(32)
+            "22".repeat(32),
+            "33".repeat(32)
         );
-        for template in [SH_TEMPLATE, PS1_TEMPLATE] {
+        for template in [SH_TEMPLATE, PS1_TEMPLATE, MACOS_TEMPLATE] {
             for sums in [None, Some(sums.as_bytes())] {
                 let out = render(template, &values, sums);
                 assert!(!out.contains("@@"), "placeholder left");
@@ -1424,6 +1433,9 @@ mod tests {
         assert!(sh.contains(&format!("PINNED_AGENT_DEB='{}'", "11".repeat(32))));
         assert!(sh.contains("PINNED_HELPER_DEB=''"));
         assert!(sh.contains("PINNED_APPIMAGE=''"));
+        let mac = render(MACOS_TEMPLATE, &values, Some(sums.as_bytes()));
+        assert!(mac.contains(&format!("PINNED_MAC_ARM64='{}'", "33".repeat(32))));
+        assert!(mac.contains("PINNED_MAC_X86_64=''"));
         let ps = render(PS1_TEMPLATE, &values, Some(sums.as_bytes()));
         assert!(ps.contains(&format!("$PinnedInstaller = '{}'", "22".repeat(32))));
         let ps = render(PS1_TEMPLATE, &values, None);

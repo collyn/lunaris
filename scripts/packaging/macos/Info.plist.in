@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.lunaris.agent</string>
+    <key>CFBundleName</key>
+    <string>Lunaris</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lunaris</string>
+    <!-- Opening the app opens the menu bar helper; the agent runs from the
+         same bundle as a LaunchAgent. -->
+    <key>CFBundleExecutable</key>
+    <string>lunaris-approval-helper</string>
+    <key>CFBundleIconFile</key>
+    <string>Lunaris</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <!-- A menu bar app: no Dock icon. -->
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Lunaris shows this screen to the people you let connect.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>AGPL-3.0-or-later</string>
+</dict>
+</plist>

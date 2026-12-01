@@ -2,7 +2,7 @@
 // terminal, and the state of each install token. Pure functions only, so they
 // can be tested with node --test (tests/installCommand.test.ts).
 
-export type InstallOs = 'linux' | 'windows';
+export type InstallOs = 'linux' | 'windows' | 'macos';
 
 export interface InstallOptions {
   /** Computer name; empty or missing means the agent uses the hostname. */
@@ -63,7 +63,7 @@ const urlWord = (url: string, quote: (v: string) => string): string =>
 export const normalizeOrigin = (origin: string): string => origin.trim().replace(/\/+$/, '');
 
 export const installScriptUrl = (os: InstallOs, origin: string): string =>
-  `${normalizeOrigin(origin)}/install/${os === 'linux' ? 'agent.sh' : 'agent.ps1'}`;
+  `${normalizeOrigin(origin)}/install/${os === 'linux' ? 'agent.sh' : os === 'macos' ? 'agent-macos.sh' : 'agent.ps1'}`;
 
 /** Windows PowerShell: the class that accepts only the certificate whose
  *  SHA-256 (hex, as BitConverter writes it) it is given (see installCommand). */
@@ -77,8 +77,9 @@ export const WINDOWS_PIN_CLASS =
   + "System.Net.ServicePointManager.ServerCertificateValidationCallback = Check; } }' }; ";
 
 /** Fetches the install script and runs it: in a root shell on Linux (with
- *  `bashEnv` set for it), in PowerShell run as Administrator on Windows
- *  (after `psFirst`). The script's arguments follow. */
+ *  `bashEnv` set for it), as the person on macOS (the agent runs in their
+ *  session: no sudo), in PowerShell run as Administrator on Windows (after
+ *  `psFirst`). The script's arguments follow. */
 const runScript = (
   os: InstallOs,
   origin: string,
@@ -90,13 +91,13 @@ const runScript = (
   const f = fetch?.scriptOrigin ? fetch : null;
   const url = installScriptUrl(os, f?.scriptOrigin ?? origin);
   const pinned = !!(f?.spkiSha256 && f.certSha256);
-  if (os === 'linux') {
+  if (os === 'linux' || os === 'macos') {
     // -k only skips the CA check: with --pinnedpubkey curl still refuses any
     // other key than this server's.
     const curl = pinned
       ? `curl -fsSLk --pinnedpubkey ${bashQuote(`sha256//${f!.spkiSha256}`)}`
       : insecure ? 'curl -fsSLk' : 'curl -fsSL';
-    return `${curl} ${urlWord(url, bashQuote)} | sudo ${bashEnv}bash -s --`;
+    return `${curl} ${urlWord(url, bashQuote)} | ${os === 'linux' ? 'sudo ' : ''}${bashEnv}bash -s --`;
   }
   // Windows PowerShell 5.1 (.NET Framework). Older Windows offers only SSL 3 /
   // TLS 1.0 unless told otherwise, and the server (like GitHub) takes TLS 1.2
@@ -126,7 +127,7 @@ export const installCommand = (
   const name = (opts.name ?? '').trim();
   let cmd = runScript(os, origin, opts.fetch, !!opts.insecure,
     `LUNARIS_INSTALL_TOKEN=${bashQuote(token)} `, `$env:LUNARIS_INSTALL_TOKEN=${psQuote(token)}; `);
-  if (name) cmd += os === 'linux' ? ` --name ${bashQuote(name)}` : ` -Name ${psQuote(name)}`;
+  if (name) cmd += os === 'windows' ? ` -Name ${psQuote(name)}` : ` --name ${bashQuote(name)}`;
   return cmd;
 };
 
@@ -136,12 +137,12 @@ export const updateCommand = (
   os: InstallOs,
   origin: string,
   opts: Pick<InstallOptions, 'fetch' | 'insecure'> = {},
-): string => runScript(os, origin, opts.fetch, !!opts.insecure, '', '') + (os === 'linux' ? ' --update' : ' -Update');
+): string => runScript(os, origin, opts.fetch, !!opts.insecure, '', '') + (os === 'windows' ? ' -Update' : ' --update');
 
 /** Where an agent that is already installed is joined from: a Linux
  *  desktop (the agent of the person's session), a Linux computer without one
  *  (the system service) or Windows (the service). */
-export type EnrollKind = 'linux-desktop' | 'linux-headless' | 'windows';
+export type EnrollKind = 'linux-desktop' | 'linux-headless' | 'windows' | 'macos';
 
 /** The command that joins an agent already installed on a computer to this
  *  server (`lunaris-agent --enroll`, agent/src/lib.rs): nothing is
@@ -163,6 +164,11 @@ export const enrollCommand = (
     return `$env:LUNARIS_INSTALL_TOKEN=${psQuote(token)}; $a = Join-Path $env:ProgramFiles 'Lunaris Agent\\lunaris-agent.exe'; & $a ${args}; if ($LASTEXITCODE -eq 0) { & $a --install-service }; Remove-Item Env:\\LUNARIS_INSTALL_TOKEN`;
   }
   const args = `--enroll --server ${bashQuote(server)}${cert ? ` --server-cert-sha256 ${cert}` : ''}${name ? ` --name ${bashQuote(name)}` : ''}`;
+  if (kind === 'macos') {
+    // Lunaris.app is in /Applications, or in ~/Applications when the person
+    // may not write to /Applications (agent-macos.sh).
+    return `a=/Applications/Lunaris.app/Contents/MacOS/lunaris-agent; [ -x "$a" ] || a="$HOME$a"; LUNARIS_INSTALL_TOKEN=${bashQuote(token)} "$a" ${args}`;
+  }
   return kind === 'linux-headless'
     ? `sudo env LUNARIS_INSTALL_TOKEN=${bashQuote(token)} lunaris-agent --system ${args}`
     : `LUNARIS_INSTALL_TOKEN=${bashQuote(token)} lunaris-agent ${args}`;

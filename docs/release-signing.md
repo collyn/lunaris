@@ -87,3 +87,24 @@ The app and the agent check `https://api.github.com/repos/collyn/lunaris/release
 with the User-Agent `lunaris-updater` and nothing else; "Check for updates
 automatically" in their settings turns that off. They never install an older
 version.
+
+## macOS code signing (self-signed)
+
+Lunaris has no Apple Developer ID. The macOS app (`Lunaris.app`) and server
+are signed with the project's own self-signed certificate,
+"Lunaris Code Signing" (RSA 3072, code signing only, valid until 2046). macOS
+keeps the permissions a person gives the agent (Screen & System Audio
+Recording, Accessibility) keyed to the agent's identifier
+(`dev.lunaris.agent.daemon`) and that certificate, so they stay through
+updates. Signed ad hoc, every build would be a new program and they would be
+asked for again. Gatekeeper still warns at the first open (not notarized).
+
+- CI: the repository secrets `MACOS_SIGNING_P12` (base64 of the `.p12`) and
+  `MACOS_SIGNING_P12_PASSWORD`; the `build-macos` job imports them into a
+  temporary keychain and `scripts/packaging/macos/make-app.sh` signs with
+  `LUNARIS_MAC_SIGN_IDENTITY`. Without the secret the build is signed ad hoc
+  (with a warning).
+- The certificate, its key and the `.p12` password are kept off the
+  repository by the maintainer. Losing them means a new certificate: every
+  Mac then asks for the permissions once more after that update.
+- Never commit the key or the `.p12`.

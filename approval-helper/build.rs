@@ -19,6 +19,14 @@ fn main() {
         .qrc("qml/resources.qrc")
         .build();
 
+    // macOS: Lunaris.app keeps Qt in Contents/Frameworks (macdeployqt,
+    // scripts/packaging/macos/make-app.sh): the helper looks there, and room
+    // is left for macdeployqt to rewrite the library paths.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");
+    }
+
     for f in [
         "qml/Main.qml",
         "qml/ApprovalDialog.qml",
@@ -26,6 +34,8 @@ fn main() {
         "qml/qmldir",
         "qml/resources.qrc",
         "qml/icons/icon.png",
+        "qml/icons/tray-mono.png",
+        "qml/icons/tray-mono@2x.png",
         "src/qt_app.cpp",
         "src/qt_app.h",
     ] {

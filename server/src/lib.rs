@@ -220,6 +220,12 @@ LUNARIS_GATEWAY_LOG (its log level).
 /// binary and `lunaris server` do.
 pub fn run(args: Vec<String>) -> std::process::ExitCode {
     let rest = args.get(1..).unwrap_or(&[]);
+    // macOS: the LaunchDaemon's settings file (service.rs); launchd has no
+    // EnvironmentFile, so the server reads it (variables already set win).
+    #[cfg(target_os = "macos")]
+    if let Some(f) = std::env::var_os("LUNARIS_ENV_FILE") {
+        paths::load_env_file(std::path::Path::new(&f));
+    }
     let result: Result<(), String> = match args.first().map(String::as_str) {
         // On a computer with systemd the server runs as the service
         // (takeover.rs); without a command it says so.
@@ -471,6 +477,7 @@ pub(crate) async fn run_server(
         .route("/api/admin/install-fetch", get(install::fetch_info))
         .route("/install/agent.sh", get(install::agent_sh))
         .route("/install/agent.ps1", get(install::agent_ps1))
+        .route("/install/agent-macos.sh", get(install::agent_macos_sh))
         .route("/ws/agent", get(agent_ws_handler))
         .route("/ws/client", get(client_ws_handler));
 

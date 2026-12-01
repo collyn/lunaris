@@ -467,7 +467,7 @@ where
 /// Agent side: offers the channel for the helper in the background (in a
 /// tokio runtime); `answerer` holds the agent's questions.
 pub fn spawn_listener(answerer: std::sync::Arc<dyn Answerer>) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tokio::spawn(async move {
         if let Err(e) = unix::listen(answerer).await {
             warn!("Approval helper: {}; only the password lets anyone in", e);
@@ -479,14 +479,14 @@ pub fn spawn_listener(answerer: std::sync::Arc<dyn Answerer>) {
             warn!("Approval helper: {}; only the password lets anyone in", e);
         }
     });
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     drop(answerer);
 }
 
 /// Helper side: connects to the agent on this computer, checked (see the
 /// module); the two ends of the channel.
 pub async fn connect() -> io::Result<(Box<dyn AsyncRead + Unpin + Send>, Box<dyn AsyncWrite + Unpin + Send>)> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let stream = unix::connect().await?;
         let (r, w) = stream.into_split();
@@ -498,7 +498,7 @@ pub async fn connect() -> io::Result<(Box<dyn AsyncRead + Unpin + Send>, Box<dyn
         let (r, w) = tokio::io::split(client);
         Ok((Box::new(r), Box::new(w)))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         Err(io::Error::new(io::ErrorKind::Unsupported, "no approval helper on this system"))
     }
@@ -512,11 +512,11 @@ pub fn agent_may_listen() -> bool {
     {
         pipe::service_installed()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         unix::socket_path().is_some()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         false
     }
@@ -560,7 +560,7 @@ const CLIENT_ACCESS: u32 = 0x0001 /* FILE_READ_DATA */
     | 0x0002_0000 /* READ_CONTROL */
     | 0x0010_0000 /* SYNCHRONIZE */;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -574,9 +574,27 @@ mod unix {
     }
 
     /// `$XDG_RUNTIME_DIR/lunaris/approval.sock`; None without that folder.
+    #[cfg(target_os = "linux")]
     pub fn socket_path() -> Option<PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute())?;
         Some(dir.join("lunaris").join("approval.sock"))
+    }
+
+    /// macOS has no XDG_RUNTIME_DIR: the user's own temporary folder
+    /// (`/var/folders/../T`, private to the user, the same for the agent and
+    /// the menu bar helper whichever way they were started), then
+    /// `lunaris/approval.sock`.
+    #[cfg(target_os = "macos")]
+    pub fn socket_path() -> Option<PathBuf> {
+        let mut buf = vec![0u8; 1024];
+        // SAFETY: confstr writes at most buf.len() bytes, NUL-terminated.
+        let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        buf.truncate(n - 1);
+        let dir = PathBuf::from(String::from_utf8(buf).ok()?);
+        dir.is_absolute().then(|| dir.join("lunaris").join("approval.sock"))
     }
 
     /// The socket's folder: made 0700, or an existing one taken when it is

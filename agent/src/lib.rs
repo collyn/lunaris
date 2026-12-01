@@ -751,6 +751,10 @@ pub async fn run_agent(
     name: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     CONNECTED_TO_SERVER.store(false, std::sync::atomic::Ordering::SeqCst);
+    // macOS: the privacy permissions the person here gives once; asking
+    // lists this program (as it is signed) in System Settings.
+    #[cfg(target_os = "macos")]
+    lunaris_media::macos_permissions::ask_missing();
     if crate::pairing::ensure_client_id(&mut config) {
         let id = config.client_unique_id.clone();
         warn!("The config had no computer id; using a new one: {}", id);

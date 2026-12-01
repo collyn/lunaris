@@ -5,5 +5,7 @@
     <file>ApprovalDialog.qml</file>
     <file>qmldir</file>
     <file>icons/icon.png</file>
+    <file>icons/tray-mono.png</file>
+    <file>icons/tray-mono@2x.png</file>
 </qresource>
 </RCC>

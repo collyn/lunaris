@@ -118,6 +118,13 @@ void create_chat_window() {
     // A new line brings the window up without taking the keyboard from
     // what the person here is doing.
     g_chat->setAttribute(Qt::WA_ShowWithoutActivating);
+#ifdef Q_OS_MACOS
+    // The menu bar helper is never the active app, and macOS puts the window
+    // of an inactive app behind the active one's: a chat that comes in would
+    // open unseen. It floats above the others instead (still not taking the
+    // keyboard).
+    g_chat->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+#endif
 
     g_chat_lines = new QListWidget(g_chat);
     g_chat_lines->setWordWrap(true);
@@ -161,6 +168,9 @@ void show_chat_window(bool activate) {
     create_chat_window();
     if (!g_chat->isVisible())
         g_chat->show();
+#ifdef Q_OS_MACOS
+    g_chat->raise();
+#endif
     if (activate) {
         g_chat->raise();
         g_chat->activateWindow();
@@ -277,14 +287,25 @@ void create_tray() {
     QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
+#ifdef Q_OS_MACOS
+    // The menu bar: the one-colour mark (as on the web page), a template
+    // image that macOS draws black or white to suit the menu bar.
+    QIcon trayIcon(QStringLiteral(":/icons/tray-mono.png"));
+    trayIcon.setIsMask(true);
+    g_tray = new QSystemTrayIcon(trayIcon);
+#else
     g_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/icon.png")));
+#endif
     g_tray->setToolTip(QStringLiteral("Lunaris Agent"));
     g_tray->setContextMenu(menu);
-    // A left click shows the same menu (Windows gives it only the right).
+#ifndef Q_OS_MACOS
+    // A left click shows the same menu (Windows gives it only the right;
+    // the macOS menu bar opens it by itself).
     QObject::connect(g_tray, &QSystemTrayIcon::activated, [menu](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger)
             menu->popup(QCursor::pos());
     });
+#endif
 
     // Shown while an agent lets this helper answer; what it offers follows.
     auto refresh = [open, restart, chat] {
