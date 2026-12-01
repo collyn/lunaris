@@ -574,11 +574,16 @@ pub async fn setup_bridge_session(
             preferred_encoder: encoder.clone(),
             yuv444,
             colorspace: media_colorspace,
-            microphone,
+            // The computer's microphone is never sent to a viewer who may
+            // only watch: the question at the computer says "view only" and
+            // nothing of a microphone (issue #9; the server drops it for
+            // guests too).
+            microphone: microphone && !view_only,
         };
         let screen = display_id.clone().unwrap_or_else(|| "default".to_string());
         let joined = crate::media_hub::join(&screen, wanted, |running| {
             viewer_decodes(running, &codec_str, yuv444, decode_codecs.as_deref())
+                && watcher_may_hear(view_only, running.microphone)
         });
         if joined.joined_running {
             resolution_width = joined.config.width;
@@ -1131,6 +1136,7 @@ pub async fn setup_bridge_session(
             Some(input_tx.clone()),
             Some(pipeline_cmd_tx_shared.clone()),
             Some(latest_host_cursor_payload.clone()),
+            view_only,
         )
         .await,
     );
@@ -1141,6 +1147,7 @@ pub async fn setup_bridge_session(
             Some(input_tx.clone()),
             None,
             None,
+            view_only,
         )
         .await,
     );
@@ -1151,6 +1158,7 @@ pub async fn setup_bridge_session(
             Some(input_tx.clone()),
             None,
             None,
+            view_only,
         )
         .await,
     );
@@ -1161,6 +1169,7 @@ pub async fn setup_bridge_session(
             Some(input_tx.clone()),
             None,
             None,
+            view_only,
         )
         .await,
     );
@@ -1171,6 +1180,7 @@ pub async fn setup_bridge_session(
             Some(key_input_tx.clone()),
             None,
             None,
+            view_only,
         )
         .await,
     );
@@ -2174,6 +2184,9 @@ async fn setup_data_channel_handler(
     >,
     // The latest host cursor payload, replayed when the channel opens.
     replay_on_open: Option<Arc<tokio::sync::Mutex<Option<String>>>>,
+    // A viewer who may only watch: it does not change the stream's bitrate
+    // or frame rate (they are shared with every viewer of the screen).
+    view_only: bool,
 ) -> tokio::task::JoinHandle<()> {
     let last_timestamp = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let label = data_channel.label().await.unwrap_or_default();
@@ -2240,6 +2253,10 @@ async fn setup_data_channel_handler(
                 // media pipeline, not to the input injector.
                 if let Some(ref pipeline_cmd) = pipeline_cmd_tx {
                     if let Some(command) = pipeline_command_of(&packet) {
+                        if view_only && !stream_change_allowed_for_watcher(&command) {
+                            debug!("A viewer who may only watch asked for {:?}: not applied", command);
+                            return;
+                        }
                         if matches!(command, lunaris_media::pipeline::PipelineCommand::RequestKeyframe) {
                             debug!("IDR frame requested via data channel");
                         } else {
@@ -2259,6 +2276,21 @@ async fn setup_data_channel_handler(
             .await;
         }
     })
+}
+
+/// Whether a viewer may join a running stream for its sound: one who may
+/// only watch does not join a stream with the computer's microphone in it
+/// (another viewer asked for it); it gets a capture of its own, without.
+fn watcher_may_hear(view_only: bool, stream_has_microphone: bool) -> bool {
+    !(view_only && stream_has_microphone)
+}
+
+/// What a viewer who may only watch may still ask of the pipeline: a key
+/// frame (to repair its own picture). Bitrate and frame rate are shared by
+/// every viewer of the screen, which gets the lowest any of them asks for,
+/// so a watch-only guest could lower them for everybody (issue #10).
+fn stream_change_allowed_for_watcher(command: &lunaris_media::pipeline::PipelineCommand) -> bool {
+    matches!(command, lunaris_media::pipeline::PipelineCommand::RequestKeyframe)
 }
 
 /// The media pipeline command a data channel packet asks for, if any.
@@ -2685,6 +2717,24 @@ mod pipeline_command_tests {
         assert_eq!(fps(u32::MAX), 240);
         assert!(matches!(pipeline_command_of(&InboundPacket::RequestVideoIdr), Some(PipelineCommand::RequestKeyframe)));
         assert!(pipeline_command_of(&InboundPacket::GameMouse { on: true }).is_none());
+    }
+}
+
+#[cfg(test)]
+mod watcher_tests {
+    use super::*;
+    use lunaris_media::pipeline::PipelineCommand;
+
+    #[test]
+    fn a_viewer_who_may_only_watch_changes_nothing_shared() {
+        // Issue #10: only a key frame, for its own picture.
+        assert!(stream_change_allowed_for_watcher(&PipelineCommand::RequestKeyframe));
+        assert!(!stream_change_allowed_for_watcher(&PipelineCommand::SetBitrate(500)));
+        assert!(!stream_change_allowed_for_watcher(&PipelineCommand::SetFps(1)));
+        // Issue #9: no stream with the computer's microphone for it.
+        assert!(!watcher_may_hear(true, true));
+        assert!(watcher_may_hear(true, false));
+        assert!(watcher_may_hear(false, true));
     }
 }
 

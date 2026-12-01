@@ -113,11 +113,30 @@ pub fn relays_for(target: &[NetInterface], online: &[(String, Vec<NetInterface>)
         .collect()
 }
 
-/// Where this server sends the packets: 255.255.255.255 and the target's
-/// networks' broadcast addresses.
+/// Whether a card's whole network is a private (RFC 1918) or link-local
+/// one: what an agent says of its cards is not trusted to name a network on
+/// the internet, where this server would otherwise send packets (issue #12).
+fn private_network(card: &NetInterface) -> bool {
+    let Ok(ip) = card.ip.parse::<Ipv4Addr>() else { return false };
+    let o = ip.octets();
+    let (inside, at_least) = match o {
+        [10, ..] => (true, 8),
+        [172, b, ..] if (16..=31).contains(&b) => (true, 12),
+        [192, 168, ..] => (true, 16),
+        [169, 254, ..] => (true, 16),
+        _ => (false, 32),
+    };
+    // A shorter prefix would reach past the range (10.0.0.1/1 is half the
+    // internet).
+    inside && card.prefix >= at_least && card.prefix <= 32
+}
+
+/// Where this server sends the packets: 255.255.255.255 (not routed past
+/// the server's own networks) and the broadcast addresses of the target's
+/// private networks.
 pub fn server_targets(target: &[NetInterface]) -> Vec<Ipv4Addr> {
     let mut out = vec![Ipv4Addr::BROADCAST];
-    for b in target.iter().filter_map(NetInterface::broadcast) {
+    for b in target.iter().filter(|c| private_network(c)).filter_map(NetInterface::broadcast) {
         if !out.contains(&b) {
             out.push(b);
         }
@@ -255,6 +274,29 @@ mod tests {
         assert_eq!(relays_for(&target, &online), vec!["near", "near2", "near3"]);
         assert_eq!(server_targets(&target), vec![Ipv4Addr::BROADCAST, Ipv4Addr::new(192, 168, 10, 255)]);
         assert_eq!(macs_of(&[card("1.1.1.1", 24, "aa:bb:cc:dd:ee:f0"), card("1.1.1.2", 24, "aa:bb:cc:dd:ee:f0")]), vec!["aa:bb:cc:dd:ee:f0"]);
+    }
+
+    #[test]
+    fn packets_go_to_private_networks_only() {
+        // Issue #12: a card on a public network adds no address.
+        assert_eq!(server_targets(&[card("8.8.8.1", 30, "aa:bb:cc:dd:ee:f0")]), vec![Ipv4Addr::BROADCAST]);
+        // Nor a private address with a prefix that reaches past its range.
+        assert_eq!(server_targets(&[card("10.0.0.1", 1, "aa:bb:cc:dd:ee:f0")]), vec![Ipv4Addr::BROADCAST]);
+        assert_eq!(server_targets(&[card("172.16.0.1", 8, "aa:bb:cc:dd:ee:f0")]), vec![Ipv4Addr::BROADCAST]);
+        assert_eq!(
+            server_targets(&[
+                card("10.1.2.3", 8, "aa:bb:cc:dd:ee:f0"),
+                card("172.20.0.5", 16, "aa:bb:cc:dd:ee:f1"),
+                card("169.254.3.4", 16, "aa:bb:cc:dd:ee:f2"),
+                card("100.64.0.9", 10, "aa:bb:cc:dd:ee:f3"),
+            ]),
+            vec![
+                Ipv4Addr::BROADCAST,
+                Ipv4Addr::new(10, 255, 255, 255),
+                Ipv4Addr::new(172, 20, 255, 255),
+                Ipv4Addr::new(169, 254, 255, 255),
+            ]
+        );
     }
 
     #[tokio::test]

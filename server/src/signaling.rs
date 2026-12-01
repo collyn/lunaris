@@ -1729,7 +1729,10 @@ async fn handle_client_signaling(
                         display_id: display_id.clone(),
                         chroma: chroma.clone(),
                         encoder_csc_mode,
-                        microphone,
+                        // A guest of an invite link never gets the
+                        // computer's microphone: the question at the computer
+                        // does not mention it (issue #9).
+                        microphone: if guest.is_some() { None } else { microphone },
                         source_id: source_id.clone(),
                         decode_codecs: decode_codecs.clone(),
                         ice_servers: Some(ice_servers),
@@ -2577,7 +2580,8 @@ mod tests {
             display_id: None,
             chroma: None,
             encoder_csc_mode: None,
-            microphone: None,
+            // Asked for: a guest never gets it (issue #9).
+            microphone: Some(true),
             source_id: None,
             decode_codecs: None,
         };
@@ -2598,9 +2602,10 @@ mod tests {
         // Its computer: asked first, watch only, named as a guest.
         handle_client_signaling(request("h1"), guest, "c1", state.clone()).await;
         match agents[0].rx_try() {
-            Some(ServerToAgentMessage::Signaling(SignalingMessage::IncomingSession { view_only, ask_first, requester, .. })) => {
+            Some(ServerToAgentMessage::Signaling(SignalingMessage::IncomingSession { view_only, ask_first, requester, microphone, .. })) => {
                 assert!(view_only && ask_first);
-                assert_eq!(requester.as_deref(), Some("Guest Ann, view only (invited by bob)"));
+                assert_eq!(microphone, None);
+                assert_eq!(requester.as_deref(), Some("Guest (view only) \"Ann\", invited by bob"));
             }
             other => panic!("{other:?}"),
         }

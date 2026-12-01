@@ -65,26 +65,32 @@ const MAX_CREATOR_NAME: usize = 20;
 /// direction-changing characters (which can make text read backwards in
 /// the question at the computer), runs of spaces made one, short.
 pub fn clean_guest_name(name: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    // Direction marks and invisible ones, the Arabic letter mark U+061C too
+    // (issue #11): none may turn the question around or hide a part of it.
+    let bidi = |c: char| matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
     let words: Vec<&str> = name.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty()).collect();
     words
         .join(" ")
         .chars()
         .filter(|&c| !c.is_control() && !bidi(c))
+        // The name is shown in double quotes (label_for): none inside it.
+        .map(|c| if c == '"' { '\'' } else { c })
         .take(MAX_GUEST_NAME)
         .collect::<String>()
         .trim()
         .to_string()
 }
 
-/// What the person at the computer is shown for a guest. "Guest" comes
-/// first, so no name can push it out of the question (the agent shows at
-/// most 64 characters of a name) and pass for a user of the server.
+/// What the person at the computer is shown for a guest. "Guest" and what
+/// it may do come first, so no name can push them out of the question (the
+/// agent shows at most 64 characters of a name) or pass for a user of the
+/// server; the name is in quotes, so "Ann, view only" cannot read as what a
+/// guest who may control may do (issue #11).
 pub fn label_for(name: &str, creator: Option<&str>, view_only: bool) -> String {
     let may = if view_only { "view only" } else { "may control" };
     match creator {
-        Some(c) => format!("Guest {}, {} (invited by {})", name, may, c.chars().take(MAX_CREATOR_NAME).collect::<String>()),
-        None => format!("Guest {}, {}", name, may),
+        Some(c) => format!("Guest ({}) \"{}\", invited by {}", may, name, c.chars().take(MAX_CREATOR_NAME).collect::<String>()),
+        None => format!("Guest ({}) \"{}\"", may, name),
     }
 }
 
@@ -501,8 +507,11 @@ mod tests {
         assert_eq!(clean_guest_name(&"a".repeat(100)).chars().count(), MAX_GUEST_NAME);
         let label = label_for(&clean_guest_name(&"W".repeat(100)), Some(&"b".repeat(100)), true);
         // "Guest" and what it may do come first: never cut off.
-        assert!(label.starts_with("Guest "));
-        assert!(label.chars().take(64).collect::<String>().contains(", view only"), "{label}");
+        assert!(label.starts_with("Guest (view only) \""), "{label}");
+        // Issue #11: a name that says otherwise is quoted after what is true.
+        let name = clean_guest_name("Ann, view only\u{061C}\"");
+        assert_eq!(name, "Ann, view only'");
+        assert_eq!(label_for(&name, Some("bob"), false), "Guest (may control) \"Ann, view only'\", invited by bob");
     }
 
     #[test]
@@ -533,7 +542,7 @@ mod tests {
         assert!(!access("live").await.allows("h1"));
         sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ('u1', 'g1')").execute(&state.db).await.unwrap();
         // The label the person at the computer sees.
-        assert_eq!(guest_label(&state.db, "invite:live:glive").await.as_deref(), Some("Guest Ann, view only (invited by bob)"));
+        assert_eq!(guest_label(&state.db, "invite:live:glive").await.as_deref(), Some("Guest (view only) \"Ann\", invited by bob"));
         let t = terms(&state.db, "invite:live:glive").await.unwrap();
         assert_eq!((t.host_id.as_str(), t.allow_control, t.ask_first), ("h1", false, true));
         assert!(terms(&state.db, "invite:old:gold").await.is_none());
