@@ -180,24 +180,38 @@ impl PeerConnectionEventHandler for SessionEventHandler {
     // Peer Connection state changes clean up the session
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         info!("WebRTC connection state changed to: {}", state);
-        if state == RTCPeerConnectionState::Connected {
-            self.webrtc_connected.store(true, Ordering::SeqCst);
+        match state {
+            RTCPeerConnectionState::Connected => self.webrtc_connected.store(true, Ordering::SeqCst),
+            // No video is queued while the path is down; Connected asks for a
+            // key frame when it comes back.
+            RTCPeerConnectionState::Disconnected
+            | RTCPeerConnectionState::Failed
+            | RTCPeerConnectionState::Closed => self.webrtc_connected.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+        if let Some(command) = pipeline_command_on(state) {
             if let Some(ref cmd_tx) = *self.pipeline_cmd_tx.lock().unwrap() {
-                info!("WebRTC connected! Requesting immediate IDR keyframe from media pipeline.");
-                let _ = cmd_tx.try_send(lunaris_media::pipeline::PipelineCommand::RequestKeyframe);
-            }
-        } else if state == RTCPeerConnectionState::Closed
-            || state == RTCPeerConnectionState::Failed
-            || state == RTCPeerConnectionState::Disconnected
-        {
-            self.webrtc_connected.store(false, Ordering::SeqCst);
-
-            // Stop MediaPipeline if it is active
-            if let Some(ref cmd_tx) = *self.pipeline_cmd_tx.lock().unwrap() {
-                info!("WebRTC connection state is inactive ({}). Stopping MediaPipeline...", state);
-                let _ = cmd_tx.try_send(lunaris_media::pipeline::PipelineCommand::Stop);
+                info!("WebRTC connection {}: {:?} sent to the media pipeline", state, command);
+                let _ = cmd_tx.try_send(command);
             }
         }
+    }
+}
+
+/// What a peer connection state asks of the media pipeline.
+///
+/// Disconnected is not an end: ICE often recovers from a short network loss
+/// on its own (and goes to Failed when it cannot). Stopping there marked the
+/// viewer stopped for good, so a connection that came back showed a frozen
+/// picture (issue #4). Only Failed and Closed end the viewer's stream.
+pub(crate) fn pipeline_command_on(
+    state: RTCPeerConnectionState,
+) -> Option<lunaris_media::pipeline::PipelineCommand> {
+    use lunaris_media::pipeline::PipelineCommand;
+    match state {
+        RTCPeerConnectionState::Connected => Some(PipelineCommand::RequestKeyframe),
+        RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => Some(PipelineCommand::Stop),
+        _ => None,
     }
 }
 
@@ -2222,38 +2236,19 @@ async fn setup_data_channel_handler(
                     return;
                 };
 
-                // Handle dynamic pipeline commands (SetBitrate, SetFps) directly
+                // Pipeline commands (bitrate, frame rate, key frame) go to the
+                // media pipeline, not to the input injector.
                 if let Some(ref pipeline_cmd) = pipeline_cmd_tx {
-                    match &packet {
-                        InboundPacket::SetBitrate { kbps } => {
-                            info!("Dynamic bitrate change via data channel: {} kbps", kbps);
-                            if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
-                                let _ = cmd_tx.try_send(
-                                    lunaris_media::pipeline::PipelineCommand::SetBitrate(*kbps),
-                                );
-                            }
-                            return;
-                        }
-                        // Sunshine stream.cpp:1221-1225 (IDX_REQUEST_IDR_FRAME):
-                        // the client asks for an IDR frame.
-                        InboundPacket::RequestVideoIdr => {
+                    if let Some(command) = pipeline_command_of(&packet) {
+                        if matches!(command, lunaris_media::pipeline::PipelineCommand::RequestKeyframe) {
                             debug!("IDR frame requested via data channel");
-                            if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
-                                let _ = cmd_tx.try_send(
-                                    lunaris_media::pipeline::PipelineCommand::RequestKeyframe,
-                                );
-                            }
-                            return;
+                        } else {
+                            info!("Stream change via data channel: {:?}", command);
                         }
-                        InboundPacket::SetFps { fps } => {
-                            info!("Dynamic FPS change via data channel: {} fps", fps);
-                            if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
-                                let _ = cmd_tx
-                                    .try_send(lunaris_media::pipeline::PipelineCommand::SetFps(*fps));
-                            }
-                            return;
+                        if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
+                            let _ = cmd_tx.try_send(command);
                         }
-                        _ => {}
+                        return;
                     }
                 }
 
@@ -2264,6 +2259,24 @@ async fn setup_data_channel_handler(
             .await;
         }
     })
+}
+
+/// The media pipeline command a data channel packet asks for, if any.
+///
+/// Bitrate and frame rate are bounded as at the start of a stream
+/// (`clamp_stream_request`): the pipeline may be shared, and it takes the
+/// lowest any viewer asks for, so one viewer's 0 would starve every viewer of
+/// the screen (issue #2).
+fn pipeline_command_of(packet: &InboundPacket) -> Option<lunaris_media::pipeline::PipelineCommand> {
+    use lunaris_media::pipeline::PipelineCommand;
+    match packet {
+        InboundPacket::SetBitrate { kbps } => Some(PipelineCommand::SetBitrate(crate::clamp_bitrate_kbps(*kbps))),
+        InboundPacket::SetFps { fps } => Some(PipelineCommand::SetFps(crate::clamp_fps(*fps))),
+        // Sunshine stream.cpp:1221-1225 (IDX_REQUEST_IDR_FRAME): the client
+        // asks for an IDR frame.
+        InboundPacket::RequestVideoIdr => Some(PipelineCommand::RequestKeyframe),
+        _ => None,
+    }
 }
 
 type InputQueueItem = (InboundPacket, Arc<std::sync::atomic::AtomicU32>);
@@ -2354,27 +2367,48 @@ fn coalesce_mouse_input(
     }
 }
 
-/// The keys a viewer has pressed here and not let go (virtual-key codes).
+/// The keys a viewer has pressed here and not let go (virtual-key codes),
+/// and its mouse buttons still down.
 /// When the viewer's input ends with keys still down - it closed, or lost
 /// its connection, in the middle of a combination - they are let go, or the
 /// key would stay held on this computer for whoever uses it next
 /// (moonlight-qt raises its keys the same way from the viewer's side,
 /// keyboard.cpp raiseAllKeys 521-537; the host cannot count on that).
+/// A button is the same: a drag cut short by a lost connection left it
+/// pressed, so the next click here went on with the drag (issue #5).
 #[derive(Default)]
-struct HeldKeys(std::sync::Mutex<Vec<u16>>);
+struct HeldKeys {
+    keys: std::sync::Mutex<Vec<u16>>,
+    buttons: std::sync::Mutex<Vec<MouseButton>>,
+}
 
 impl HeldKeys {
     fn note(&self, key: u16, is_press: bool) {
-        let mut held = self.0.lock().unwrap();
+        let mut held = self.keys.lock().unwrap();
         held.retain(|k| *k != key);
         if is_press {
             held.push(key);
         }
     }
 
+    fn note_button(&self, button: MouseButton, is_press: bool) {
+        let mut held = self.buttons.lock().unwrap();
+        held.retain(|b| *b != button);
+        if is_press {
+            held.push(button);
+        }
+    }
+
     /// The keys still held, last pressed first; none are held afterwards.
     fn take(&self) -> Vec<u16> {
-        let mut held = std::mem::take(&mut *self.0.lock().unwrap());
+        let mut held = std::mem::take(&mut *self.keys.lock().unwrap());
+        held.reverse();
+        held
+    }
+
+    /// The buttons still down, last pressed first; none are afterwards.
+    fn take_buttons(&self) -> Vec<MouseButton> {
+        let mut held = std::mem::take(&mut *self.buttons.lock().unwrap());
         held.reverse();
         held
     }
@@ -2408,15 +2442,38 @@ fn inject_key(injector: &lunaris_media::input::InputInjector, key: u16, is_press
 
 fn release_held_keys(injector: &lunaris_media::input::InputInjector, held_keys: &HeldKeys) {
     let held = held_keys.take();
-    if held.is_empty() {
+    let buttons = held_keys.take_buttons();
+    if held.is_empty() && buttons.is_empty() {
         return;
     }
     // How many, never which (privacy).
-    info!("The viewer's input ended with {} key(s) held: let go", held.len());
+    info!(
+        "The viewer's input ended with {} key(s) and {} mouse button(s) held: let go",
+        held.len(),
+        buttons.len()
+    );
     for key in held {
         inject_key(injector, key, false);
     }
+    for button in buttons {
+        inject_mouse_button(injector, button, false);
+    }
     injector.flush();
+}
+
+/// A mouse button, through the game mouse while it has the pointer, else
+/// through the injector.
+fn inject_mouse_button(injector: &lunaris_media::input::InputInjector, button: MouseButton, is_press: bool) {
+    let (x11_btn, hid_bit) = match button {
+        MouseButton::Left => (1, 0),
+        MouseButton::Middle => (2, 2),
+        MouseButton::Right => (3, 1),
+        MouseButton::X1 => (8, 3),
+        MouseButton::X2 => (9, 4),
+    };
+    if !crate::game_mouse::button(hid_bit, is_press) {
+        injector.mouse_button(x11_btn, is_press);
+    }
 }
 
 fn handle_inbound_packet(
@@ -2460,16 +2517,8 @@ fn handle_inbound_packet(
                 MouseButtonAction::Press => true,
                 MouseButtonAction::Release => false,
             };
-            let (x11_btn, hid_bit) = match button {
-                MouseButton::Left => (1, 0),
-                MouseButton::Middle => (2, 2),
-                MouseButton::Right => (3, 1),
-                MouseButton::X1 => (8, 3),
-                MouseButton::X2 => (9, 4),
-            };
-            if !crate::game_mouse::button(hid_bit, is_press) {
-                injector.mouse_button(x11_btn, is_press);
-            }
+            held_keys.note_button(button, is_press);
+            inject_mouse_button(injector, button, is_press);
         }
         InboundPacket::GameMouse { on } => crate::game_mouse::set_wanted(on),
         InboundPacket::Scroll { delta_y, delta_x } => {
@@ -2548,18 +2597,16 @@ fn handle_inbound_packet(
                 KeyAction::Up => false,
             };
 
-            // Intercept Ctrl + Alt + Shift + N (toggle cursor hide)
-            // Ctrl (2) + Alt (4) + Shift (1) = 7
-            if key == 78 && modifiers.bits() == 7 {
-                if is_press {
-                    if std::env::var("LUNARIS_HIDE_HOST_CURSOR").is_ok() {
-                        info!("Intercepted Ctrl+Alt+Shift+N: Showing host cursor");
-                        std::env::remove_var("LUNARIS_HIDE_HOST_CURSOR");
-                    } else {
-                        info!("Intercepted Ctrl+Alt+Shift+N: Hiding host cursor");
-                        std::env::set_var("LUNARIS_HIDE_HOST_CURSOR", "1");
-                    }
-                }
+            // Ctrl (2) + Alt (4) + Shift (1) = 7, with N: the host's pointer
+            // in the captured picture, off or on. A flag of lunaris-media,
+            // not the environment: changing that while other threads (and
+            // C libraries) read it is undefined behaviour on Unix (issue #6).
+            // The capture of a display is shared, so it is the same for
+            // every viewer of that screen.
+            if key == 78 && modifiers.bits() == 7 && is_press {
+                let hidden = !lunaris_media::capture::host_cursor_hidden();
+                lunaris_media::capture::set_host_cursor_hidden(hidden);
+                info!("Ctrl+Alt+Shift+N: host pointer in the picture {}", if hidden { "hidden" } else { "shown" });
             }
 
             held_keys.note(key, is_press);
@@ -2605,8 +2652,45 @@ fn host_cursor_message(
 }
 
 #[cfg(test)]
+mod pipeline_command_tests {
+    use super::{pipeline_command_of, pipeline_command_on, InboundPacket, RTCPeerConnectionState};
+    use lunaris_media::pipeline::PipelineCommand;
+
+    #[test]
+    fn only_a_failed_or_closed_connection_stops_the_stream() {
+        assert!(matches!(pipeline_command_on(RTCPeerConnectionState::Connected), Some(PipelineCommand::RequestKeyframe)));
+        assert!(matches!(pipeline_command_on(RTCPeerConnectionState::Failed), Some(PipelineCommand::Stop)));
+        assert!(matches!(pipeline_command_on(RTCPeerConnectionState::Closed), Some(PipelineCommand::Stop)));
+        // A short network loss: ICE may come back by itself (issue #4).
+        assert!(pipeline_command_on(RTCPeerConnectionState::Disconnected).is_none());
+        assert!(pipeline_command_on(RTCPeerConnectionState::Connecting).is_none());
+        assert!(pipeline_command_on(RTCPeerConnectionState::New).is_none());
+    }
+
+    #[test]
+    fn stream_changes_from_the_data_channel_are_bounded() {
+        let bitrate = |kbps| match pipeline_command_of(&InboundPacket::SetBitrate { kbps }) {
+            Some(PipelineCommand::SetBitrate(v)) => v,
+            other => panic!("unexpected {:?}", other),
+        };
+        let fps = |fps| match pipeline_command_of(&InboundPacket::SetFps { fps }) {
+            Some(PipelineCommand::SetFps(v)) => v,
+            other => panic!("unexpected {:?}", other),
+        };
+        assert_eq!(bitrate(0), 500);
+        assert_eq!(bitrate(20_000), 20_000);
+        assert_eq!(bitrate(u32::MAX), 500_000);
+        assert_eq!(fps(0), 1);
+        assert_eq!(fps(60), 60);
+        assert_eq!(fps(u32::MAX), 240);
+        assert!(matches!(pipeline_command_of(&InboundPacket::RequestVideoIdr), Some(PipelineCommand::RequestKeyframe)));
+        assert!(pipeline_command_of(&InboundPacket::GameMouse { on: true }).is_none());
+    }
+}
+
+#[cfg(test)]
 mod held_keys_tests {
-    use super::{linux_position_of_unmapped_vk, HeldKeys};
+    use super::{linux_position_of_unmapped_vk, HeldKeys, MouseButton};
 
     #[test]
     fn keys_still_down_are_the_ones_to_let_go() {
@@ -2621,6 +2705,22 @@ mod held_keys_tests {
         // A release without a press holds nothing.
         held.note(0x41, false);
         assert!(held.take().is_empty());
+    }
+
+    #[test]
+    fn buttons_still_down_are_the_ones_to_let_go() {
+        let held = HeldKeys::default();
+        held.note_button(MouseButton::Left, true); // a drag
+        held.note_button(MouseButton::Right, true);
+        held.note_button(MouseButton::Right, false);
+        held.note_button(MouseButton::X1, true);
+        assert_eq!(held.take_buttons(), vec![MouseButton::X1, MouseButton::Left]);
+        assert!(held.take_buttons().is_empty());
+        // Buttons and keys are kept apart.
+        held.note(0x41, true);
+        held.note_button(MouseButton::Middle, false);
+        assert!(held.take_buttons().is_empty());
+        assert_eq!(held.take(), vec![0x41]);
     }
 
     #[test]

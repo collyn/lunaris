@@ -1867,11 +1867,22 @@ fn clamp_stream_request(
     (
         width.map(size),
         height.map(size),
-        // lunaris-media keeps the frame rate within 1..=240 when it changes it.
-        fps.map(|v| v.clamp(1, 240)),
-        // kbps; the clients offer up to 150 Mbps.
-        bitrate.map(|v| v.clamp(500, 500_000)),
+        fps.map(clamp_fps),
+        bitrate.map(clamp_bitrate_kbps),
     )
+}
+
+/// A frame rate a viewer asks for, at start or while streaming: lunaris-media
+/// keeps it within 1..=240 when it changes it, and divides by it.
+pub(crate) fn clamp_fps(fps: u32) -> u32 {
+    fps.clamp(1, 240)
+}
+
+/// A bitrate (kbps) a viewer asks for, at start or while streaming. The
+/// clients offer up to 150 Mbps; a shared pipeline takes the lowest any viewer
+/// asks for, so an unbounded 0 would starve every viewer of the screen.
+pub(crate) fn clamp_bitrate_kbps(kbps: u32) -> u32 {
+    kbps.clamp(500, 500_000)
 }
 
 /// Ends client `client`'s stream session, if it has one.

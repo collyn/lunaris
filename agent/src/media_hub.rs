@@ -370,6 +370,60 @@ mod tests {
         assert_eq!(settings(&config(), &viewers), Settings { bitrate_kbps: 8_000, fps: 30, frame_limit: 45 });
     }
 
+    /// A pipeline with no task behind it: its commands and one viewer's
+    /// events are watched by the test.
+    fn pipeline_with_one_viewer() -> (Pipeline, mpsc::Receiver<PipelineCommand>, mpsc::Receiver<MediaEvent>) {
+        let (commands, commands_rx) = mpsc::channel(16);
+        let (events, events_rx) = mpsc::channel(16);
+        let mut viewers = HashMap::new();
+        viewers.insert(1, Viewer { events, bitrate_kbps: None, fps: None, frame_limit: None, stopped: false, last_drop_keyframe: None });
+        let c = config();
+        let p = Pipeline {
+            id: 0,
+            screen: "test".into(),
+            applied: Settings { bitrate_kbps: c.bitrate_kbps, fps: c.fps, frame_limit: 0 },
+            config: c,
+            commands,
+            viewers,
+            encoder_started: None,
+            cursor_image: None,
+            cursor: None,
+            run: None,
+            stopping: false,
+        };
+        (p, commands_rx, events_rx)
+    }
+
+    #[test]
+    fn a_viewer_whose_connection_comes_back_is_still_fed() {
+        use webrtc::peer_connection::RTCPeerConnectionState;
+        let (mut p, mut commands, mut events) = pipeline_with_one_viewer();
+        // A short network loss (issue #4): what the bridge sends the hub.
+        for state in [RTCPeerConnectionState::Disconnected, RTCPeerConnectionState::Connected] {
+            if let Some(command) = crate::bridge::pipeline_command_on(state) {
+                command_of(&mut p, 1, command);
+            }
+        }
+        assert!(!p.stopping);
+        assert!(!p.viewers[&1].stopped);
+        // The key frame asked for on Connected reaches the encoder ...
+        assert!(matches!(commands.try_recv(), Ok(PipelineCommand::RequestKeyframe)));
+        assert!(commands.try_recv().is_err());
+        // ... and the viewer gets the pipeline's events again.
+        hand_out(&mut p, MediaEvent::Started);
+        assert!(matches!(events.try_recv(), Ok(MediaEvent::Started)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_still_stops_the_last_viewer() {
+        use webrtc::peer_connection::RTCPeerConnectionState;
+        let (mut p, _commands, _events) = pipeline_with_one_viewer();
+        let command = crate::bridge::pipeline_command_on(RTCPeerConnectionState::Failed).unwrap();
+        command_of(&mut p, 1, command);
+        assert!(p.viewers[&1].stopped);
+        assert!(p.stopping);
+    }
+
     #[test]
     fn without_requests_the_pipeline_keeps_its_own_settings() {
         let mut viewers = HashMap::new();

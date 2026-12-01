@@ -378,7 +378,7 @@ fn wayland_session() -> bool {
 /// (`should_embed_host_cursor`); then the client must not draw it again.
 fn cursor_embedded() -> bool {
     cfg!(target_os = "linux")
-        && std::env::var("LUNARIS_HIDE_HOST_CURSOR").is_err()
+        && !lunaris_media::capture::host_cursor_hidden()
         && std::env::var("LUNARIS_EMBED_HOST_CURSOR")
             .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }

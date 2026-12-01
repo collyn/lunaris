@@ -152,6 +152,8 @@ export const describeAudit = (e: AuditEvent): string => {
     }
     case 'host_restart': {
       const what = d.what === 'agent' ? t('Restarted the agent') : t('Restarted the computer');
+      // The agent restarts before it answers: without an answer it is unknown.
+      if (d.answered === false) return t('%1 (no answer)', what);
       return d.done === false ? t('%1 (not done)', what) : what;
     }
     case 'invite_created': {

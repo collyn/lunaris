@@ -4,8 +4,11 @@
 
 use std::path::Path;
 
-/// Where the Linux installer (server/src/install/agent.sh) puts the AppImage.
+/// Where the Linux installer (server/src/install/agent.sh) put the AppImage
+/// before 0.8.13 (now a link to the unpacked one's AppRun).
 const INSTALLED_APPIMAGE: &str = "/opt/lunaris-agent/lunaris-agent.AppImage";
+/// The program of the AppImage the installer unpacks (from 0.8.13).
+const INSTALLED_APPIMAGE_EXE: &str = "/opt/lunaris-agent/app/usr/bin/lunaris-agent";
 
 pub fn current() -> common::AgentBuild {
     common::AgentBuild {
@@ -41,6 +44,7 @@ fn linux_kind(appimage: Option<&Path>, exe: Option<&Path>, dpkg_owns: bool) -> &
     match appimage {
         Some(p) if p == Path::new(INSTALLED_APPIMAGE) => common::INSTALL_APPIMAGE,
         Some(_) => common::INSTALL_MANUAL,
+        None if exe == Some(Path::new(INSTALLED_APPIMAGE_EXE)) => common::INSTALL_APPIMAGE,
         None if exe == Some(Path::new("/usr/bin/lunaris-agent")) => {
             if dpkg_owns { common::INSTALL_DEB } else { common::INSTALL_PACKAGE }
         }
@@ -75,6 +79,8 @@ mod tests {
         assert_eq!(linux_kind(None, usr, false), "package");
         assert_eq!(linux_kind(Some(Path::new(INSTALLED_APPIMAGE)), Some(Path::new("/tmp/.mount/usr/bin/x")), false), "appimage");
         assert_eq!(linux_kind(Some(Path::new("/home/a/Lunaris-Agent.AppImage")), None, true), "manual");
+        // Unpacked by the installer (0.8.13 and later).
+        assert_eq!(linux_kind(None, Some(Path::new(INSTALLED_APPIMAGE_EXE)), false), "appimage");
         assert_eq!(linux_kind(None, Some(Path::new("/home/a/lunaris/target/release/lunaris-agent")), true), "manual");
         assert_eq!(current().version, env!("CARGO_PKG_VERSION"));
     }

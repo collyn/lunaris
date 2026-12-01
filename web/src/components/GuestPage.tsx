@@ -1,16 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import '../App.css';
 import { t } from '../i18n';
-import { GUEST_KEY, guestPassFrom, inviteTokenFrom, type GuestPass } from '../invite';
+import { GUEST_KEY, guestPassFrom, guestPassToUse, inviteTokenFrom, type GuestPass } from '../invite';
 import { StreamPlayer } from './StreamPlayer';
 
-const readPass = (): GuestPass | null => {
+const readStored = (): unknown => {
   try {
     const raw = sessionStorage.getItem(GUEST_KEY);
-    return raw ? guestPassFrom(JSON.parse(raw), Date.now()) : null;
+    return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
+};
+
+const forgetPass = () => {
+  try { sessionStorage.removeItem(GUEST_KEY); } catch { /* nothing kept */ }
+};
+
+/** The pass this tab goes on with for `token` (see guestPassToUse). */
+const passFor = (token: string | null): GuestPass | null => {
+  const { pass, forget } = guestPassToUse(token, readStored(), Date.now());
+  if (forget) forgetPass();
+  return pass;
 };
 
 // The token is taken out of the address bar at once (a screen shared or
@@ -24,12 +35,27 @@ const takeToken = (): string | null => {
 
 /** /invite#lnv_...: a guest of an invite link (server/src/invites.rs). */
 export default function GuestPage() {
-  const [token] = useState<string | null>(takeToken);
-  const [pass, setPass] = useState<GuestPass | null>(readPass);
+  const [token, setToken] = useState<string | null>(takeToken);
+  const [pass, setPass] = useState<GuestPass | null>(() => passFor(token));
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
+
+  // A new #lnv_ link pasted into this open tab is a new invite, as when the
+  // tab opened with it.
+  useEffect(() => {
+    const onHash = () => {
+      if (!inviteTokenFrom(window.location.hash)) return;
+      const next = takeToken();
+      setToken(next);
+      setPass(passFor(next));
+      setError(null);
+      setEnded(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   const join = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,7 +95,7 @@ export default function GuestPage() {
         viewOnly={pass.view_only}
         guest
         onBack={() => {
-          try { sessionStorage.removeItem(GUEST_KEY); } catch { /* nothing kept */ }
+          forgetPass();
           setEnded(true);
         }}
       />

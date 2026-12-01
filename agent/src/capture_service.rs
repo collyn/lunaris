@@ -28,11 +28,11 @@ struct CaptureServiceArgs {
     #[arg(long, value_name = "PATH")]
     allow_exe: Vec<PathBuf>,
 
-    /// AppImage allowed to receive frames (matched through the `APPIMAGE`
-    /// variable its runtime sets; must be owned by root). Repeatable.
-    /// WEAK: that variable is set by whoever starts the process, so this
-    /// lets any program of the logged-on user receive the screen
-    /// (`appimage_warning`). Prefer --allow-exe with a root-owned binary.
+    /// Accepted for the units of installs before 0.8.13, but admits no one:
+    /// it matched the `APPIMAGE` variable, which any program of the
+    /// logged-on user can set (`appimage_warning`). The installer now
+    /// unpacks the AppImage into a root-owned folder and passes its program
+    /// with --allow-exe.
     #[arg(long, value_name = "PATH")]
     allow_appimage: Vec<PathBuf>,
 
@@ -79,21 +79,21 @@ fn run(args: CaptureServiceArgs) -> std::process::ExitCode {
     }
 }
 
-/// What --allow-appimage really allows: lunaris-media admits a client whose
-/// `APPIMAGE` environment variable names an allowed AppImage, and that
-/// variable is chosen by whoever starts the process (the session's user
-/// can start any program with it), so the screen goes to any program of
-/// the logged-on user. Said at start until lunaris-media checks the
-/// client's executable (the AppImage's mount) instead.
+/// Why --allow-appimage admits no one any more: lunaris-media let in a
+/// client whose `APPIMAGE` environment variable named an allowed AppImage,
+/// and that variable is chosen by whoever starts the process, so the
+/// screen went to any program of the logged-on user. Said at start, with
+/// what to do.
 fn appimage_warning(allowed: &[PathBuf]) -> Option<String> {
     if allowed.is_empty() {
         return None;
     }
     let list: Vec<String> = allowed.iter().map(|p| p.display().to_string()).collect();
     Some(format!(
-        "--allow-appimage {}: clients are recognised by their APPIMAGE environment variable, which any program \
-         of the logged-on user can set: with it, every program of the active session's user may receive the screen. \
-         Install the agent as a package (a root-owned binary, --allow-exe) for a real check",
+        "--allow-appimage {} admits no one: the APPIMAGE environment variable it matched can be set by any program \
+         of the logged-on user. The agent asks on the screen (Wayland portal) until it is set up again: run the \
+         installer's --update (it unpacks the AppImage into /opt/lunaris-agent/app, owned by root, and allows that \
+         program with --allow-exe)",
         list.join(", ")
     ))
 }
@@ -101,10 +101,10 @@ fn appimage_warning(allowed: &[PathBuf]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn allowing_an_appimage_is_said_to_be_weak() {
+    fn allowing_an_appimage_is_said_to_admit_no_one() {
         assert!(super::appimage_warning(&[]).is_none());
         let w = super::appimage_warning(&[super::PathBuf::from("/opt/lunaris-agent/x.AppImage")]).unwrap();
-        assert!(w.contains("/opt/lunaris-agent/x.AppImage") && w.contains("APPIMAGE"));
+        assert!(w.contains("/opt/lunaris-agent/x.AppImage") && w.contains("admits no one") && w.contains("--update"));
     }
 
     use super::*;

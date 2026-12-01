@@ -118,10 +118,14 @@ is about who gets frames.
    directories must be owned by root and not writable by group/others, so an
    unprivileged user cannot replace them. The package allows
    `/usr/bin/lunaris-agent` (itself: the agent of the user's session, run as
-   the systemd user service `lunaris-agent`). The AppImage install allows its AppImage through the
-   `APPIMAGE` variable (see limits).
-3. No `LD_PRELOAD`/`LD_AUDIT` (nor `LD_LIBRARY_PATH` for normal binaries)
-   and no tracer attached (`TracerPid`).
+   the systemd user service `lunaris-agent`). The AppImage install (0.8.13
+   and later) unpacks the AppImage into `/opt/lunaris-agent/app`, owned by
+   root, and allows its program `/opt/lunaris-agent/app/usr/bin/lunaris-agent`
+   the same way (`--allow-exe`).
+3. No `LD_PRELOAD`/`LD_AUDIT`, an `LD_LIBRARY_PATH` only of folders owned by
+   root and not writable by others (the unpacked AppImage's AppRun sets one
+   to its own `usr/lib/libva-fallback`), and no tracer attached
+   (`TracerPid`).
 4. The pid really is the connecting process: `SO_PEERPIDFD` liveness check,
    else the process start time is compared around the checks.
 
@@ -184,11 +188,14 @@ because the agent binary links Qt/FFmpeg; worth trying.)
   last picture until the screen comes back. Waking the screen is not done
   automatically; a future option is a harmless uinput event (e.g. a
   zero-distance relative move) from the agent when a viewer connects.
-* AppImage: its code runs from a FUSE mount the user owns, so there is no
-  root-owned file to compare; the AppImage path in `APPIMAGE` must match the
-  root-owned allow-listed AppImage. That variable is under the user's
-  control: with the AppImage install the check is effectively "the active
-  user" (see above). Packages (.deb/.rpm/Arch) get the inode check.
+* AppImage: a FUSE-mounted AppImage is served by the user's own process, so
+  there is no root-owned file to compare, and its `APPIMAGE` variable can be
+  set by any program of the user. Before 0.8.13 the AppImage install allowed
+  clients by that variable (`--allow-appimage`), which let any program of the
+  active user receive the screen; the service now admits no one through it.
+  The installer's `--update` unpacks the AppImage into `/opt/lunaris-agent/app`
+  and rewrites the unit with `--allow-exe` (until then the agent asks through
+  the Wayland portal). Packages (.deb/.rpm/Arch) were never affected.
 * The monitor layout comes from `kscreen-doctor`/`xrandr`; on GNOME the
   XWayland names may not match KMS connector names (single-monitor laptops
   are unaffected; otherwise monitors are assumed left to right).

@@ -139,7 +139,6 @@ pub struct TransportChannel(pub u8);
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum InboundPacket {
-    GeneralStop,
     MouseMove {
         delta_x: i16,
         delta_y: i16,
@@ -250,15 +249,7 @@ impl InboundPacket {
                         return None;
                     }
                 };
-                if text.contains("\"stop\"") || text.contains("Stop") {
-                    Some(Self::GeneralStop)
-                } else if let Some(value) = Self::parse_json_command(&text, "set_bitrate") {
-                    Some(Self::SetBitrate { kbps: value })
-                } else if let Some(value) = Self::parse_json_command(&text, "set_fps") {
-                    Some(Self::SetFps { fps: value })
-                } else {
-                    None
-                }
+                Self::parse_general_command(&text)
             }
             TransportChannel(TransportChannelId::HOST_VIDEO) => {
                 if buffer.remaining() < 1 {
@@ -427,29 +418,24 @@ impl InboundPacket {
     /// Lightweight JSON command parser for dynamic settings.
     /// Parses commands like: {"type":"set_bitrate","value":8000}
     /// Returns the value as u32 if the command matches.
-    fn parse_json_command(text: &str, command_type: &str) -> Option<u32> {
-        // Check if this JSON contains the right command type
-        let type_pattern = format!("\"type\":\"{}\"", command_type);
-        let type_pattern_spaced = format!("\"type\": \"{}\"", command_type);
-        if !text.contains(&type_pattern) && !text.contains(&type_pattern_spaced) {
-            return None;
+    /// A JSON command on the general channel, by its `type`:
+    /// `{"type":"set_bitrate","value":20000}` or `{"type":"set_fps","value":60}`.
+    /// The JSON is parsed rather than searched for text, so a word anywhere in
+    /// it (a "Stopwatch" field once read as a stop, issue #3) cannot change
+    /// what the command is. The value is bounded by whoever applies it.
+    fn parse_general_command(text: &str) -> Option<Self> {
+        let json: serde_json::Value = serde_json::from_str(text).ok()?;
+        let value = json.get("value")?;
+        // Whole numbers; a fraction is cut (as the text scan did before).
+        let value = value
+            .as_u64()
+            .or_else(|| value.as_f64().filter(|v| *v >= 0.0).map(|v| v as u64))?
+            .min(u32::MAX as u64) as u32;
+        match json.get("type")?.as_str()? {
+            "set_bitrate" => Some(Self::SetBitrate { kbps: value }),
+            "set_fps" => Some(Self::SetFps { fps: value }),
+            _ => None,
         }
-
-        // Extract the value field
-        // Look for "value": followed by a number
-        let value_str = if let Some(idx) = text.find("\"value\":") {
-            &text[idx + 8..]
-        } else if let Some(idx) = text.find("\"value\": ") {
-            &text[idx + 9..]
-        } else {
-            return None;
-        };
-
-        // Parse the numeric value (trim whitespace, stop at non-digit)
-        let value_str = value_str.trim();
-        let num_str: String = value_str.chars().take_while(|c| c.is_ascii_digit()).collect();
-
-        num_str.parse::<u32>().ok()
     }
 }
 
@@ -481,6 +467,28 @@ mod tests {
             Some(InboundPacket::Text { text }) => assert_eq!(text, "việt"),
             other => panic!("unexpected {:?}", other.is_some()),
         }
+    }
+
+    /// A general channel message: u16 big-endian length, then the JSON.
+    fn general(text: &str) -> Option<InboundPacket> {
+        let mut v = (text.len() as u16).to_be_bytes().to_vec();
+        v.extend_from_slice(text.as_bytes());
+        InboundPacket::deserialize(TransportChannel(TransportChannelId::GENERAL), &v)
+    }
+
+    #[test]
+    fn general_commands_go_by_their_type() {
+        assert!(matches!(general(r#"{"type":"set_fps","value":30,"why":"Stopwatch"}"#), Some(InboundPacket::SetFps { fps: 30 })));
+        assert!(matches!(general(r#"{"type": "set_bitrate", "value": 20000}"#), Some(InboundPacket::SetBitrate { kbps: 20000 })));
+        assert!(matches!(general(r#"{"value":60,"type":"set_fps"}"#), Some(InboundPacket::SetFps { fps: 60 })));
+        assert!(matches!(general(r#"{"type":"set_fps","value":29.97}"#), Some(InboundPacket::SetFps { fps: 29 })));
+        assert!(matches!(general(r#"{"type":"set_bitrate","value":99999999999}"#), Some(InboundPacket::SetBitrate { kbps: u32::MAX })));
+        // A stop, or the word in it, is no command; nor is a broken one.
+        assert!(general(r#"{"type":"stop"}"#).is_none());
+        assert!(general("Stop").is_none());
+        assert!(general(r#"{"type":"set_fps","value":-5}"#).is_none());
+        assert!(general(r#"{"type":"set_fps"}"#).is_none());
+        assert!(general(r#"{"type":"set_fps","value":"#).is_none());
     }
 
     #[test]

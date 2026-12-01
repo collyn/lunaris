@@ -1023,6 +1023,7 @@ const vi: Record<string, string> = {
   'Host not found': 'Không tìm thấy máy tính',
   // ---- The access log (AdminAuditLog.tsx, src/audit.ts) ----
   '%1 (not done)': '%1 (không thực hiện được)',
+  '%1 (no answer)': '%1 (không có phản hồi)',
   '%1 min %2 s': '%1 phút %2 giây',
   'Access log': 'Nhật ký truy cập',
   'Added TURN server %1': 'Đã thêm server TURN %1',

@@ -49,12 +49,26 @@ fn canonical(p: &str) -> String {
 }
 
 /// The program to start: the AppImage file itself (current_exe points into
-/// its temporary mount), else this executable.
+/// its temporary mount); for an unpacked AppImage its AppRun (which sets up
+/// the libraries the program may need); else this executable.
 fn this_exe() -> std::io::Result<String> {
-    match std::env::var("APPIMAGE").ok().filter(|p| !p.is_empty()) {
-        Some(appimage) => Ok(appimage),
-        None => Ok(std::env::current_exe()?.to_string_lossy().into_owned()),
+    if let Some(appimage) = std::env::var("APPIMAGE").ok().filter(|p| !p.is_empty()) {
+        return Ok(appimage);
     }
+    let exe = std::env::current_exe()?;
+    Ok(apprun_of(&exe).unwrap_or(exe).to_string_lossy().into_owned())
+}
+
+/// The AppRun of an unpacked AppImage (`<dir>/usr/bin/<program>` beside
+/// `<dir>/AppRun`), as the installer makes in /opt/lunaris-agent/app.
+fn apprun_of(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let usr = bin.parent()?;
+    if bin.file_name()? != "bin" || usr.file_name()? != "usr" {
+        return None;
+    }
+    let apprun = usr.parent()?.join("AppRun");
+    apprun.is_file().then_some(apprun)
 }
 
 fn home() -> std::io::Result<PathBuf> {
@@ -337,6 +351,23 @@ pub fn enable_system_service() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unpacked_appimage_starts_through_its_apprun() {
+        let dir = std::env::temp_dir().join(format!("lunaris-apprun-{}", std::process::id()));
+        let bin = dir.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("lunaris-agent");
+        std::fs::write(&exe, b"").unwrap();
+        // No AppRun beside it: the program itself.
+        assert_eq!(apprun_of(&exe), None);
+        std::fs::write(dir.join("AppRun"), b"#!/bin/sh\n").unwrap();
+        assert_eq!(apprun_of(&exe), Some(dir.join("AppRun")));
+        // Elsewhere (a package's /usr/bin/lunaris-agent has no AppRun at /).
+        assert_eq!(apprun_of(Path::new("/usr/bin/lunaris-agent")), None);
+        assert_eq!(apprun_of(&dir.join("lunaris-agent")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn autostart_entry_quotes() {

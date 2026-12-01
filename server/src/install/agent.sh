@@ -10,7 +10,7 @@
 # settings and its place on the server). The same checks as an install.
 #
 # Installs the Lunaris agent of this server's version from GitHub Releases
-# (the .deb with apt, otherwise the AppImage in /opt/lunaris-agent) and joins
+# (the .deb with apt, otherwise the AppImage unpacked in /opt/lunaris-agent/app) and joins
 # it to the server with the install token (used once, then the agent signs in
 # with its own key). Every downloaded file is checked before it is installed:
 # its SHA-256 must be the one in the release's SHA256SUMS, whose Ed25519
@@ -190,6 +190,130 @@ check_file() {
     info "$1: checksum OK"
 }
 
+# The AppImage is unpacked into $INSTALL_DIR/app, owned by root and not
+# writable by anyone else, and run from there (its AppRun). The capture
+# service recognises the agent by that program file: a FUSE-mounted AppImage
+# is served by the user's own process, and its APPIMAGE variable can be set
+# by any program, so neither can tell the agent from another program of the
+# same user. $INSTALL_DIR/lunaris-agent.AppImage, which the login autostart
+# of installs before 0.8.13 starts, becomes a link to that AppRun.
+APP_DIR="$INSTALL_DIR/app"
+APP_EXE="$APP_DIR/usr/bin/lunaris-agent"
+unpack_appimage() {
+    local image="$1" work
+    install -d -m 755 "$INSTALL_DIR"
+    work="$(mktemp -d "$INSTALL_DIR/.unpack.XXXXXX")"
+    chmod 755 "$work"
+    cp "$image" "$work/lunaris-agent.AppImage"
+    chmod 755 "$work/lunaris-agent.AppImage"
+    # --appimage-extract needs no FUSE; it writes squashfs-root here.
+    (cd "$work" && ./lunaris-agent.AppImage --appimage-extract >/dev/null) \
+        || { rm -rf "$work"; die "cannot unpack $image"; }
+    [ -x "$work/squashfs-root/AppRun" ] && [ -x "$work/squashfs-root/usr/bin/lunaris-agent" ] \
+        || { rm -rf "$work"; die "$image does not hold the Lunaris agent"; }
+    # Root's alone to change, everyone's to read and run (the AppImage keeps
+    # some folders 0700, which would lock the desktop user out).
+    chown -R root:root "$work/squashfs-root"
+    chmod -R u+rwX,go+rX,go-w "$work/squashfs-root"
+    # The new folder takes the place of the old one at once; a running agent
+    # notices its program file changed and starts the new one.
+    rm -rf "$APP_DIR.old"
+    [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+    mv "$work/squashfs-root" "$APP_DIR"
+    rm -rf "$work" "$APP_DIR.old"
+    ln -sfn "$APP_DIR/AppRun" "$INSTALL_DIR/lunaris-agent.AppImage.new"
+    mv -Tf "$INSTALL_DIR/lunaris-agent.AppImage.new" "$INSTALL_DIR/lunaris-agent.AppImage"
+    ln -sfn "$APP_DIR/AppRun" /usr/local/bin/lunaris-agent
+}
+
+# The capture service of an AppImage install (the .deb has its own unit).
+write_capture_unit() {
+    cat > /etc/systemd/system/lunaris-capture.service <<UNIT
+# Lunaris capture service: lets the Lunaris agent in the active desktop
+# session capture the screen without the Wayland portal prompt. Reads the
+# screen only; no network, no input. Made by the Lunaris installer.
+[Unit]
+Description=Lunaris capture service (unattended screen capture)
+After=systemd-logind.service
+
+[Service]
+Type=simple
+# AppRun keeps a folder in the config home: one it may write.
+Environment=XDG_CONFIG_HOME=/run/lunaris
+ExecStart=$APP_DIR/AppRun --capture-service --allow-exe $APP_EXE
+# always: back after a stray kill; \`systemctl stop\` still stops it.
+Restart=always
+RestartSec=2
+RuntimeDirectory=lunaris
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    chmod 644 /etc/systemd/system/lunaris-capture.service
+}
+
+# The headless system service of an AppImage install.
+write_system_unit() {
+    cat > /etc/systemd/system/lunaris-agent-system.service <<UNIT
+# Lunaris agent as a system service (headless). Made by the Lunaris installer.
+[Unit]
+Description=Lunaris agent (headless system service)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=$SYSTEM_DATA/agent_config.json
+
+[Service]
+Type=simple
+ExecStart=$APP_DIR/AppRun --cli --config $SYSTEM_DATA/agent_config.json
+User=lunaris-agent
+Group=lunaris-agent
+WorkingDirectory=$SYSTEM_DATA
+StateDirectory=lunaris-agent
+StateDirectoryMode=0700
+# always: back after a stray kill; \`systemctl stop\` still stops it.
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=/dev/uinput rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    chmod 644 /etc/systemd/system/lunaris-agent-system.service
+}
+
 # --update: the agent installed here becomes this version, as it was
 # installed (package or AppImage); settings, key and server stay. The
 # package's scripts restart the capture and system services; an agent in a
@@ -212,20 +336,24 @@ if [ "$UPDATE" -eq 1 ]; then
         done
         info "Installing ${debs[*]}"
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
-    elif [ -f "$INSTALL_DIR/lunaris-agent.AppImage" ]; then
+    elif [ -e "$INSTALL_DIR/lunaris-agent.AppImage" ] || [ -x "$APP_DIR/AppRun" ]; then
         appimage="lunaris-agent-linux-x86_64.AppImage"
         download "$appimage" "$tmp/$appimage"
         check_file "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
-        info "Replacing $INSTALL_DIR/lunaris-agent.AppImage"
-        install -m 755 "$tmp/$appimage" "$INSTALL_DIR/lunaris-agent.AppImage.new"
-        mv -f "$INSTALL_DIR/lunaris-agent.AppImage.new" "$INSTALL_DIR/lunaris-agent.AppImage"
+        info "Unpacking it into $APP_DIR"
+        unpack_appimage "$tmp/$appimage"
         if [ "$SYSTEMD" -eq 1 ]; then
+            # Units of an earlier install ran the AppImage file and let its
+            # APPIMAGE variable in: written again for the unpacked program.
+            [ -f /etc/systemd/system/lunaris-capture.service ] && write_capture_unit
+            [ -f /etc/systemd/system/lunaris-agent-system.service ] && write_system_unit
+            systemctl daemon-reload || true
             for unit in lunaris-capture.service lunaris-agent-system.service; do
                 systemctl try-restart "$unit" >/dev/null 2>&1 || true
             done
         fi
     else
-        die "no Lunaris agent is installed here (no lunaris-agent package, no $INSTALL_DIR/lunaris-agent.AppImage): install it with the command of the server's Add computer window (Install the agent there)"
+        die "no Lunaris agent is installed here (no lunaris-agent package, no $APP_DIR): install it with the command of the server's Add computer window (Install the agent there)"
     fi
     info "The Lunaris agent is now version $VERSION. An agent in a desktop session restarts by itself within a minute."
     exit 0
@@ -265,11 +393,9 @@ else
     appimage="lunaris-agent-linux-x86_64.AppImage"
     download "$appimage" "$tmp/$appimage"
     check_file "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
-    info "Installing $INSTALL_DIR/lunaris-agent.AppImage"
-    install -d -m 755 "$INSTALL_DIR"
-    install -m 755 "$tmp/$appimage" "$INSTALL_DIR/lunaris-agent.AppImage"
-    ln -sfn "$INSTALL_DIR/lunaris-agent.AppImage" /usr/local/bin/lunaris-agent
-    AGENT_BIN="$INSTALL_DIR/lunaris-agent.AppImage"
+    info "Unpacking it into $APP_DIR"
+    unpack_appimage "$tmp/$appimage"
+    AGENT_BIN="$APP_DIR/AppRun"
     # Remote keyboard/mouse through /dev/uinput (what the packages install,
     # scripts/linux-host/setup-host.sh).
     cat > /etc/udev/rules.d/60-lunaris-input.rules <<'RULES'
@@ -282,18 +408,6 @@ RULES
         udevadm control --reload-rules 2>/dev/null || true
         udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
     fi
-    # AppImages need FUSE 2 (the services unpack it instead).
-    if [ "$MODE" = desktop ] && ! { ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'; }; then
-        info "Installing FUSE 2 for the AppImage"
-        if command -v dnf >/dev/null; then dnf install -y fuse-libs || true
-        elif command -v zypper >/dev/null; then zypper --non-interactive install libfuse2 || true
-        elif command -v pacman >/dev/null; then pacman -S --noconfirm --needed fuse2 || true
-        fi
-        if ! { ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'; }; then
-            echo "warning: libfuse.so.2 not found: install FUSE 2 (fuse2 / libfuse2 / fuse-libs), or the agent can't start at login" >&2
-            export APPIMAGE_EXTRACT_AND_RUN=1
-        fi
-    fi
     if [ "$MODE" = headless ]; then
         # The system service and its account, as the package has them
         # (scripts/packaging/linux/lunaris-agent-system.service).
@@ -304,48 +418,7 @@ RULES
         for g in video render input; do
             if getent group "$g" >/dev/null; then usermod -aG "$g" lunaris-agent || true; fi
         done
-        cat > /etc/systemd/system/lunaris-agent-system.service <<UNIT
-# Lunaris agent as a system service (headless). Made by the Lunaris installer.
-[Unit]
-Description=Lunaris agent (headless system service)
-After=network-online.target
-Wants=network-online.target
-ConditionPathExists=$SYSTEM_DATA/agent_config.json
-
-[Service]
-Type=simple
-# Unpacked to the private /tmp instead of a FUSE mount.
-Environment=APPIMAGE_EXTRACT_AND_RUN=1
-ExecStart=$AGENT_BIN --cli --config $SYSTEM_DATA/agent_config.json
-User=lunaris-agent
-Group=lunaris-agent
-WorkingDirectory=$SYSTEM_DATA
-StateDirectory=lunaris-agent
-StateDirectoryMode=0700
-# always: back after a stray kill; `systemctl stop` still stops it.
-Restart=always
-RestartSec=5
-CapabilityBoundingSet=
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-DevicePolicy=closed
-DeviceAllow=char-drm rw
-DeviceAllow=/dev/uinput rw
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
-RestrictNamespaces=yes
-LockPersonality=yes
-SystemCallArchitectures=native
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-        chmod 644 /etc/systemd/system/lunaris-agent-system.service
+        write_system_unit
         systemctl daemon-reload || true
     fi
 fi
@@ -360,46 +433,7 @@ if [ "$SYSTEMD" -eq 1 ] && [ "$MODE" = headless ]; then
 elif [ "$SYSTEMD" -eq 1 ]; then
     if [ "$AGENT_BIN" != /usr/bin/lunaris-agent ]; then
         info "Installing the capture service (lunaris-capture.service)"
-        cat > /etc/systemd/system/lunaris-capture.service <<UNIT
-# Lunaris capture service: lets the Lunaris agent in the active desktop
-# session capture the screen without the Wayland portal prompt. Reads the
-# screen only; no network, no input. Made by the Lunaris installer.
-[Unit]
-Description=Lunaris capture service (unattended screen capture)
-After=systemd-logind.service
-
-[Service]
-Type=simple
-# Unpacked to the private /tmp instead of a FUSE mount.
-Environment=APPIMAGE_EXTRACT_AND_RUN=1
-ExecStart=$AGENT_BIN --capture-service --allow-appimage $AGENT_BIN
-# always: back after a stray kill; `systemctl stop` still stops it.
-Restart=always
-RestartSec=2
-RuntimeDirectory=lunaris
-RuntimeDirectoryMode=0755
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
-NoNewPrivileges=yes
-DevicePolicy=closed
-DeviceAllow=char-drm rw
-PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX
-IPAddressDeny=any
-ProtectSystem=strict
-ProtectHome=read-only
-PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictNamespaces=yes
-LockPersonality=yes
-SystemCallArchitectures=native
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-        chmod 644 /etc/systemd/system/lunaris-capture.service
+        write_capture_unit
         systemctl daemon-reload || true
     fi
     if systemctl enable --now lunaris-capture.service >/dev/null 2>&1; then

@@ -59,3 +59,20 @@ export const guestPassFrom = (value: unknown, nowMs: number): GuestPass | null =
     name: typeof v.name === 'string' ? v.name : '',
   };
 };
+
+/**
+ * Which guest pass a tab opening /invite uses. A link with a token is a new
+ * invite: the pass kept from an earlier one is forgotten (`forget`), or a
+ * second link opened in the same tab showed the first computer, and a revoked
+ * invite's pass was tried again (issue #8). Without a token (a reload: the
+ * token is taken out of the address bar at once) the kept pass goes on while
+ * it lasts.
+ */
+export const guestPassToUse = (
+  token: string | null,
+  stored: unknown,
+  nowMs: number,
+): { pass: GuestPass | null; forget: boolean } => {
+  if (token) return { pass: null, forget: stored != null };
+  return { pass: guestPassFrom(stored, nowMs), forget: false };
+};

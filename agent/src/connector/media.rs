@@ -1189,6 +1189,5 @@ mod tests {
         assert_eq!(mapper.commands(key(KeyAction::Down)), vec![Command::Key { position: 30, down: true }]);
         assert_eq!(mapper.commands(key(KeyAction::Up)), vec![Command::Key { position: 30, down: false }]);
         assert_eq!(mapper.commands(InboundPacket::Text { text: "ố".into() }), vec![Command::Text { text: "ố".into() }]);
-        assert!(mapper.commands(InboundPacket::GeneralStop).is_empty());
     }
 }

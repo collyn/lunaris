@@ -142,22 +142,31 @@ async fn restart_as(state: &Arc<SignalingState>, host_id: &str, what: &'static s
     state.host_restarts.0.lock().unwrap().insert(request_id.clone(), (host_id.to_string(), answer_tx));
     let _waiting = Waiting { state, request_id: request_id.clone() };
     info!("Restart of the {} of {} asked for by {}", what, host_id, username);
+    // Every request that got this far is in the access log, whatever came of
+    // it: the agent starts the restart before it answers, so one that did not
+    // answer in time may well be restarting (issue #7). `answered: false`
+    // says so; the web page shows it as "no answer", not as done.
+    let record = |detail: serde_json::Value| {
+        state.audit.action(user_id, username, crate::audit::kind::HOST_RESTART, Some(host_id), detail);
+    };
     if agent.send(ServerToAgentMessage::Restart { request_id, what: what.to_string(), requester: Some(username.to_string()) }).is_err() {
+        // The agent's connection was gone: it was never asked.
+        record(json!({ "what": what, "done": false, "others": others }));
         return refused(StatusCode::CONFLICT, "offline", OFFLINE);
     }
     let answer = match tokio::time::timeout(ANSWER_TIMEOUT, answer_rx).await {
         Ok(Ok(answer)) => answer,
-        Ok(Err(_)) => return refused(StatusCode::CONFLICT, "offline", OFFLINE),
-        Err(_) => return refused(StatusCode::GATEWAY_TIMEOUT, "timeout", NO_ANSWER),
+        Ok(Err(_)) => {
+            record(json!({ "what": what, "answered": false, "others": others }));
+            return refused(StatusCode::CONFLICT, "offline", OFFLINE);
+        }
+        Err(_) => {
+            record(json!({ "what": what, "answered": false, "others": others }));
+            return refused(StatusCode::GATEWAY_TIMEOUT, "timeout", NO_ANSWER);
+        }
     };
     let done = answer.error.is_none();
-    state.audit.action(
-        user_id,
-        username,
-        crate::audit::kind::HOST_RESTART,
-        Some(host_id),
-        json!({ "what": what, "done": done, "others": others }),
-    );
+    record(json!({ "what": what, "done": done, "others": others }));
     if let Some(error) = answer.error {
         let code = answer.code.unwrap_or_else(|| common::RESTART_FAILED.to_string());
         let status = if code == common::RESTART_NOT_ALLOWED { StatusCode::FORBIDDEN } else { StatusCode::BAD_GATEWAY };
@@ -246,5 +255,41 @@ mod tests {
         let (status, json) = body(restart_as(&state, "h1", "agent", true, "u1", "alice").await).await;
         assert_eq!((status, json["code"].as_str()), (StatusCode::GATEWAY_TIMEOUT, Some("timeout")));
         assert!(state.host_restarts.0.lock().unwrap().is_empty());
+    }
+
+    async fn restart_rows(state: &Arc<SignalingState>) -> Vec<crate::audit::Row> {
+        state.audit.flush(&state.db).await;
+        crate::audit::query(&state.db, &crate::audit::Filter { kinds: Some("host_restart".into()), ..Default::default() }, 10).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_request_the_agent_took_and_never_answered_is_logged() {
+        let state = state().await;
+        host(&state, "h1", Some(true)).await;
+        // The agent takes the message (and may be restarting) but does not answer.
+        let (tx, mut rx) = crate::queue::channel::<ServerToAgentMessage>();
+        state.agents.write().unwrap().insert("h1".into(), tx);
+        let (status, json) = body(restart_as(&state, "h1", "computer", false, "u1", "alice").await).await;
+        assert_eq!((status, json["code"].as_str()), (StatusCode::GATEWAY_TIMEOUT, Some("timeout")));
+        assert!(matches!(rx.rx_try(), Some(ServerToAgentMessage::Restart { .. })));
+        let rows = restart_rows(&state).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].detail["what"], "computer");
+        assert_eq!(rows[0].detail["answered"], false);
+        assert!(rows[0].detail.get("done").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_could_not_be_sent_is_logged_as_not_done() {
+        let state = state().await;
+        host(&state, "h1", Some(true)).await;
+        let (tx, rx) = crate::queue::channel::<ServerToAgentMessage>();
+        drop(rx);
+        state.agents.write().unwrap().insert("h1".into(), tx);
+        let (status, json) = body(restart_as(&state, "h1", "agent", false, "u1", "alice").await).await;
+        assert_eq!((status, json["code"].as_str()), (StatusCode::CONFLICT, Some("offline")));
+        let rows = restart_rows(&state).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].detail["done"], false);
     }
 }

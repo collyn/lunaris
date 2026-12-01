@@ -37,6 +37,8 @@ test('rows say what happened', () => {
   assert.equal(describeAudit(ev('host_wake', { relays: [] })), 'Sent a wake-up');
   assert.equal(describeAudit(ev('host_restart', { what: 'computer', done: true })), 'Restarted the computer');
   assert.equal(describeAudit(ev('host_restart', { what: 'agent', done: false })), 'Restarted the agent (not done)');
+  // Asked, but the agent did not answer in time (it may be restarting).
+  assert.equal(describeAudit(ev('host_restart', { what: 'computer', answered: false })), 'Restarted the computer (no answer)');
   // A kind from a newer server is shown as it is.
   assert.equal(describeAudit(ev('something_new')), 'something_new');
   // A missing or odd detail does not throw.
