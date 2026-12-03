@@ -134,10 +134,10 @@ const Switch = ({ checked, disabled, onChange, label }: { checked: boolean; disa
 
 const readShowStats = (): boolean => {
   try {
-    const stored = localStorage.getItem('lunaris_show_stats');
-    if (stored !== null) return stored !== 'false';
+    // Off until turned on (they cover part of the picture).
+    return localStorage.getItem('lunaris_show_stats') === 'true';
   } catch { /* storage unavailable */ }
-  return !(window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.innerWidth, window.innerHeight) < 600);
+  return false;
 };
 
 /** Display and sound kept in this browser when no session applies them. */

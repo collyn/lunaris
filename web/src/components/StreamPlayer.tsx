@@ -872,12 +872,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isHeaderVisible, setIsHeaderVisible] = useState<boolean>(true);
   const [isHeaderPinned, setIsHeaderPinned] = useState<boolean>(() => localStorage.getItem('lunaris_header_pinned') === 'true');
-  // Stats are on by default, except on phones where they would cover the picture.
-  const [showStats, setShowStats] = useState<boolean>(() => {
-    const stored = localStorage.getItem('lunaris_show_stats');
-    if (stored !== null) return stored !== 'false';
-    return !(window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.innerWidth, window.innerHeight) < 600);
-  });
+  // Connection details are off until turned on (they cover part of the picture).
+  const [showStats, setShowStats] = useState<boolean>(() => localStorage.getItem('lunaris_show_stats') === 'true');
 
   // How the picture fits the window (Display settings): 'fit' keeps the whole
   // picture, 'fill' covers the window (edges cropped), 'stretch' ignores the
