@@ -230,8 +230,9 @@ unpack_appimage() {
 write_capture_unit() {
     cat > /etc/systemd/system/lunaris-capture.service <<UNIT
 # Lunaris capture service: lets the Lunaris agent in the active desktop
-# session capture the screen without the Wayland portal prompt. Reads the
-# screen only; no network, no input. Made by the Lunaris installer.
+# session capture the screen without the Wayland portal prompt, and reach
+# the login screen (keyboard and mouse there only). No network. Made by the
+# Lunaris installer.
 [Unit]
 Description=Lunaris capture service (unattended screen capture)
 After=systemd-logind.service
@@ -250,6 +251,7 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=char-drm rw
+DeviceAllow=/dev/uinput rw
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any

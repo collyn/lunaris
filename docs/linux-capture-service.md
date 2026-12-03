@@ -85,6 +85,7 @@ exactly their packet with `SCM_RIGHTS`. Little-endian. Header: `u32 len`
 | 9 | Error | service | `u32` 1 Unauthorized, 2 BadVersion, 3 BadMessage, 4 NoSuchDisplay, 5 Busy, 6 Internal; `u16 len ≤ 256` + UTF-8 |
 | 10 | Stop | client | – |
 | 11 | ListDisplays | client | – |
+| 12 | Input | client | `u32 n ≤ 64`, n × `{u8 device (0 keyboard, 1 relative mouse, 2 absolute mouse), u8 0, u16 type, u16 code, u16 0, i32 value}`: evdev events for the login screen (see below) |
 
 Display: `u64 id ((card minor << 32) | connector id)`, `u8 len + card name`,
 `u32 connector_id, crtc_id`, `u8 len + connector name (≤ 32)`,
@@ -110,9 +111,15 @@ is about who gets frames.
 
 1. `SO_PEERCRED` uid is root, or the uid of the **active graphical session
    on seat0** according to logind (`sd_seat_get_active` through libsystemd
-   or libelogind; logind's runtime files as fallback). Greeter, tty, remote
-   (ssh) and inactive sessions do not count. Other local users get nothing,
-   even while logged in in the background.
+   or libelogind; logind's runtime files as fallback). Tty, remote (ssh) and
+   inactive sessions do not count, and while another user's desktop shows,
+   the other local users get nothing, even while logged in in the
+   background. **While the login screen shows** (the active session is a
+   greeter: LightDM, GDM, SDDM), every user with a graphical session on
+   seat0 may receive it, as with RustDesk: someone who locked the screen and
+   then picked "switch user" (Cinnamon, LightDM's light-locker, GDM) can
+   still be reached and log back in. A login screen with no desktop session
+   behind it (just booted, logged out) is refused to everyone for now.
 2. `/proc/<pid>/exe` is the service's own binary or an allow-listed one,
    compared by device and inode. Allow-listed files and all their parent
    directories must be owned by root and not writable by group/others, so an
@@ -130,8 +137,26 @@ is about who gets frames.
    else the process start time is compared around the checks.
 
 While streaming, the uid and tracer checks are repeated every second. When
-the session switches (another user, the greeter) the service sends `Paused`
-and no frames or cursor until that user's session is active again. A locked
+the session switches to another user the service sends `Paused` and no
+frames or cursor until that user's session (or the login screen) is shown
+again.
+
+**The login screen.** An agent in a desktop session captures that session
+(X11, the portal), and its input goes to it, so when the greeter takes the
+seat it would stream a picture nobody sees. The agent then switches the
+stream to the service (lunaris-media `capture/login_screen.rs`: logind's
+active session of seat0 is of class `greeter`; the switch rebuilds capture
+and encoder, and goes back when the desktop shows again). Its input goes
+through the service too: logind hands the seat's devices, `/dev/uinput`
+included, to the greeter's user, so the agent can no longer make its own.
+The service then makes a keyboard and two mice of its own (uinput, the
+same as the agent's) and emits the `Input` events of an admitted client on
+them, **only while the login screen shows** and the client is not paused;
+the devices go away when the desktop is back (releasing held keys). Only
+keyboard keys 1–255, the mouse buttons, relative motion and wheels, and
+absolute X/Y within the virtual mouse's range pass; any other event (LEDs,
+force feedback, other devices) ends the connection. The unit allows
+`/dev/uinput` for this. A locked
 screen is still the same user's active session: frames continue, so a remote
 user can unlock it (this is the point of unattended access, and what the
 portal path also allows once shared).
@@ -167,13 +192,16 @@ after a 2 s send timeout. systemd hardening: only `CAP_SYS_ADMIN` (export),
 `CAP_SYS_PTRACE` (read another user's `/proc/<pid>/exe` and `environ`) and
 `CAP_DAC_READ_SEARCH` (open that `environ`, mode 0400; read only). No
 `CAP_KILL`: the liveness check of a client treats EPERM as running. Also
-`NoNewPrivileges`, `DevicePolicy=closed` + `DeviceAllow=char-drm`,
+`NoNewPrivileges`, `DevicePolicy=closed` + `DeviceAllow=char-drm` (and `/dev/uinput`, for the login screen),
 `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
 `@system-service` syscall filter. (`MemoryDenyWriteExecute` is not set
 because the agent binary links Qt/FFmpeg; worth trying.)
 
 ## Known limitations
 
+* The login screen is reached only while a user's desktop session runs
+  behind it (part 1). A computer just booted or logged out to the greeter
+  needs an agent outside any desktop session (planned).
 * Only the primary plane is captured. Content the compositor puts on
   overlay planes (some video players, fullscreen direct scan-out with
   overlays) is missing; the hardware cursor is reported separately.

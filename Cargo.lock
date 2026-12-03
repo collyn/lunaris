@@ -3403,7 +3403,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lunaris-media"
 version = "0.1.0"
-source = "git+https://github.com/collyn/lunaris-media.git#49d5d555923d7f3ac63d688d2802fbe1541ec65c"
+source = "git+https://github.com/collyn/lunaris-media.git#2da5f05143163aa483ee523c0afea378d3505235"
 dependencies = [
  "ashpd",
  "async-trait",

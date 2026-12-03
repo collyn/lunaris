@@ -14,6 +14,11 @@ post_upgrade() {
   udevadm control --reload-rules 2>/dev/null || true
   udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
+  # 0.8.15 shows the login screen through the capture service: installs
+  # from before then get it once.
+  if [ "$(vercmp "$2" 0.8.15)" -lt 0 ]; then
+    systemctl enable lunaris-capture.service 2>/dev/null || true
+  fi
   # Runs while enabled, also when something stopped it.
   if systemctl -q is-enabled lunaris-capture.service 2>/dev/null; then
     systemctl restart lunaris-capture.service 2>/dev/null || true

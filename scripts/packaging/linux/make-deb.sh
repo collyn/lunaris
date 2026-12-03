@@ -78,6 +78,12 @@ if [ "$1" = configure ]; then
         else
             # Upgrade: keep the admin's choices, run the new binary. (Agents
             # run by users restart themselves once their file is replaced.)
+            # 0.8.15 shows the login screen through the capture service, on
+            # X11 too: installs from before then (which left it off on X11
+            # desktops) get it once.
+            if dpkg --compare-versions "$2" lt 0.8.15; then
+                systemctl enable lunaris-capture.service >/dev/null 2>&1 || true
+            fi
             # The capture service runs while enabled, also when something
             # stopped it (try-restart alone would leave it off).
             if systemctl -q is-enabled lunaris-capture.service 2>/dev/null; then

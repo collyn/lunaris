@@ -1,11 +1,15 @@
 # Lunaris capture service: lets the Lunaris agent in the active desktop
-# session capture the screen without the Wayland portal prompt.
+# session capture the screen without the Wayland portal prompt, and shows
+# the login screen (the display manager's greeter, after "switch user") to
+# the agents of the users with a desktop session behind it.
 #
 # Runs as root because reading the framebuffers the display scans out
-# (DRM GETFB2 handles) needs CAP_SYS_ADMIN. It only reads the screen: it
-# never encodes, never opens a network socket and never injects input. It
-# serves frames on /run/lunaris/capture.sock to the agent binary of the user
-# of the active graphical session on seat0 only.
+# (DRM GETFB2 handles) needs CAP_SYS_ADMIN. It never encodes and never opens
+# a network socket. It serves frames on /run/lunaris/capture.sock to the
+# agent binary of the user of the active graphical session on seat0 only
+# (or, while the login screen shows, of the users with a session behind
+# it), and only while the login screen shows does it pass their keyboard and
+# mouse to it (its own /dev/uinput devices: the greeter has the seat's).
 # See docs/linux-capture-service.md in the Lunaris sources.
 [Unit]
 Description=Lunaris capture service (unattended screen capture)
@@ -37,6 +41,8 @@ NoNewPrivileges=yes
 # Only the DRM devices.
 DevicePolicy=closed
 DeviceAllow=char-drm rw
+# Keyboard and mouse for the login screen.
+DeviceAllow=/dev/uinput rw
 # No network at all (the Unix socket is a file and keeps working).
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
