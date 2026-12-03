@@ -10,6 +10,12 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QImage>
+#include <QPainter>
+#include <QPalette>
+#include <QPixmap>
+#include <QSettings>
+#include <QStyleHints>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -262,6 +268,72 @@ void create_widgets_application() {
     }
 }
 
+#ifndef Q_OS_MACOS
+// The one-colour mark (as in the macOS menu bar), on square icons in one
+// colour: Windows and Linux trays have no template images, so the tray
+// shows the white or the black one to suit the taskbar or panel. The
+// tray-mono-<side>.png files are tray-mono.svg drawn <side> pixels wide
+// (rsvg-convert -w <side>).
+QIcon tray_mono_icon(bool white) {
+    QIcon icon;
+    for (int side : {16, 20, 24, 32, 40, 48, 64}) {
+        const QImage mark = QImage(QStringLiteral(":/icons/tray-mono-%1.png").arg(side))
+                                .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QImage square(side, side, QImage::Format_ARGB32_Premultiplied);
+        square.fill(Qt::transparent);
+        const QImage scaled = mark.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QPainter painter(&square);
+        painter.drawImage((side - scaled.width()) / 2, (side - scaled.height()) / 2, scaled);
+        // Keep the mark's shape (alpha), in one colour.
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(square.rect(), white ? Qt::white : Qt::black);
+        painter.end();
+        icon.addPixmap(QPixmap::fromImage(square));
+    }
+    return icon;
+}
+
+// Whether the taskbar or panel is dark, so the tray icon is white.
+bool tray_is_dark() {
+#ifdef Q_OS_WIN
+    // The taskbar follows "Windows mode" (SystemUsesLightTheme), not the
+    // apps' mode. Absent before Windows 10 1903, whose taskbar is dark.
+    QSettings personalize(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                          QSettings::NativeFormat);
+    return personalize.value(QStringLiteral("SystemUsesLightTheme"), 0).toInt() == 0;
+#else
+    // GNOME's top bar is dark in the light style too.
+    const QByteArray desktop = qgetenv("XDG_CURRENT_DESKTOP").toLower();
+    if (desktop.contains("gnome") || desktop.contains("unity"))
+        return true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    switch (QGuiApplication::styleHints()->colorScheme()) {
+    case Qt::ColorScheme::Dark:
+        return true;
+    case Qt::ColorScheme::Light:
+        return false;
+    default:
+        break;
+    }
+#endif
+    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
+}
+
+// Shows the icon that suits the taskbar or panel now (they can change
+// theme while the helper runs).
+void update_tray_icon() {
+    static int shown = -1;
+    const bool dark = tray_is_dark();
+    if (shown == static_cast<int>(dark))
+        return;
+    shown = dark;
+    static const QIcon white = tray_mono_icon(true);
+    static const QIcon black = tray_mono_icon(false);
+    g_tray->setIcon(dark ? white : black);
+}
+#endif
+
 void create_tray() {
     if (g_tray || !g_app)
         return;
@@ -294,7 +366,8 @@ void create_tray() {
     trayIcon.setIsMask(true);
     g_tray = new QSystemTrayIcon(trayIcon);
 #else
-    g_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/icon.png")));
+    g_tray = new QSystemTrayIcon();
+    update_tray_icon();
 #endif
     g_tray->setToolTip(QStringLiteral("Lunaris Agent"));
     g_tray->setContextMenu(menu);
@@ -302,7 +375,10 @@ void create_tray() {
     // A left click shows the same menu (Windows gives it only the right;
     // the macOS menu bar opens it by itself).
     QObject::connect(g_tray, &QSystemTrayIcon::activated, [menu](QSystemTrayIcon::ActivationReason reason) {
-        if (reason == QSystemTrayIcon::Trigger)
+        // Not on Wayland: a popup there needs a parent window that had input
+        // ("Failed to create grabbing popup"), and the tray has none; the
+        // panel shows the menu itself on a right click.
+        if (reason == QSystemTrayIcon::Trigger && QGuiApplication::platformName() != QLatin1String("wayland"))
             menu->popup(QCursor::pos());
     });
 #endif
@@ -313,6 +389,9 @@ void create_tray() {
         chat->setEnabled(connected && lunaris_helper_chat_available());
         open->setEnabled(connected && !web_url().isEmpty());
         restart->setEnabled(connected);
+#ifndef Q_OS_MACOS
+        update_tray_icon();
+#endif
         if (g_tray->isVisible() != connected)
             g_tray->setVisible(connected);
     };

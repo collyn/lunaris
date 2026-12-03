@@ -7,5 +7,12 @@
     <file>icons/icon.png</file>
     <file>icons/tray-mono.png</file>
     <file>icons/tray-mono@2x.png</file>
+    <file>icons/tray-mono-16.png</file>
+    <file>icons/tray-mono-20.png</file>
+    <file>icons/tray-mono-24.png</file>
+    <file>icons/tray-mono-32.png</file>
+    <file>icons/tray-mono-40.png</file>
+    <file>icons/tray-mono-48.png</file>
+    <file>icons/tray-mono-64.png</file>
 </qresource>
 </RCC>

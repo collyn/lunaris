@@ -36,6 +36,13 @@ fn main() {
         "qml/icons/icon.png",
         "qml/icons/tray-mono.png",
         "qml/icons/tray-mono@2x.png",
+        "qml/icons/tray-mono-16.png",
+        "qml/icons/tray-mono-20.png",
+        "qml/icons/tray-mono-24.png",
+        "qml/icons/tray-mono-32.png",
+        "qml/icons/tray-mono-40.png",
+        "qml/icons/tray-mono-48.png",
+        "qml/icons/tray-mono-64.png",
         "src/qt_app.cpp",
         "src/qt_app.h",
     ] {
