@@ -34,7 +34,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-          cache: 'npm'
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
 
       # The server embeds web/dist, so build the web client first.
@@ -52,6 +52,7 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
         with:
           key: server-musl
 
@@ -114,8 +115,9 @@ jobs:
           context: .
           tags: lunaris-server:ci
           load: true
-          cache-from: type=gha,scope=server-docker
-          cache-to: type=gha,mode=max,scope=server-docker
+          no-cache: ${{ github.ref_type == 'tag' }}
+          cache-from: ${{ github.ref_type != 'tag' && 'type=gha,scope=server-docker' || '' }}
+          cache-to: ${{ github.ref_type != 'tag' && 'type=gha,mode=max,scope=server-docker' || '' }}
 
       - name: Smoke test
         run: |
@@ -154,7 +156,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Cache static FFmpeg
-        if: matrix.format != 'arch'
+        if: matrix.format != 'arch' && github.ref_type != 'tag'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /opt/lunaris-ffmpeg
@@ -167,6 +169,7 @@ jobs:
       # then rebuilds only what changed. Keyed like the AppImage cache.
       - name: Cache cargo registry and target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.ref_type != 'tag'
         with:
           path: |
             ~/.cargo/registry/index
@@ -254,11 +257,13 @@ jobs:
           file: scripts/packaging/Containerfile.appimage
           tags: localhost/lunaris-appimage-build:22.04
           load: true
-          cache-from: type=gha,scope=agent-appimage
-          cache-to: type=gha,mode=max,scope=agent-appimage
+          no-cache: ${{ github.ref_type == 'tag' }}
+          cache-from: ${{ github.ref_type != 'tag' && 'type=gha,scope=agent-appimage' || '' }}
+          cache-to: ${{ github.ref_type != 'tag' && 'type=gha,mode=max,scope=agent-appimage' || '' }}
 
       - name: Cache cargo registry and target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.ref_type != 'tag'
         with:
           path: |
             build-dir/cargo-cache
@@ -291,6 +296,7 @@ jobs:
       - name: Cache FFmpeg build
         id: cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.ref_type != 'tag'
         with:
           path: ffmpeg-windows
           key: ffmpeg-windows-${{ hashFiles('scripts/packaging/windows/build-ffmpeg-mingw.sh') }}
@@ -325,21 +331,39 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-          cache: 'npm'
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
+
+      # vcpkg pinned to a release commit (not the runner's moving clone):
+      # its ports pin each source download by SHA-512, and bootstrap checks
+      # the vcpkg tool's hash. pkgconf comes from it too (instead of
+      # Chocolatey's pkgconfiglite).
+      - name: Pinned vcpkg
+        env:
+          VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489 # 2026.10.16
+        run: |
+          git init -q C:\vcpkg-pin
+          git -C C:\vcpkg-pin fetch -q --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_COMMIT
+          git -C C:\vcpkg-pin checkout -q FETCH_HEAD
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_COMMIT=$env:VCPKG_COMMIT"
+        shell: pwsh
 
       - name: Cache vcpkg installed packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.ref_type != 'tag'
         id: vcpkg-cache
         with:
-          path: C:\vcpkg\installed
-          key: vcpkg-win-x64-opus-openssl-v3
+          path: C:\vcpkg-pin\installed
+          key: vcpkg-win-x64-opus-openssl-pkgconf-${{ env.VCPKG_COMMIT }}
 
       - name: Install C/C++ libraries via vcpkg
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         run: |
-          Add-Content -Path "C:\vcpkg\triplets\x64-windows.cmake" -Value "`nset(VCPKG_BUILD_TYPE release)"
-          vcpkg install opus:x64-windows openssl:x64-windows
+          C:\vcpkg-pin\bootstrap-vcpkg.bat -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Add-Content -Path "C:\vcpkg-pin\triplets\x64-windows.cmake" -Value "`nset(VCPKG_BUILD_TYPE release)"
+          C:\vcpkg-pin\vcpkg.exe install --disable-metrics opus:x64-windows openssl:x64-windows pkgconf:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit 1 }
         shell: pwsh
 
       # Trimmed FFmpeg 8.1 cross-compiled by the build-ffmpeg-windows job
@@ -352,11 +376,6 @@ jobs:
 
       - name: Add FFmpeg to PATH
         run: Add-Content -Path $env:GITHUB_PATH -Value "C:\ffmpeg\bin"
-        shell: pwsh
-
-      - name: Install pkg-config
-        run: |
-          choco install pkgconfiglite -y
         shell: pwsh
 
       - name: Install Qt6
@@ -375,11 +394,13 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
 
       - name: Configure environment
         run: |
-          echo "PKG_CONFIG_PATH=C:/vcpkg/installed/x64-windows/lib/pkgconfig" >> $GITHUB_ENV
-          echo "VCPKG_ROOT=C:/vcpkg" >> $GITHUB_ENV
+          echo "PKG_CONFIG=C:/vcpkg-pin/installed/x64-windows/tools/pkgconf/pkgconf.exe" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=C:/vcpkg-pin/installed/x64-windows/lib/pkgconfig" >> $GITHUB_ENV
+          echo "VCPKG_ROOT=C:/vcpkg-pin" >> $GITHUB_ENV
           echo "FFMPEG_DIR=C:/ffmpeg" >> $GITHUB_ENV
           echo "QMAKE=${QT_ROOT_DIR}/bin/qmake.exe" >> $GITHUB_ENV
         shell: bash
@@ -392,10 +413,10 @@ jobs:
           which qmake.exe || which qmake || echo "qmake not in PATH"
           ls "$QT_ROOT_DIR/bin/" | head -10 || echo "Cannot list QT_ROOT_DIR/bin"
           echo "=== pkg-config ==="
-          which pkg-config || echo "pkg-config not found"
-          pkg-config --list-all 2>/dev/null | grep -i opus || echo "opus.pc not found via pkg-config"
+          "$PKG_CONFIG" --version || echo "pkgconf not found"
+          "$PKG_CONFIG" --list-all 2>/dev/null | grep -i opus || echo "opus.pc not found via pkg-config"
           echo "PKG_CONFIG_PATH: $PKG_CONFIG_PATH"
-          ls C:/vcpkg/installed/x64-windows/lib/pkgconfig/ || echo "Cannot list pkgconfig dir"
+          ls C:/vcpkg-pin/installed/x64-windows/lib/pkgconfig/ || echo "Cannot list pkgconfig dir"
           echo "=== FFmpeg ==="
           ls C:/ffmpeg/lib | head -20
         shell: bash
@@ -552,7 +573,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-          cache: 'npm'
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
 
       # The server embeds web/dist.
@@ -570,12 +591,14 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
         with:
           key: macos-${{ matrix.arch }}
 
       - name: Cache FFmpeg
         id: ffmpeg-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.ref_type != 'tag'
         with:
           path: ${{ runner.temp }}/ffmpeg-${{ matrix.arch }}
           key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/packaging/build-ffmpeg-macos.sh') }}
@@ -668,9 +691,25 @@ jobs:
     environment: release
     permissions:
       contents: write
+      # Build provenance (actions/attest-build-provenance): a Sigstore
+      # certificate for this workflow run, recorded as the repo's attestation.
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # The tag names the version SHA256SUMS is signed for; the binaries
+      # carry Cargo.toml's. A mismatch would make every copy update in a loop.
+      - name: Tag matches the version in Cargo.toml
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "Releasing $version"
 
       - name: Download Linux Server Artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -817,6 +856,13 @@ jobs:
             echo "::error::RELEASE_SIGNING_PUBLIC_KEY_B64 in updater/src/verify.rs ($embedded) is not the public key of LUNARIS_RELEASE_SIGNING_KEY ($public_key)."
             exit 1
           fi
+
+      # Lets anyone check which commit and workflow run built each file:
+      #   gh attestation verify <file> --repo collyn/lunaris
+      - name: Build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-files/*
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
