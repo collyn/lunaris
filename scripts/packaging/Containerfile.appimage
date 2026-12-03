@@ -54,23 +54,27 @@ ENV QTDIR=/opt/Qt/${QT_VERSION}/gcc_64
 ENV QMAKE=${QTDIR}/bin/qmake PATH=${QTDIR}/bin:$PATH \
     LD_LIBRARY_PATH=${QTDIR}/lib:${PREFIX}/lib:${PREFIX}/lib/x86_64-linux-gnu
 
-# linuxdeploy + Qt plugin (run extracted: no FUSE inside containers).
-# Both come from the moving "continuous" release, so each file is checked against
-# a SHA-256 (the files served on 2026-11-15). When upstream republishes them the
-# build fails here on purpose: to update the tools, download the new files, review
-# them and replace the hashes. (Fixed tags exist but are older than "continuous";
-# the appimagetool inside the plugin is what make-appimage.sh relies on.)
-ARG LINUXDEPLOY_SHA256=df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5
+# linuxdeploy + Qt plugin (run extracted: no FUSE inside containers), each
+# file checked against a SHA-256. linuxdeploy comes from a fixed tag (its
+# files do not change; the hash is GitHub's digest of the asset). The Qt
+# plugin only has the moving "continuous" release (the appimagetool inside it
+# is what make-appimage.sh relies on): the file served on 2026-11-15. When
+# upstream republishes it the build fails here on purpose: download the new
+# file, review it and replace the hash. Any failed download or check stops
+# the build (it used to go on without the tool).
+ARG LINUXDEPLOY_TAG=1-alpha-20251107-1
+ARG LINUXDEPLOY_SHA256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 ARG LINUXDEPLOY_QT_SHA256=cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617
 RUN cd /opt && for t in linuxdeploy-x86_64 linuxdeploy-plugin-qt-x86_64; do \
-        if [ "$t" = linuxdeploy-x86_64 ]; then repo=linuxdeploy; sha=${LINUXDEPLOY_SHA256}; \
-        else repo=linuxdeploy-plugin-qt; sha=${LINUXDEPLOY_QT_SHA256}; fi; \
-        curl -fsSLo $t.AppImage https://github.com/linuxdeploy/$repo/releases/download/continuous/$t.AppImage \
+        if [ "$t" = linuxdeploy-x86_64 ]; then url=https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/$t.AppImage; sha=${LINUXDEPLOY_SHA256}; \
+        else url=https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/$t.AppImage; sha=${LINUXDEPLOY_QT_SHA256}; fi; \
+        curl -fsSLo $t.AppImage "$url" \
         && echo "$sha  $t.AppImage" | sha256sum -c - \
         && chmod +x $t.AppImage && ./$t.AppImage --appimage-extract >/dev/null \
         && mv squashfs-root $t && rm $t.AppImage && chmod -R a+rX /opt/$t \
         && printf '#!/bin/sh\nexec /opt/%s/AppRun "$@"\n' $t > /usr/local/bin/$t \
-        && chmod +x /usr/local/bin/$t; \
+        && chmod +x /usr/local/bin/$t \
+        || exit 1; \
     done
 
 # PipeWire 1.0 headers + libpipewire to compile against: the pipewire/libspa
