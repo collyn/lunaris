@@ -178,13 +178,28 @@ pub struct RtcIceServer {
     pub credential: Option<String>,
 }
 
+/// A STUN/TURN entry of the admin page. The credential itself is never
+/// sent back (`has_credential` says whether there is one).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TurnServer {
     pub id: String,
     pub urls: String,
     pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+    #[serde(default)]
+    pub has_credential: bool,
     pub created_at: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// A public STUN service offered by the server ("google",
+    /// "cloudflare"): its address is fixed, it can only be turned on or off.
+    #[serde(default)]
+    pub preset: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -192,6 +207,18 @@ pub struct CreateTurnServerRequest {
     pub urls: String,
     pub username: Option<String>,
     pub credential: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// A change to an entry: absent fields stay. `username: ""` clears it;
+/// `credential` absent keeps the stored one, `""` clears it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateTurnServerRequest {
+    pub urls: Option<String>,
+    pub username: Option<String>,
+    pub credential: Option<String>,
+    pub enabled: Option<bool>,
 }
 
 // --- WEBSOCKET SIGNALING TYPES ---

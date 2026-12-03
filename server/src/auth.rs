@@ -93,6 +93,11 @@ pub struct Claims {
     /// None = the host's own screen. Only that one may be opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The sign-in this token belongs to (`user_sessions`, sessions.rs):
+    /// ended when an administrator or the user ends it. Tokens from before
+    /// it have none and stay good until they expire (7 days).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sid: Option<String>,
 }
 
 /// Shortest new password (characters). Existing, shorter passwords still
@@ -137,13 +142,68 @@ pub async fn verify_password_blocking(password: String, hash: String) -> bool {
         .unwrap_or(false)
 }
 
+/// How long a sign-in lasts.
+pub const SESSION_DAYS: i64 = 7;
+
+/// A token without a kept sign-in (tests; sign-ins use `start_session`).
+#[cfg(test)]
 pub fn create_jwt(
     user_id: &str,
     username: &str,
     role: &str,
     token_version: i64,
 ) -> Result<String, jsonwebtoken::errors::Error> {
-    sign(user_id, username, role, token_version, chrono::Duration::days(7), None)
+    sign(user_id, username, role, token_version, chrono::Duration::days(SESSION_DAYS), None)
+}
+
+/// Where and how a sign-in was made, kept with it (sessions.rs).
+#[derive(Debug, Clone, Default)]
+pub struct SignIn {
+    pub ip: Option<String>,
+    pub user_agent: String,
+    /// "password", "mfa", "recovery", "qr", "setup", ...
+    pub method: String,
+}
+
+impl SignIn {
+    pub fn from_request(ip: Option<String>, headers: &axum::http::HeaderMap, method: &str) -> SignIn {
+        SignIn {
+            ip,
+            user_agent: headers
+                .get(axum::http::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .chars()
+                .take(300)
+                .collect(),
+            method: method.into(),
+        }
+    }
+}
+
+/// A new sign-in: kept in `user_sessions` (so it can be listed and ended)
+/// and its token, which names it.
+pub async fn start_session(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+    username: &str,
+    role: &str,
+    token_version: i64,
+    sign_in: &SignIn,
+) -> Result<String, String> {
+    let expires = chrono::Utc::now().timestamp() + SESSION_DAYS * 86_400;
+    let sid = crate::sessions::create(db, user_id, sign_in, expires).await.map_err(|e| e.to_string())?;
+    let claims = Claims {
+        sub: user_id.to_string(),
+        username: username.to_string(),
+        role: role.to_string(),
+        exp: expires as u64,
+        ver: token_version,
+        host: None,
+        source: None,
+        sid: Some(sid),
+    };
+    encode(&Header::default(), &claims, &EncodingKey::from_secret(&JWT_SECRET)).map_err(|e| e.to_string())
 }
 
 /// How long a token from a link ticket lasts: one sitting at the computer.
@@ -197,6 +257,7 @@ fn sign(
         ver: token_version,
         host,
         source,
+        sid: None,
     };
 
     encode(
@@ -234,10 +295,24 @@ pub enum SessionCheck {
     UnknownUser,
     /// Made before the user's last password change or two-factor reset.
     Revoked,
+    /// Its sign-in ended just now, for this reason (sessions.rs): used from
+    /// another browser than the one that signed in, or unused too long.
+    Ended(crate::sessions::Ended),
 }
 
-/// Whether the session `claims` stand for is still good.
+/// Whether the session `claims` stand for is still good (no browser check).
+#[cfg(test)]
 pub async fn check_session(db: &sqlx::SqlitePool, claims: &Claims) -> Result<SessionCheck, sqlx::Error> {
+    check_session_from(db, claims, None).await
+}
+
+/// [`check_session`] for a request from `user_agent`: a kept sign-in used
+/// from another browser than its own ends (sessions.rs).
+pub async fn check_session_from(
+    db: &sqlx::SqlitePool,
+    claims: &Claims,
+    user_agent: Option<&str>,
+) -> Result<SessionCheck, sqlx::Error> {
     // A guest (invites.rs): good while its invite lets it use its computer.
     if crate::invites::is_guest(&claims.sub) {
         let host = claims.host.as_deref().unwrap_or("");
@@ -253,7 +328,15 @@ pub async fn check_session(db: &sqlx::SqlitePool, claims: &Claims) -> Result<Ses
         None => SessionCheck::UnknownUser,
         Some((_, 0, _)) => SessionCheck::Disabled,
         Some((_, _, version)) if version != claims.ver => SessionCheck::Revoked,
-        Some((role, _, _)) => SessionCheck::Ok(role),
+        Some((role, _, _)) => match &claims.sid {
+            // A sign-in that was ended (sessions.rs) is not good any more.
+            Some(sid) => match crate::sessions::touch(db, sid, &claims.sub, user_agent).await? {
+                crate::sessions::Touch::Ok => SessionCheck::Ok(role),
+                crate::sessions::Touch::Gone => SessionCheck::Revoked,
+                crate::sessions::Touch::Ended(why) => SessionCheck::Ended(why),
+            },
+            None => SessionCheck::Ok(role),
+        },
     })
 }
 
@@ -274,6 +357,7 @@ pub async fn revoke_sessions(state: &SignalingState, user_id: &str) -> Result<i6
         .bind(user_id)
         .execute(&state.db)
         .await?;
+    sqlx::query("DELETE FROM user_sessions WHERE user_id = ?").bind(user_id).execute(&state.db).await?;
     state.close_user_connections(user_id);
     token_version(&state.db, user_id).await
 }
@@ -315,7 +399,8 @@ impl FromRequestParts<Arc<SignalingState>> for AuthenticatedUser {
 
         // The user must still exist and be active, and the token must be
         // from after their last password change; the role comes from the database.
-        let status = check_session(&state.db, &claims).await.map_err(|e| {
+        let user_agent = parts.headers.get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let status = check_session_from(&state.db, &claims, Some(user_agent)).await.map_err(|e| {
             tracing::error!("Database verification error: {:?}", e);
             (StatusCode::INTERNAL_SERVER_ERROR, "Database Error")
         })?;
@@ -329,6 +414,10 @@ impl FromRequestParts<Arc<SignalingState>> for AuthenticatedUser {
             SessionCheck::Disabled => Err((StatusCode::UNAUTHORIZED, "Account is disabled")),
             SessionCheck::UnknownUser => Err((StatusCode::UNAUTHORIZED, "User does not exist in database")),
             SessionCheck::Revoked => Err((StatusCode::UNAUTHORIZED, "Session ended. Sign in again.")),
+            SessionCheck::Ended(why) => {
+                crate::sessions::ended_by_itself(state, &claims, &why);
+                Err((StatusCode::UNAUTHORIZED, "Session ended. Sign in again."))
+            }
         }
     }
 }
@@ -387,6 +476,7 @@ mod tests {
             ver: 0,
             host: None,
             source: None,
+            sid: None,
         };
         let forged = encode(
             &Header::default(),

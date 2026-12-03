@@ -240,7 +240,8 @@ async fn complete_with(state: &SignalingState, ip: &str, req: SetupRequest, code
     }
     info!("Setup done: created the admin account '{}'", username);
 
-    match crate::auth::create_jwt(&user_id, &username, "admin", 0) {
+    let sign_in = crate::auth::SignIn { ip: None, user_agent: String::new(), method: "setup".into() };
+    match crate::auth::start_session(&state.db, &user_id, &username, "admin", 0, &sign_in).await {
         Ok(token) => (
             StatusCode::OK,
             Json(common::AuthResponse { token, username, role: "admin".into() }),

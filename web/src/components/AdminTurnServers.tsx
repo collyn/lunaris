@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { t } from '../i18n';
+import { testIceServer, type IceTestResult } from '../iceTest';
+import { hasAddressDiscovery, iceKind, iceUrls, iceUrlsProblem, sortEntries, type IceServerEntry } from '../iceServers';
 
 interface AdminTurnServersProps {
   token: string;
@@ -7,13 +9,10 @@ interface AdminTurnServersProps {
   getBackendProtocol: () => { http: string; ws: string };
 }
 
-interface TurnServer {
-  id: string;
-  urls: string;
-  username?: string;
-  credential?: string;
-  created_at?: string;
-}
+type TurnServer = IceServerEntry;
+
+/** The public STUN services the server offers (server/src/ice_servers.rs). */
+const PRESET_NAMES: Record<string, string> = { google: 'Google', cloudflare: 'Cloudflare' };
 
 /** The relay the server runs itself (server/src/turn.rs). */
 interface ActiveRelay {
@@ -62,13 +61,18 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Create modal
+  // Add / edit modal (editing: the entry being changed)
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editing, setEditing] = useState<TurnServer | null>(null);
   const [createUrls, setCreateUrls] = useState('');
   const [createUsername, setCreateUsername] = useState('');
   const [createCredential, setCreateCredential] = useState('');
+  const [clearCredential, setClearCredential] = useState(false);
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [toggling, setToggling] = useState<string | null>(null);
+  // "Test" per entry: running, or its last result.
+  const [tests, setTests] = useState<Record<string, IceTestResult | 'running'>>({});
 
   // Delete confirm
   const [deleteServer, setDeleteServer] = useState<TurnServer | null>(null);
@@ -119,51 +123,129 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
     return () => window.clearInterval(timer);
   }, [showBuiltin]);
 
+  const openAdd = () => {
+    setEditing(null);
+    setCreateUrls('');
+    setCreateUsername('');
+    setCreateCredential('');
+    setClearCredential(false);
+    setCreateError(null);
+    setShowCreateModal(true);
+  };
+
+  const openEdit = (server: TurnServer) => {
+    setEditing(server);
+    setCreateUrls(iceUrls(server.urls).join(', '));
+    setCreateUsername(server.username ?? '');
+    setCreateCredential('');
+    setClearCredential(false);
+    setCreateError(null);
+    setShowCreateModal(true);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
-    if (!createUrls.trim()) {
-      setCreateError(t('Server URL is required'));
+    const problem = iceUrlsProblem(createUrls);
+    if (problem) {
+      setCreateError(t(problem));
       return;
     }
-    
-    // Simple validation for stun: or turn: schemes
     const urls = createUrls.trim();
-    if (!urls.startsWith('stun:') && !urls.startsWith('turn:') && !urls.startsWith('turns:')) {
-      setCreateError(t('The address must start with stun:, turn: or turns: (e.g. turn:turn.example.com:3478)'));
-      return;
-    }
+    // Editing: a blank password keeps the stored one (it is never shown).
+    const body = editing
+      ? {
+          urls,
+          username: createUsername.trim(),
+          ...(clearCredential ? { credential: '' } : createCredential.trim() ? { credential: createCredential.trim() } : {}),
+        }
+      : { urls, username: createUsername.trim() || undefined, credential: createCredential.trim() || undefined };
 
     setCreateLoading(true);
     try {
-      const response = await fetch(`${apiBase()}/api/admin/turn-servers`, {
-        method: 'POST',
+      const response = await fetch(`${apiBase()}/api/admin/turn-servers${editing ? `/${editing.id}` : ''}`, {
+        method: editing ? 'PUT' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({
-          urls,
-          username: createUsername.trim() || undefined,
-          credential: createCredential.trim() || undefined
-        })
+        body: JSON.stringify(body)
       });
       if (response.ok) {
         setShowCreateModal(false);
-        setCreateUrls('');
-        setCreateUsername('');
-        setCreateCredential('');
+        setEditing(null);
         fetchServers();
       } else {
-        const data = await response.json();
-        setCreateError(t(data.error || 'Failed to add TURN server'));
+        const data = await response.json().catch(() => ({}));
+        setCreateError(t(data.error || (editing ? 'Failed to save the server' : 'Failed to add TURN server')));
       }
-    } catch (err) {
+    } catch {
       setCreateError(t('Connection error'));
     } finally {
       setCreateLoading(false);
     }
   };
+
+  /** Whether the entry works from this browser (iceTest.ts). */
+  const runTest = async (server: TurnServer) => {
+    setTests(r => ({ ...r, [server.id]: 'running' }));
+    let result: IceTestResult;
+    try {
+      const response = await fetch(`${apiBase()}/api/admin/turn-servers/${server.id}/ice`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      result = response.ok ? await testIceServer(await response.json()) : { ok: false, error: `HTTP ${response.status}`, ms: 0 };
+    } catch (e) {
+      result = { ok: false, error: String(e), ms: 0 };
+    }
+    setTests(r => ({ ...r, [server.id]: result }));
+  };
+
+  const testCell = (server: TurnServer) => {
+    const r = tests[server.id];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>
+        <button
+          onClick={() => runTest(server)}
+          disabled={r === 'running'}
+          className="btn-secondary"
+          style={{ padding: '0.3rem 0.7rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+        >
+          {r === 'running' ? t('Testing…') : t('Test')}
+        </button>
+        {r && r !== 'running' && (
+          <span style={{ fontSize: '0.75rem', color: r.ok ? '#22c55e' : '#ef4444', maxWidth: '16rem', wordBreak: 'break-word' }}>
+            {r.ok
+              ? t('Works (%1, %2 ms)', r.address ?? '?', String(r.ms))
+              : t('Does not work: %1', t(r.error ?? 'no answer'))}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  /** On or off for new connections (presets included). */
+  const setEnabled = async (server: TurnServer, enabled: boolean) => {
+    setToggling(server.id);
+    setServers(list => list.map(s => (s.id === server.id ? { ...s, enabled } : s)));
+    try {
+      const response = await fetch(`${apiBase()}/api/admin/turn-servers/${server.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ enabled })
+      });
+      if (!response.ok) alert(t('Failed to save the server'));
+    } catch {
+      alert(t('Connection error'));
+    } finally {
+      setToggling(null);
+      fetchServers();
+    }
+  };
+
+  const presets = sortEntries(servers.filter(s => s.preset));
+  const custom = sortEntries(servers.filter(s => !s.preset));
+  const noDiscovery = !hasAddressDiscovery(servers, !!builtin?.enabled);
 
   const handleDelete = async () => {
     if (!deleteServer) return;
@@ -209,10 +291,10 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
     <div className="admin-page-container">
       <div className="section-header">
         <div>
-          <h1 className="section-title">{t('TURN/STUN Server Configuration')}</h1>
-          <p className="section-subtitle">{t('Manage external relay servers used to negotiate connection traversal across Symmetric NATs')}</p>
+          <h1 className="section-title">{t('TURN/STUN servers')}</h1>
+          <p className="section-subtitle">{t('STUN tells each computer its public address so the two can connect directly; TURN relays the stream when they cannot. New connections use the servers that are on.')}</p>
         </div>
-        <button onClick={() => setShowCreateModal(true)} className="btn-primary" style={{ padding: '0.6rem 1.2rem', fontSize: '0.9rem' }}>
+        <button onClick={openAdd} className="btn-primary" style={{ padding: '0.6rem 1.2rem', fontSize: '0.9rem' }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
@@ -220,6 +302,59 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
           {t('Add server')}
         </button>
       </div>
+
+      {noDiscovery && (
+        <div className="auth-error-banner" style={{ marginBottom: '1rem' }}>
+          <span className="error-icon">⚠️</span>
+          <span>{t('No STUN or TURN server is on: computers on different networks may fail to connect.')}</span>
+        </div>
+      )}
+
+      {presets.length > 0 && (
+        <div className="admin-table-container" style={{ marginBottom: '1.25rem' }}>
+          <table className="admin-table stacked">
+            <thead>
+              <tr>
+                <th>{t('Public STUN')}</th>
+                <th>{t('Addresses')}</th>
+                <th>{t('On')}</th>
+                <th>{t('Check')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {presets.map(p => (
+                <tr key={p.id}>
+                  <td className="cell-title">
+                    <span className="badge-tech">STUN</span>{' '}
+                    <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{PRESET_NAMES[p.preset ?? ''] ?? p.preset}</span>
+                  </td>
+                  <td data-label={t('Addresses')}>
+                    <span style={{ fontSize: '0.85rem', fontFamily: 'monospace' }}>
+                      {iceUrls(p.urls).map(u => <div key={u}>{u}</div>)}
+                    </span>
+                  </td>
+                  <td data-label={t('On')}>
+                    <label className="ssd-switch">
+                      <input
+                        type="checkbox"
+                        checked={p.enabled}
+                        disabled={toggling === p.id}
+                        onChange={e => setEnabled(p, e.target.checked)}
+                        aria-label={t('Use %1', PRESET_NAMES[p.preset ?? ''] ?? '')}
+                      />
+                      <span aria-hidden="true" />
+                    </label>
+                  </td>
+                  <td data-label={t('Check')}>{testCell(p)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: '0.6rem 0 0' }}>
+            {t('Free public services: turn on one or both. They only tell addresses; they never carry the stream.')}
+          </p>
+        </div>
+      )}
 
       <div className="admin-table-container">
         <table className="admin-table stacked">
@@ -229,6 +364,8 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
               <th>{t('Username')}</th>
               <th>{t('Credential / Secret')}</th>
               <th>{t('Added On')}</th>
+              <th>{t('On')}</th>
+              <th>{t('Check')}</th>
               <th>{t('Actions')}</th>
             </tr>
           </thead>
@@ -264,6 +401,12 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                     {builtin.started_at ? new Date(builtin.started_at * 1000).toLocaleString() : '—'}
                   </span>
                 </td>
+                <td data-label={t('On')}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{builtin.enabled ? t('On') : t('Off')}</span>
+                </td>
+                <td data-label={t('Check')}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('In the session stats')}</span>
+                </td>
                 <td className="cell-actions">
                   <button onClick={() => { setShowBuiltin(true); fetchBuiltin(); }} className="btn-secondary" style={{ padding: '0.35rem 0.8rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
                     {t('Details')}
@@ -271,17 +414,22 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                 </td>
               </tr>
             )}
-            {servers.map(server => (
-              <tr key={server.id}>
+            {custom.map(server => (
+              <tr key={server.id} style={server.enabled ? undefined : { opacity: 0.55 }}>
                 <td className="cell-title">
-                  <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{server.urls}</span>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem' }}>
+                    <span className="badge-tech">{iceKind(server.urls) === 'turn' ? 'TURN' : 'STUN'}</span>
+                    <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>
+                      {iceUrls(server.urls).map(u => <div key={u}>{u}</div>)}
+                    </span>
+                  </div>
                 </td>
                 <td data-label={t('Username')}>
                   <span style={{ fontSize: '0.9rem' }}>{server.username || <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>—</span>}</span>
                 </td>
                 <td data-label={t('Credential / Secret')}>
                   <span style={{ fontSize: '0.9rem', fontFamily: 'monospace' }}>
-                    {server.credential ? '••••••••' : <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>—</span>}
+                    {server.has_credential ? '••••••••' : <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>—</span>}
                   </span>
                 </td>
                 <td data-label={t('Added On')}>
@@ -289,8 +437,27 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                     {server.created_at ? new Date(server.created_at).toLocaleString() : '—'}
                   </span>
                 </td>
+                <td data-label={t('On')}>
+                  <label className="ssd-switch">
+                    <input
+                      type="checkbox"
+                      checked={server.enabled}
+                      disabled={toggling === server.id}
+                      onChange={e => setEnabled(server, e.target.checked)}
+                      aria-label={t('Use %1', iceUrls(server.urls)[0] ?? '')}
+                    />
+                    <span aria-hidden="true" />
+                  </label>
+                </td>
+                <td data-label={t('Check')}>{testCell(server)}</td>
                 <td className="cell-actions">
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button onClick={() => openEdit(server)} className="admin-action-btn" title={t('Edit')}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                    </button>
                     <button
                       onClick={() => setDeleteServer(server)}
                       className="admin-action-btn delete"
@@ -305,9 +472,9 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                 </td>
               </tr>
             ))}
-            {servers.length === 0 && !builtin?.enabled && (
+            {custom.length === 0 && !builtin?.enabled && (
               <tr>
-                <td colSpan={5} style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
+                <td colSpan={7} style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
                   {t('No TURN servers. Connections use public STUN only, which can fail behind strict networks.')}
                 </td>
               </tr>
@@ -319,7 +486,7 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
       {/* Built-in relay details */}
       {showBuiltin && builtin && (
         <div className="admin-modal-overlay" onClick={() => setShowBuiltin(false)}>
-          <div className="admin-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '680px' }}>
+          <div className="admin-modal" onClick={e => e.stopPropagation()} style={{ width: 'min(820px, 94vw)', maxWidth: '94vw' }}>
             <div className="admin-modal-header">
               <h3>{t('Built-in TURN relay')}</h3>
               <button onClick={() => setShowBuiltin(false)} className="btn-close-modal">
@@ -347,7 +514,7 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                 <>
                   <table className="admin-table" style={{ fontSize: '0.85rem' }}>
                     <tbody>
-                      <tr><td>{t('Addresses handed to peers')}</td><td style={{ fontFamily: 'monospace' }}>{builtin.urls.map(u => <div key={u}>{shortUrl(u)}</div>)}</td></tr>
+                      <tr><td style={{ width: '38%' }}>{t('Addresses handed to peers')}</td><td style={{ fontFamily: 'monospace' }}>{builtin.urls.map(u => <div key={u}>{shortUrl(u)}</div>)}</td></tr>
                       <tr><td>{t('Listening port')}</td><td style={{ fontFamily: 'monospace' }}>UDP {builtin.port}</td></tr>
                       <tr><td>{t('Relay ports')}</td><td style={{ fontFamily: 'monospace' }}>UDP {builtin.relay_ports?.[0]}–{builtin.relay_ports?.[1]}</td></tr>
                       <tr><td>{t('Public address')}</td><td style={{ fontFamily: 'monospace' }}>{builtin.public_ip || t('Not set (every local address listens)')}</td></tr>
@@ -378,10 +545,10 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                         <tbody>
                           {builtin.active.map(a => (
                             <tr key={`${a.client}-${a.relay}`}>
-                              <td style={{ fontFamily: 'monospace' }}>{a.client}</td>
-                              <td style={{ fontFamily: 'monospace' }}>{a.relay}</td>
-                              <td>{formatBytes(a.bytes)}</td>
-                              <td>{a.since ? formatSince(a.since) : '—'}</td>
+                              <td style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{a.client}</td>
+                              <td style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{a.relay}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{formatBytes(a.bytes)}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{a.since ? formatSince(a.since) : '—'}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -407,7 +574,7 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
         <div className="admin-modal-overlay" onClick={() => setShowCreateModal(false)}>
           <div className="admin-modal" onClick={e => e.stopPropagation()}>
             <div className="admin-modal-header">
-              <h3>{t('Add TURN/STUN Server')}</h3>
+              <h3>{editing ? t('Edit TURN/STUN server') : t('Add TURN/STUN Server')}</h3>
               <button onClick={() => setShowCreateModal(false)} className="btn-close-modal">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                   <line x1="18" y1="6" x2="6" y2="18" />
@@ -433,7 +600,7 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                     required
                   />
                   <small style={{ color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
-                    {t('Scheme must be')} <code>stun:</code>, <code>turn:</code>, <code>turns:</code>.
+                    {t('Scheme must be')} <code>stun:</code>, <code>turn:</code>, <code>turns:</code>. {t('Several addresses of one server: separate them with commas.')}
                   </small>
                 </div>
                 <div className="form-group">
@@ -451,14 +618,22 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
                     type="password"
                     value={createCredential}
                     onChange={e => setCreateCredential(e.target.value)}
-                    placeholder={t('Enter password/secret if required')}
+                    disabled={clearCredential}
+                    autoComplete="new-password"
+                    placeholder={editing?.has_credential ? t('Leave blank to keep the saved one') : t('Enter password/secret if required')}
                   />
+                  {editing?.has_credential && (
+                    <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', marginTop: '6px', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                      <input type="checkbox" checked={clearCredential} onChange={e => setClearCredential(e.target.checked)} />
+                      {t('Remove the saved password')}
+                    </label>
+                  )}
                 </div>
               </div>
               <div className="admin-modal-footer">
                 <button type="button" onClick={() => setShowCreateModal(false)} className="btn-secondary">{t('Cancel')}</button>
                 <button type="submit" disabled={createLoading} className="btn-primary">
-                  {createLoading ? <div className="inline-loader"></div> : t('Add Server')}
+                  {createLoading ? <div className="inline-loader"></div> : editing ? t('Save') : t('Add Server')}
                 </button>
               </div>
             </form>

@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { readClipboardSync, readFileTransfer } from '../share';
 import { readGamepadEnabled } from '../gamepad';
 import { readSystemKeys } from '../keyboard';
+import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
 
 /** The settings the dialog edits (same names as the stored settings). */
@@ -39,6 +40,10 @@ export type ViewerSettings = {
   setClipboardSync: (v: boolean) => void;
   fileTransfer: boolean;
   setFileTransfer: (v: boolean) => void;
+  /** Which way the picture travels (iceServers.ts); in a session a change
+   *  connects again at once. */
+  connectionPath: ConnectionPath;
+  setConnectionPath: (p: ConnectionPath) => void;
 };
 
 type Props = {
@@ -98,11 +103,12 @@ const encoderChoices = (reported: string[], chosen: string): string[] => {
   return list;
 };
 
-type Category = 'video' | 'display' | 'audio' | 'sharing' | 'host' | 'input' | 'controllers';
+type Category = 'video' | 'display' | 'network' | 'audio' | 'sharing' | 'host' | 'input' | 'controllers';
 
 const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'video', label: 'Video', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></> },
   { key: 'display', label: 'Display', icon: <><rect x="3" y="5" width="18" height="12" rx="1.5" /><path d="M7 21h10M9 9l-2 2 2 2M15 9l2 2-2 2" /></> },
+  { key: 'network', label: 'Network', icon: <><circle cx="12" cy="5" r="2" /><circle cx="5" cy="19" r="2" /><circle cx="19" cy="19" r="2" /><path d="M12 7v4M12 11l-6 6M12 11l6 6" /></> },
   { key: 'audio', label: 'Audio', icon: <><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a3.5 3.5 0 0 1 0 6M18.5 6.5a7 7 0 0 1 0 11" /></> },
   { key: 'sharing', label: 'Clipboard & files', icon: <><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2" /></> },
   { key: 'host', label: 'Remote computer', icon: <><rect x="4" y="4" width="16" height="6" rx="1" /><rect x="4" y="14" width="16" height="6" rx="1" /><path d="M8 7h.01M8 17h.01" /></> },
@@ -150,7 +156,10 @@ const useStoredViewer = (): ViewerSettings => {
   // The statistics overlay as the next session starts it (StreamPlayer reads
   // the same key; on by default except on phones).
   const [showStats, setStats] = useState<boolean>(readShowStats);
+  const [connectionPath, setPath] = useState<ConnectionPath>(readConnectionPath);
   return {
+    connectionPath,
+    setConnectionPath: (p) => { setPath(p); saveConnectionPath(p); },
     showStats,
     setShowStats: (v) => { setStats(v); localStorage.setItem('lunaris_show_stats', String(v)); },
     clipboardSync,
@@ -294,6 +303,35 @@ export default function StreamSettingsDialog({
                     </Row>
                   )}
                 </div>
+              </>
+            )}
+
+            {category === 'network' && (
+              <>
+                <h3 className="ssd-section">{t('Connection path')}</h3>
+                <div className="ssd-card">
+                  <div role="radiogroup" aria-label={t('Connection path')}>
+                    {CONNECTION_PATHS.map(p => (
+                      <label key={p.value} className="ssd-row" style={{ cursor: 'pointer' }}>
+                        <div className="ssd-row-text">
+                          <div className="ssd-row-title">{t(p.label)}{p.value === 'auto' ? ` (${t('recommended')})` : ''}</div>
+                          <div className="ssd-row-hint">{t(p.hint)}</div>
+                        </div>
+                        <div className="ssd-row-control">
+                          <input
+                            type="radio"
+                            name="connection-path"
+                            checked={viewer.connectionPath === p.value}
+                            onChange={() => viewer.setConnectionPath(p.value)}
+                          />
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <p className="ssd-row-hint" style={{ margin: '0.5rem 0 0' }}>
+                  {t('A setting of this browser, for every computer. In a session a change connects again at once. The statistics overlay shows the path in use under Network.')}
+                </p>
               </>
             )}
 

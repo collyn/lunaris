@@ -4,6 +4,7 @@
 // Protocol: agent/src/files.rs.
 
 import { t } from './i18n';
+import { acceptRemoteCandidate, pathRtcConfig, readConnectionPath } from './iceServers';
 import { ACCESS_REQUEST_TIMEOUT_S, accessRefusal } from './accessRequest';
 
 /** webrtc-rs (the agent) closes a channel on messages over 65535 bytes. */
@@ -88,8 +89,8 @@ export class FileSession {
           return;
         }
         if (type === 'Sdp' && payload?.sdp?.ty === 'offer') {
-          const servers = (payload.ice_servers || []) as { urls: string[]; username?: string; credential?: string }[];
-          const pc = new RTCPeerConnection({ iceServers: servers.length ? servers : [{ urls: 'stun:stun.l.google.com:19302' }] });
+          const servers = payload.ice_servers as { urls: string[]; username?: string; credential?: string }[] | undefined;
+          const pc = new RTCPeerConnection(pathRtcConfig(readConnectionPath(), servers));
           this.pc = pc;
           pc.onicecandidate = (e) => {
             if (!e.candidate) return;
@@ -124,7 +125,7 @@ export class FileSession {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           send('Sdp', { target_id: this.opts.hostId, sdp: { ty: 'answer', sdp: answer.sdp }, ice_servers: null, webtransport_port: null, webtransport_cert_hash: null });
-        } else if (type === 'IceCandidate' && this.pc) {
+        } else if (type === 'IceCandidate' && this.pc && acceptRemoteCandidate(readConnectionPath(), payload.candidate.candidate)) {
           try {
             await this.pc.addIceCandidate({ candidate: payload.candidate.candidate, sdpMid: payload.candidate.sdp_mid, sdpMLineIndex: payload.candidate.sdp_mline_index, usernameFragment: payload.candidate.username_fragment });
           } catch { /* stale */ }

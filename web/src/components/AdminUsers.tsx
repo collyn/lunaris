@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { AdminSessions } from './AdminSessions';
 import { t } from '../i18n';
 import { MIN_ACCOUNT_PASSWORD, newPasswordError } from '../setup';
 
@@ -369,6 +370,8 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
           </tbody>
         </table>
       </div>
+
+      <AdminSessions token={token} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} />
 
       {/* Create User Modal */}
       {showCreateModal && (

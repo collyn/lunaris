@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { acceptRemoteCandidate, CONNECTION_PATHS, connectionPath, pathRtcConfig, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import { BITRATES, CHROMAS, NATIVE_RESOLUTION, RESOLUTIONS, bitrateLabel, readDisplayMode, readVolume, objectFitFor, pictureClip, pointerReference, resolutionSize, shownPictureSize, type DisplayMode } from '../streamOptions';
 import StreamSettingsDialog, { type StreamSettingsValues, type ViewerSettings } from './StreamSettingsDialog';
 import { t } from '../i18n';
@@ -20,7 +21,7 @@ import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh } from '../streamPrefs';
 import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } from '../pageLocks';
 import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
-import { agentRoundTripMs, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
+import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
 import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, comboStrokes, escapeCanBeKept, keyboardLockFor, readSystemKeys, secureAddress, tapsUnderMeta, vkOfCode } from '../keyboard';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
 
@@ -477,6 +478,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   }, [hostId]);
   // A source that changed its video codec asks for the session to be started again.
   const [sourceRestart, setSourceRestart] = useState(0);
+  // Which way the picture travels (Stream settings → Network); a change
+  // connects again (in the effect's dependencies below).
+  const [connectionPathPref, setConnectionPathPref] = useState<ConnectionPath>(readConnectionPath);
+  const connectionPathRef = useRef<ConnectionPath>(connectionPathPref);
+  connectionPathRef.current = connectionPathPref;
   const sourceRestartsRef = useRef(0);
 
   // Connecting again after a lost session, up to three times (reconnect.ts).
@@ -1030,7 +1036,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     decodeLatency: 0,
     decoder: '',
     jitter: 0,
-    connectionType: 'P2P (Direct)'
+    connectionType: 'Direct'
   });
   // The delay between the agent and the computer it shows through a
   // connector, there and back (ms), as the agent last told it; 0 when it
@@ -1844,6 +1850,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               agentIpsRef.current.push(candIp);
               addLog(`Found remote candidate IP: ${candIp}`);
             }
+            if (!acceptRemoteCandidate(connectionPathRef.current, payload.candidate.candidate)) {
+              addLog(`Skipped a remote candidate not on the chosen path (${connectionPathRef.current})`);
+              break;
+            }
             if (pcRef.current) {
               try {
                 await pcRef.current.addIceCandidate(new RTCIceCandidate({
@@ -1949,7 +1959,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       cleanup();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostId, activeResolution, activeCodec, token, hostName, selectedAppId, activeInputProtocol, useCanvasRenderer, activeEncoder, activeDisplay, activeChroma, activeSource, sourceRestart]);
+  }, [hostId, activeResolution, activeCodec, token, hostName, selectedAppId, activeInputProtocol, useCanvasRenderer, activeEncoder, activeDisplay, activeChroma, activeSource, sourceRestart, connectionPathPref]);
 
   // Fetch display/encoder capabilities from agent when host is selected (before stream starts)
   useEffect(() => {
@@ -2225,20 +2235,23 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         let videoDecodedFps = 0;
         let videoBitrate = 0;
         let videoJitter = 0;
-        let connectionType = "P2P (Direct)";
+        let connectionType = 'Direct';
+
+        // The pair in use (Chrome names it on the transport, Firefox marks it):
+        // LAN, Tailscale, the internet, or a relay (iceServers.ts).
+        const usedPair = selectedCandidatePair(statsReport.values());
+        if (usedPair) {
+          const localCandidate = statsReport.get(usedPair.localCandidateId);
+          const remoteCandidate = statsReport.get(usedPair.remoteCandidateId);
+          if (localCandidate && remoteCandidate) {
+            const path = connectionPath(localCandidate, remoteCandidate);
+            connectionType = path.kind === 'relay'
+              ? (path.via ? `Relay (${path.via})` : 'Relay')
+              : path.kind === 'lan' ? 'LAN' : path.kind === 'tailscale' ? 'Tailscale' : path.stun ? 'Internet (STUN)' : 'Internet (direct)';
+          }
+        }
 
         statsReport.forEach((report) => {
-          if (report.type === 'candidate-pair' && report.selected === true) {
-            const localCandidate = statsReport.get(report.localCandidateId);
-            const remoteCandidate = statsReport.get(report.remoteCandidateId);
-            if (localCandidate && remoteCandidate) {
-              const localType = localCandidate.candidateType;
-              const remoteType = remoteCandidate.candidateType;
-              if (localType === 'relay' || remoteType === 'relay') {
-                connectionType = 'TURN Relay';
-              }
-            }
-          }
           if (report.type === 'candidate-pair') {
             const rtt = report.currentRoundTripTime !== undefined 
               ? report.currentRoundTripTime 
@@ -2705,16 +2718,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     // Create RTCPeerConnection
     // A new session: what the last one's source said of its delay is not this one's.
     sourceLatencyRef.current = 0;
-    const pc = new RTCPeerConnection({
-      iceServers: iceServers && iceServers.length > 0 ? iceServers.map(s => ({
-        urls: s.urls,
-        username: s.username,
-        credential: s.credential
-      })) : [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    });
+    const path = connectionPathRef.current;
+    if (path !== 'auto') addLog(`Connection path: ${path} (Stream settings → Network)`);
+    const pc = new RTCPeerConnection(pathRtcConfig(path, iceServers));
     pcRef.current = pc;
     (window as any).pc = pc;
 
@@ -2724,7 +2730,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       setStats(prev => ({ ...prev, iceState: pc.iceConnectionState }));
       if (pc.iceConnectionState === 'connected') {
         setStatus("Streaming");
-        if (activeInputProtocol === "webtransport" && !wtRef.current && wtPortRef.current && wtCertHashRef.current) {
+        // Not with "Relay only": WebTransport goes straight to the agent's
+        // address, around the relay.
+        if (activeInputProtocol === "webtransport" && !wtRef.current && wtPortRef.current && wtCertHashRef.current
+          && connectionPathRef.current !== 'relay') {
           attemptWebTransport();
         }
       }
@@ -3442,6 +3451,14 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     setClipboardSync: (v) => { setClipboardSync(v); localStorage.setItem('lunaris_clipboard_sync', String(v)); },
     fileTransfer,
     setFileTransfer: (v) => { setFileTransfer(v); localStorage.setItem('lunaris_file_transfer', String(v)); },
+    connectionPath: connectionPathPref,
+    setConnectionPath: (p) => {
+      saveConnectionPath(p);
+      if (p !== connectionPathPref) {
+        setConnectionPathPref(p);
+        setStatus("Connecting...");
+      }
+    },
   };
 
   const draftSettingsValues: StreamSettingsValues = {
@@ -4588,7 +4605,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         {/* Header/Navbar */}
         <header className="navbar" style={{ position: 'static', background: 'transparent', borderBottom: '1px solid rgb(var(--ink-rgb) / 0.05)' }}>
           <div className="nav-brand">
-            <button onClick={leaveSession} className="btn-secondary stream-back-btn" title="Leave" style={{ marginRight: '0.5rem', background: 'rgb(var(--ink-rgb) / 0.03)', border: '1px solid rgb(var(--ink-rgb) / 0.08)' }}>
+            <button onClick={leaveSession} className="btn-secondary stream-back-btn" title={t('Leave')} style={{ marginRight: '0.5rem', background: 'rgb(var(--ink-rgb) / 0.03)', border: '1px solid rgb(var(--ink-rgb) / 0.08)' }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <path d="M19 12H5M12 19l-7-7 7-7" />
               </svg>
@@ -4841,7 +4858,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             setIsHeaderVisible(true);
           }}
           className={`stream-header-pull-tab place-${barPlace}`}
-          title="Show Menu"
+          title={t('Show the bar')}
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M6 9l6 6 6-6" />
@@ -4888,6 +4905,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             quality={currentQuality()}
             onQuality={applyQuality}
             onDetails={() => setShowSettingsModal(true)}
+            path={viewOnly ? undefined : { value: connectionPathPref, set: viewerSettings.setConnectionPath }}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
@@ -4910,7 +4928,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             onEnd={leaveSession}
           />
         ) : (<>
-        <button onClick={leaveSession} className="stream-action-btn" title="Leave Session" style={{ marginRight: '0.25rem' }}>
+        <button onClick={leaveSession} className="stream-action-btn" title={t('Leave the session')} style={{ marginRight: '0.25rem' }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <polyline points="15 18 9 12 15 6" />
           </svg>
@@ -4921,7 +4939,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           value={activeResolution}
           onChange={(e) => updateSetting('res', e.target.value)}
           className="stream-select"
-          title="Resolution"
+          title={t('Resolution')}
         >
           <option value={NATIVE_RESOLUTION}>{t('Native')}</option>
           {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
@@ -4932,7 +4950,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           value={activeFps}
           onChange={(e) => updateSetting('fps', e.target.value)}
           className="stream-select"
-          title="Frame Rate"
+          title={t('Frame rate')}
         >
           <option value={240}>240 FPS</option>
           <option value={144}>144 FPS</option>
@@ -4948,7 +4966,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           value={activeBitrate}
           onChange={(e) => updateSetting('bitrate', e.target.value)}
           className="stream-select"
-          title="Bitrate"
+          title={t('Bitrate')}
         >
           {BITRATES.map(b => <option key={b} value={b}>{bitrateLabel(b)}</option>)}
           {!BITRATES.includes(activeBitrate) && (
@@ -4984,7 +5002,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           value={mouseQueueLimit}
           onChange={(e) => updateSetting('mouseQueueLimit', e.target.value)}
           className="stream-select"
-          title="Mouse Queue Limit"
+          title={t('Mouse queue limit')}
         >
           <option value={0}>0 B</option>
           <option value={64}>64 B</option>
@@ -4994,12 +5012,22 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           <option value={16384}>16 KB</option>
         </select>
 
+        {/* Connection path (Stream settings → Network) */}
+        <select
+          value={connectionPathPref}
+          onChange={(e) => viewerSettings.setConnectionPath(e.target.value as ConnectionPath)}
+          className="stream-select"
+          title={t('Connection path')}
+        >
+          {CONNECTION_PATHS.map(c => <option key={c.value} value={c.value}>{t(c.label)}</option>)}
+        </select>
+
         {/* Input Protocol Dropdown */}
         <select
           value={activeInputProtocol}
           onChange={(e) => updateSetting('inputProtocol', e.target.value)}
           className="stream-select"
-          title="Input Protocol"
+          title={t('Input protocol')}
         >
           <option value="webrtc">WebRTC</option>
           <option value="webtransport" disabled={typeof (window as any).WebTransport === 'undefined'}>
@@ -5012,7 +5040,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           value={activeDisplay}
           onChange={(e) => updateSetting('display', e.target.value)}
           className="stream-select"
-          title="Display"
+          title={t('Screen')}
         >
           <option value="default">Display</option>
           {availableDisplays.map(d => (
@@ -5264,7 +5292,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             setShowSettingsModal(prev => !prev);
           }}
           className={`stream-action-btn ${showSettingsModal ? 'active' : ''}`}
-          title="Stream Settings"
+          title={t('Stream settings')}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="12" cy="12" r="3" />
@@ -5281,7 +5309,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             }
           }}
           className="stream-action-btn"
-          title="Collapse Menu"
+          title={t('Collapse the bar')}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <polyline points="18 15 12 9 6 15" />
@@ -5657,7 +5685,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             {!isMobileFooterVisible && (
               <button
                 className="mobile-footer-pull-tab"
-                title="Show Menu"
+                title={t('Show the bar')}
                 onTouchStart={(e) => e.stopPropagation()}
                 onTouchMove={(e) => e.stopPropagation()}
                 onTouchEnd={(e) => e.stopPropagation()}
@@ -5803,7 +5831,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                   localStorage.setItem('lunaris_show_stats', String(newValue));
                 }}
                 className={`mobile-footer-btn ${showStats ? 'active' : ''}`}
-                title="Stats"
+                title={t('Connection details')}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="18" y1="20" x2="18" y2="10"></line>
@@ -5831,7 +5859,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               <button 
                 onClick={() => setIsMobileFooterVisible(false)}
                 className="mobile-footer-btn collapse-btn"
-                title="Hide Bar"
+                title={t('Hide the bar')}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="6 9 12 15 18 9"></polyline>
@@ -5850,8 +5878,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <div>Codec <span className="stat-value">{resolvedActiveCodec.toUpperCase()}</span></div>
             <div>Encode <span className="stat-value">{encodeStatText(activeEncoderStatus.encoder, activeEncoderStatus.hwType, activeEncoderStatus.gpuInfo)}</span></div>
             <div>Decode <span className="stat-value">{decodeStatText(stats.decoder, stats.decodeLatency)}</span></div>
-            <div>Network <span className="stat-value" style={{ color: stats.connectionType === 'P2P (Direct)' ? '#4ade80' : '#fb923c' }}>
-              {stats.connectionType === 'P2P (Direct)' ? 'Direct' : stats.connectionType}
+            <div>Network <span className="stat-value" style={{ color: /^(LAN|Tailscale|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
+              {stats.connectionType}
             </span></div>
             {stats.jitter >= 30 && (
               <div>Jitter <span className="stat-value" style={{ color: '#fb923c' }}>{stats.jitter.toFixed(0)} ms</span></div>
@@ -5865,9 +5893,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             {errorMsg ? (
               <div className="error-panel">
                 <div className="error-icon">⚠️</div>
-                <h3>Connection Failure</h3>
+                <h3>{t('Could not connect')}</h3>
                 <p>{errorMsg}</p>
-                <button onClick={leaveSession} className="btn-primary">Return to Dashboard</button>
+                <button onClick={leaveSession} className="btn-primary">{t('Back to the computers')}</button>
               </div>
             ) : (
               <div className="loading-panel">

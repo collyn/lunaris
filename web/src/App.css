@@ -3941,6 +3941,17 @@ button, input, select, textarea { font-family: inherit; }
 .ssd-actions { display: flex; gap: 10px; }
 .ssd-actions button { min-width: 96px; }
 
+/* The same layout on a page (components/SettingsLayout.tsx): framed like
+   the dialog, the page scrolls instead of the content. */
+.settings-page .ssd-body {
+  min-height: 520px; overflow: hidden;
+  background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.settings-page .ssd-content { overflow: visible; }
+.settings-page .ssd-nav { overflow: visible; }
+@media (max-width: 720px) {
+  .settings-page .ssd-nav { overflow-x: auto; }
+}
 @media (max-width: 720px) {
   .ssd-overlay { padding: 0; }
   .ssd { height: 100%; border-radius: 0; }
@@ -5870,6 +5881,12 @@ select option:disabled { color: var(--text-subtle); }
   font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer;
 }
 .stream-mode-btn:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+/* A phone held upright: the host's name gives way to the buttons, which
+   wrap rather than run off the screen. */
+@media (max-width: 600px) {
+  .simple-bar.place-top { flex-wrap: wrap; justify-content: center; row-gap: 0.25rem; }
+  .simple-bar.place-top .simple-bar-name { display: none; }
+}
 @media (max-width: 1100px) {
   .simple-bar.place-top .simple-bar-link { display: none; }
   .simple-bar.place-top .simple-btn span:not(.chat-badge) { display: none; }
@@ -6000,3 +6017,43 @@ select option:disabled { color: var(--text-subtle); }
 .simple-add-steps span { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
 .simple-add-other { margin-top: 1rem; padding: 0.75rem 0 0; width: 100%; border: none; border-top: 1px solid var(--border); background: none; color: var(--accent-cyan); font: inherit; font-size: 0.88rem; font-weight: 600; text-align: left; cursor: pointer; }
 .simple-add-other:hover { text-decoration: underline; }
+
+/* Signing a device in with a QR code or a code (components/DeviceLogin.tsx). */
+.device-login { display: flex; flex-direction: column; align-items: center; gap: 0.9rem; text-align: center; }
+.device-login-qr { width: 220px; height: 220px; border-radius: 12px; background: #fff; padding: 6px; box-shadow: var(--shadow-card); }
+.device-login-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.9rem; font-weight: 700;
+  letter-spacing: 0.12em; color: var(--text-strong);
+}
+.device-login-code.small { font-size: 1rem; letter-spacing: 0.08em; }
+.device-login-steps { margin: 0; padding-left: 1.2rem; text-align: left; font-size: 0.85rem; line-height: 1.55; color: var(--text-muted); }
+.device-login-wait { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-muted); }
+.device-login-ended { display: flex; flex-direction: column; align-items: center; gap: 0.6rem; }
+.device-login-ended p { margin: 0; color: var(--text); }
+.device-login-switch { align-self: center; margin-top: 0.75rem; }
+.device-login-note {
+  margin-bottom: 0.75rem; padding: 0.6rem 0.8rem; border-radius: var(--radius-sm); font-size: 0.85rem; line-height: 1.5;
+  background: rgb(var(--accent-rgb) / 0.1); color: var(--text);
+}
+.device-login-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.5rem; letter-spacing: 0.15em;
+  text-align: center; text-transform: uppercase;
+}
+.device-login-warning {
+  display: flex; flex-direction: column; gap: 0.35rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm);
+  background: rgb(245 158 11 / 0.12); border: 1px solid rgb(245 158 11 / 0.45); font-size: 0.88rem; line-height: 1.5;
+}
+
+.device-login-danger {
+  display: flex; flex-direction: column; gap: 0.35rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm);
+  background: rgb(239 68 68 / 0.12); border: 1px solid rgb(239 68 68 / 0.5); font-size: 0.88rem; line-height: 1.5;
+}
+/* "New sign-in to your account" (components/SignInNotices.tsx). */
+.signin-notices { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1rem; }
+.signin-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  padding: 0.85rem 1rem; border-radius: var(--radius); font-size: 0.9rem; line-height: 1.5;
+  background: rgb(245 158 11 / 0.12); border: 1px solid rgb(245 158 11 / 0.45); color: var(--text);
+}
+.signin-notice-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.signin-notice-danger { background: linear-gradient(135deg, #ef4444, #dc2626); }

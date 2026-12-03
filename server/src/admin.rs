@@ -926,39 +926,62 @@ pub async fn get_current_user(
     }
 }
 
-// --- TURN SERVER API ---
+// --- TURN/STUN SERVER API (ice_servers.rs) ---
+
+type TurnRow = (String, String, Option<String>, Option<String>, Option<String>, bool, Option<String>);
+
+fn turn_server_of(row: TurnRow) -> common::TurnServer {
+    let (id, urls, username, credential, created_at, enabled, preset) = row;
+    common::TurnServer {
+        id,
+        urls,
+        username,
+        // Never sent back: the page only learns whether there is one.
+        credential: None,
+        has_credential: credential.is_some_and(|c| !c.is_empty()),
+        created_at,
+        enabled,
+        preset,
+    }
+}
+
+fn db_error(e: sqlx::Error) -> (StatusCode, Json<serde_json::Value>) {
+    error!("Database error: {}", e);
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": "Internal Database Error" })),
+    )
+}
+
+fn bad_request(msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg })))
+}
+
+async fn turn_server_row(db: &sqlx::SqlitePool, id: &str) -> Result<Option<TurnRow>, (StatusCode, Json<serde_json::Value>)> {
+    sqlx::query_as("SELECT id, urls, username, credential, created_at, enabled, preset FROM turn_servers WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(db_error)
+}
+
+/// `Some("")` and blanks are no value.
+fn non_empty(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
 
 // GET /api/admin/turn-servers
 pub async fn list_turn_servers(
     _admin: AdminUser,
     State(state): State<Arc<SignalingState>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, urls, username, credential, created_at FROM turn_servers ORDER BY created_at DESC"
+    let rows: Vec<TurnRow> = sqlx::query_as(
+        "SELECT id, urls, username, credential, created_at, enabled, preset FROM turn_servers ORDER BY preset IS NULL, created_at DESC",
     )
     .fetch_all(&state.db)
     .await
-    .map_err(|e| {
-        error!("Database error: {}", e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Internal Database Error" })),
-        )
-    })?;
-
-    let servers: Vec<common::TurnServer> = rows
-        .into_iter()
-        .map(
-            |(id, urls, username, credential, created_at)| common::TurnServer {
-                id,
-                urls,
-                username,
-                credential,
-                created_at,
-            },
-        )
-        .collect();
-
+    .map_err(db_error)?;
+    let servers: Vec<common::TurnServer> = rows.into_iter().map(turn_server_of).collect();
     Ok((StatusCode::OK, Json(servers)))
 }
 
@@ -977,64 +1000,95 @@ pub async fn create_turn_server(
     State(state): State<Arc<SignalingState>>,
     Json(payload): Json<common::CreateTurnServerRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    if payload.urls.trim().is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "URL cannot be empty" })),
-        ));
-    }
-
+    let urls = crate::ice_servers::normalize_urls(&payload.urls).map_err(bad_request)?;
+    let enabled = payload.enabled.unwrap_or(true);
     let server_id = Uuid::new_v4().to_string();
-
-    sqlx::query("INSERT INTO turn_servers (id, urls, username, credential) VALUES (?, ?, ?, ?)")
+    sqlx::query("INSERT INTO turn_servers (id, urls, username, credential, enabled) VALUES (?, ?, ?, ?, ?)")
         .bind(&server_id)
-        .bind(&payload.urls)
-        .bind(&payload.username)
-        .bind(&payload.credential)
+        .bind(&urls)
+        .bind(non_empty(payload.username))
+        .bind(non_empty(payload.credential))
+        .bind(enabled)
         .execute(&state.db)
         .await
-        .map_err(|e| {
-            error!("Database error: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to create TURN server" })),
-            )
-        })?;
+        .map_err(db_error)?;
+    let created = turn_server_row(&state.db, &server_id)
+        .await?
+        .ok_or_else(|| db_error(sqlx::Error::RowNotFound))?;
 
-    // Fetch the newly created record to get the default created_at value
-    let created: (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT id, urls, username, credential, created_at FROM turn_servers WHERE id = ?",
-    )
-    .bind(&server_id)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| {
-        error!("Database error: {}", e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Failed to retrieve created TURN server" })),
-        )
-    })?;
+    info!("Admin added STUN/TURN server: {}", urls);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_added": urls }));
+    Ok((StatusCode::CREATED, Json(turn_server_of(created))))
+}
 
-    info!("Admin added TURN server: {}", payload.urls);
-    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_added": payload.urls }));
+// PUT /api/admin/turn-servers/:id
+/// Edit an entry, or turn it on or off. A preset's address is fixed.
+pub async fn update_turn_server(
+    _admin: AdminUser,
+    State(state): State<Arc<SignalingState>>,
+    Path(server_id): Path<String>,
+    Json(payload): Json<common::UpdateTurnServerRequest>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let Some(row) = turn_server_row(&state.db, &server_id).await? else {
+        return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "TURN server not found" }))));
+    };
+    let (_, old_urls, old_username, old_credential, _, old_enabled, preset) = row;
+    if preset.is_some() && (payload.urls.is_some() || payload.username.is_some() || payload.credential.is_some()) {
+        return Err(bad_request("A public STUN preset can only be turned on or off"));
+    }
+    let urls = match &payload.urls {
+        Some(u) => crate::ice_servers::normalize_urls(u).map_err(bad_request)?,
+        None => old_urls.clone(),
+    };
+    let username = match payload.username {
+        Some(u) => non_empty(Some(u)),
+        None => old_username,
+    };
+    let credential = match payload.credential {
+        Some(c) => non_empty(Some(c)),
+        None => old_credential,
+    };
+    let enabled = payload.enabled.unwrap_or(old_enabled);
+    sqlx::query("UPDATE turn_servers SET urls = ?, username = ?, credential = ?, enabled = ? WHERE id = ?")
+        .bind(&urls)
+        .bind(&username)
+        .bind(&credential)
+        .bind(enabled)
+        .bind(&server_id)
+        .execute(&state.db)
+        .await
+        .map_err(db_error)?;
+    let updated = turn_server_row(&state.db, &server_id)
+        .await?
+        .ok_or_else(|| db_error(sqlx::Error::RowNotFound))?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(common::TurnServer {
-            id: created.0,
-            urls: created.1,
-            username: created.2,
-            credential: created.3,
-            created_at: created.4,
-        }),
-    ))
+    info!("Admin changed STUN/TURN server {} ({}): enabled={}", server_id, urls, enabled);
+    state.audit.action(
+        &_admin.user_id,
+        &_admin.username,
+        crate::audit::kind::SERVER_SETTINGS,
+        None,
+        serde_json::json!({ "turn_server_changed": urls, "enabled": enabled }),
+    );
+    Ok((StatusCode::OK, Json(turn_server_of(updated))))
+}
+
+// GET /api/admin/turn-servers/:id/ice
+/// One entry as peers get it, password included: for the page's "Test"
+/// (the browser gathers a candidate through it). Admins only, on demand.
+pub async fn turn_server_ice(
+    _admin: AdminUser,
+    State(state): State<Arc<SignalingState>>,
+    Path(server_id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let Some((_, urls, username, credential, ..)) = turn_server_row(&state.db, &server_id).await? else {
+        return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "TURN server not found" }))));
+    };
+    Ok(Json(common::RtcIceServer {
+        urls: urls.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        username: username.filter(|s| !s.is_empty()),
+        credential: credential.filter(|s| !s.is_empty()),
+    }))
 }
 
 // DELETE /api/admin/turn-servers/:id
@@ -1043,41 +1097,20 @@ pub async fn delete_turn_server(
     State(state): State<Arc<SignalingState>>,
     Path(server_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    // Check exists
-    let existing: Option<String> = sqlx::query_scalar("SELECT id FROM turn_servers WHERE id = ?")
-        .bind(&server_id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| {
-            error!("Database error: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Internal Database Error" })),
-            )
-        })?;
-
-    if existing.is_none() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "TURN server not found" })),
-        ));
+    let Some(row) = turn_server_row(&state.db, &server_id).await? else {
+        return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "TURN server not found" }))));
+    };
+    if row.6.is_some() {
+        return Err(bad_request("A public STUN preset can only be turned on or off"));
     }
-
     sqlx::query("DELETE FROM turn_servers WHERE id = ?")
         .bind(&server_id)
         .execute(&state.db)
         .await
-        .map_err(|e| {
-            error!("Database error: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to delete TURN server" })),
-            )
-        })?;
+        .map_err(db_error)?;
 
-    info!("Admin deleted TURN server: {}", server_id);
-    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_removed": server_id }));
-
+    info!("Admin deleted STUN/TURN server: {} ({})", server_id, row.1);
+    state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::SERVER_SETTINGS, None, serde_json::json!({ "turn_server_removed": row.1 }));
     Ok(StatusCode::OK)
 }
 
@@ -1212,5 +1245,94 @@ mod authz_tests {
         let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = 'u1'").fetch_one(&state.db).await.unwrap();
         assert!(crate::auth::verify_password("a-good-password", &hash));
         assert!(crate::auth::hash_password(&"z".repeat(72)).is_err(), "never cut silently");
+    }
+}
+
+#[cfg(test)]
+mod turn_api_tests {
+    use super::*;
+
+    fn admin() -> AdminUser {
+        AdminUser { user_id: "a1".into(), username: "a1".into() }
+    }
+
+    async fn list(state: &Arc<SignalingState>) -> Vec<common::TurnServer> {
+        let resp = list_turn_servers(admin(), State(state.clone())).await.unwrap().into_response();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn put(state: &Arc<SignalingState>, id: &str, req: common::UpdateTurnServerRequest) -> StatusCode {
+        match update_turn_server(admin(), State(state.clone()), Path(id.into()), Json(req)).await {
+            Ok(r) => r.into_response().status(),
+            Err((s, _)) => s,
+        }
+    }
+
+    #[tokio::test]
+    async fn entries_are_edited_turned_off_and_presets_kept() {
+        let db = crate::security::tests::test_db().await;
+        let state = Arc::new(SignalingState::new(db, "t".into(), None));
+
+        // A fresh server: the two public STUN presets, Cloudflare's on.
+        let servers = list(&state).await;
+        assert_eq!(servers.iter().filter(|s| s.preset.is_some()).count(), 2);
+        assert_eq!(servers.iter().filter(|s| s.preset.is_some() && s.enabled).count(), 1);
+        assert_eq!(crate::ice_servers::enabled(&state.db).await.len(), 1);
+
+        // Bad addresses are refused.
+        let bad = create_turn_server(
+            admin(),
+            State(state.clone()),
+            Json(common::CreateTurnServerRequest { urls: "http://x".into(), username: None, credential: None, enabled: None }),
+        )
+        .await;
+        assert_eq!(bad.err().map(|e| e.0), Some(StatusCode::BAD_REQUEST));
+
+        // An entry of one's own; its password is never sent back.
+        create_turn_server(
+            admin(),
+            State(state.clone()),
+            Json(common::CreateTurnServerRequest {
+                urls: "turn:t.example:3478 ,turns:t.example:5349".into(),
+                username: Some("u".into()),
+                credential: Some("secret".into()),
+                enabled: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let mine = list(&state).await.into_iter().find(|s| s.preset.is_none()).unwrap();
+        assert_eq!(mine.urls, "turn:t.example:3478, turns:t.example:5349");
+        assert!(mine.has_credential && mine.credential.is_none());
+
+        // Edit without a password keeps it; off is not handed out.
+        let req = common::UpdateTurnServerRequest { urls: Some("turn:t2.example:3478".into()), ..Default::default() };
+        assert_eq!(put(&state, &mine.id, req).await, StatusCode::OK);
+        let off = common::UpdateTurnServerRequest { enabled: Some(false), ..Default::default() };
+        assert_eq!(put(&state, &mine.id, off).await, StatusCode::OK);
+        let (urls, credential, enabled): (String, Option<String>, bool) =
+            sqlx::query_as("SELECT urls, credential, enabled FROM turn_servers WHERE id = ?").bind(&mine.id).fetch_one(&state.db).await.unwrap();
+        assert_eq!((urls.as_str(), credential.as_deref(), enabled), ("turn:t2.example:3478", Some("secret"), false));
+        assert!(!crate::ice_servers::enabled(&state.db).await.iter().any(|s| s.urls.iter().any(|u| u.contains("t2.example"))));
+        // An empty password clears it.
+        let clear = common::UpdateTurnServerRequest { credential: Some(String::new()), ..Default::default() };
+        assert_eq!(put(&state, &mine.id, clear).await, StatusCode::OK);
+        assert!(!list(&state).await.into_iter().find(|s| s.id == mine.id).unwrap().has_credential);
+
+        // A preset: on/off only, never deleted.
+        let google = "preset-google-stun";
+        assert_eq!(put(&state, google, common::UpdateTurnServerRequest { enabled: Some(true), ..Default::default() }).await, StatusCode::OK);
+        assert_eq!(crate::ice_servers::enabled(&state.db).await.len(), 2);
+        assert_eq!(put(&state, google, common::UpdateTurnServerRequest { enabled: Some(false), ..Default::default() }).await, StatusCode::OK);
+        let edit = common::UpdateTurnServerRequest { urls: Some("stun:evil.example".into()), ..Default::default() };
+        assert_eq!(put(&state, google, edit).await, StatusCode::BAD_REQUEST);
+        let del = delete_turn_server(admin(), State(state.clone()), Path(google.into())).await;
+        assert_eq!(del.err().map(|e| e.0), Some(StatusCode::BAD_REQUEST));
+        let handed: Vec<String> = crate::ice_servers::enabled(&state.db).await.into_iter().flat_map(|s| s.urls).collect();
+        assert_eq!(handed, vec!["stun:stun.cloudflare.com:3478"]);
+
+        // Unknown ids.
+        assert_eq!(put(&state, "nope", Default::default()).await, StatusCode::NOT_FOUND);
     }
 }

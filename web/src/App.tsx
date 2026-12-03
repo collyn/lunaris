@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { LANGUAGES, getLang, setLang, t, type Lang } from './i18n';
+import { ApproveDeviceDialog, DeviceLoginPanel } from './components/DeviceLogin';
+import { loginCodeFromUrl, withoutLoginCode } from './deviceLogin';
+import { MySessionsDialog } from './components/AdminSessions';
+import { SignInNotices } from './components/SignInNotices';
 import StreamSettingsDialog from './components/StreamSettingsDialog';
 import ComputerSettingsDialog from './components/ComputerSettingsDialog';
 import { resolutionString } from './streamOptions';
@@ -229,6 +233,15 @@ const getCurrentBrowserServerUrl = () => {
   return `${protocol}//${window.location.host || 'localhost:8090'}`;
 };
 
+/** The server this page signs in to: the one that serves it; under the
+ *  dev servers (Vite, port 5173/3000), the Lunaris server on 8090. */
+const defaultServerUrl = () => {
+  if (window.location.port === '5173' || window.location.port === '3000') {
+    return `${window.location.protocol}//${window.location.hostname}:8090`;
+  }
+  return getCurrentBrowserServerUrl();
+};
+
 const getBackendHost = () => {
   const savedHost = localStorage.getItem('lunaris_server_host');
   if (savedHost) {
@@ -304,7 +317,10 @@ function App() {
   // Auth Form State
   const [authUsername, setAuthUsername] = useState<string>('');
   const [authPassword, setAuthPassword] = useState<string>('');
-  const [authServerHost, setAuthServerHost] = useState<string>(() => getCurrentBrowserServerUrl());
+  // The server to sign in to: the page's own. Another one only in
+  // development ("Another server…"): elsewhere its CORS refuses this page.
+  const [authServerHost, setAuthServerHost] = useState<string>(() => defaultServerUrl());
+  const [showServerField, setShowServerField] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   // Two-factor sign-in: the password was right, the code from the app is next.
@@ -325,6 +341,17 @@ function App() {
   }, [token]);
   useEffect(() => { if (mfaStep) mfaInputRef.current?.focus(); }, [mfaStep, mfaUseRecovery]);
   const [showAccountSecurity, setShowAccountSecurity] = useState(false);
+  // Signing a device in with a QR code or a code (components/DeviceLogin.tsx):
+  // this page's sign-in way, and the code of a scanned link (kept through a
+  // sign-in, then asked about).
+  const [loginWithCode, setLoginWithCode] = useState(false);
+  const [approveCode, setApproveCode] = useState<string | null>(() => {
+    const code = loginCodeFromUrl(window.location.search);
+    if (code) window.history.replaceState(null, '', withoutLoginCode(window.location.pathname, window.location.search, window.location.hash));
+    return code;
+  });
+  const [showApproveDevice, setShowApproveDevice] = useState(false);
+  const [showMySessions, setShowMySessions] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readThemeChoice);
   useEffect(() => {
     applyTheme(theme);
@@ -621,11 +648,11 @@ function App() {
     setAuthError(null);
 
     if (!authUsername.trim()) {
-      setAuthError("Username is required");
+      setAuthError(t('Username is required'));
       return;
     }
     if (authPassword.length < 6) {
-      setAuthError("Password must be at least 6 characters long");
+      setAuthError(t('Password must be at least 6 characters long'));
       return;
     }
 
@@ -664,7 +691,7 @@ function App() {
         finishSignIn(answer);
       }
     } catch (err) {
-      setAuthError("Connection to authentication server failed");
+      setAuthError(t('Connection to authentication server failed'));
     } finally {
       setAuthLoading(false);
     }
@@ -1751,6 +1778,18 @@ function App() {
               <button
                 type="button"
                 className="icon-btn"
+                onClick={() => setShowApproveDevice(true)}
+                title={t('Sign in another device')}
+                aria-label={t('Sign in another device')}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" />
+                  <path d="M14 14h3v3M21 14v.01M14 21h3M21 17v4h-4" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
                 onClick={() => setShowAccountSecurity(true)}
                 title={t('Account security')}
                 aria-label={t('Account security')}
@@ -1761,7 +1800,7 @@ function App() {
                   <path d="M10 11V9.5a2 2 0 0 1 4 0V11" />
                 </svg>
               </button>
-              <button onClick={handleLogout} className="btn-logout" title="Log Out">
+              <button onClick={handleLogout} className="btn-logout" title={t('Sign out')} aria-label={t('Sign out')}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
                 </svg>
@@ -1794,8 +1833,8 @@ function App() {
                   </>
                 ) : (
                   <>
-                    <h2>Welcome Back</h2>
-                    <p>Access your remote desktop network</p>
+                    <h2>{t('Welcome back')}</h2>
+                    <p>{t('Access your remote desktop network')}</p>
                   </>
                 )}
               </div>
@@ -1807,7 +1846,22 @@ function App() {
                 </div>
               )}
 
-              {mfaStep ? (
+              {approveCode && !mfaStep && (
+                <div className="device-login-note">{t('Sign in here first to approve the device with code %1.', approveCode)}</div>
+              )}
+              {!mfaStep && loginWithCode ? (
+                <>
+                  <DeviceLoginPanel
+                    serverUrl={authServerHost}
+                    onSignedIn={(session) => {
+                      localStorage.setItem('lunaris_server_host', authServerHost);
+                      finishSignIn({ kind: 'session', token: session.token, username: session.username, role: session.role });
+                      setLoginWithCode(false);
+                    }}
+                  />
+                  <button type="button" className="simple-link device-login-switch" onClick={() => setLoginWithCode(false)}>{t('Sign in with a password')}</button>
+                </>
+              ) : mfaStep ? (
               <form onSubmit={handleMfa} className="auth-form mfa-login-form">
                 {mfaUseRecovery ? (
                   <div className="form-group">
@@ -1860,17 +1914,19 @@ function App() {
               </form>
               ) : (
               <form onSubmit={handleAuth} className="auth-form">
-                <div className="form-group">
-                  <label htmlFor="serverHost">Server URL</label>
-                  <input
-                    type="text"
-                    id="serverHost"
-                    value={authServerHost}
-                    onChange={(e) => setAuthServerHost(e.target.value)}
-                    placeholder="e.g. http://localhost:8090"
-                    required
-                  />
-                </div>
+                {showServerField && (
+                  <div className="form-group">
+                    <label htmlFor="serverHost">{t('Server URL')}</label>
+                    <input
+                      type="text"
+                      id="serverHost"
+                      value={authServerHost}
+                      onChange={(e) => setAuthServerHost(e.target.value)}
+                      placeholder="http://localhost:8090"
+                      required
+                    />
+                  </div>
+                )}
 
                 <div className="form-group">
                   <label htmlFor="username">{t('Username')}</label>
@@ -1879,7 +1935,7 @@ function App() {
                     id="username"
                     value={authUsername}
                     onChange={(e) => setAuthUsername(e.target.value)}
-                    placeholder="Enter username"
+                    placeholder={t('Enter username')}
                     required
                     autoComplete="username"
                   />
@@ -1892,7 +1948,7 @@ function App() {
                     id="password"
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Enter password (min 6 chars)"
+                    placeholder={t('Enter password')}
                     required
                     autoComplete="current-password"
                   />
@@ -1902,9 +1958,17 @@ function App() {
                   {authLoading ? (
                     <div className="inline-loader"></div>
                   ) : (
-                    'Sign In'
+                    t('Sign in')
                   )}
                 </button>
+                <button type="button" className="simple-link device-login-switch" onClick={() => { setAuthError(null); setLoginWithCode(true); }}>
+                  {t('Sign in with a QR code or a code')}
+                </button>
+                {import.meta.env.DEV && !showServerField && (
+                  <button type="button" className="simple-link device-login-switch" onClick={() => setShowServerField(true)}>
+                    {t('Another server…')}
+                  </button>
+                )}
               </form>
               )}
             </div>
@@ -1913,6 +1977,14 @@ function App() {
           /* Main Dashboard - Full Width */
           <div className="dashboard-full-width">
             <div className="dashboard-main full-width">
+              {!viewingHost && (
+                <SignInNotices
+                  token={token}
+                  apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
+                  onShowSessions={() => setShowMySessions(true)}
+                  onAccountSecurity={() => setShowAccountSecurity(true)}
+                />
+              )}
               {/* Navigation Tabs */}
               {userRole === 'admin' && !viewingHost && (
                 <div className="admin-nav-tabs">
@@ -1974,7 +2046,7 @@ function App() {
                       <polyline points="2 17 12 22 22 17" />
                       <polyline points="2 12 12 17 22 12" />
                     </svg>
-                    {t('TURN Servers')}
+                    {t('TURN/STUN servers')}
                   </button>
                   <button
                     className={`nav-tab ${activeTab === 'install_tokens' ? 'active' : ''}`}
@@ -2029,7 +2101,7 @@ function App() {
                         <button
                           onClick={() => setViewingHost(null)}
                           className="btn-back-nav"
-                          title="Back to Device Directory"
+                          title={t('Back to the computers')}
                         >
                           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ marginRight: '6px' }}>
                             <line x1="19" y1="12" x2="5" y2="12"></line>
@@ -2046,8 +2118,8 @@ function App() {
 
                       <div className="section-header">
                         <div>
-                          <h1 className="section-title">Applications Directory</h1>
-                          <p className="section-subtitle">Select and stream apps from <strong>{viewingHost.name}</strong></p>
+                          <h1 className="section-title">{t('Applications')}</h1>
+                          <p className="section-subtitle">{t('Choose an application of %1 to stream.', viewingHost.name)}</p>
                         </div>
                       </div>
 
@@ -2074,9 +2146,9 @@ function App() {
                       ) : viewingApps && viewingApps.length === 0 ? (
                         <div className="empty-card">
                           <div className="empty-icon">🎮</div>
-                          <h3>No Applications Found</h3>
-                          <p>There are no applications configured on {viewingHost.name}.</p>
-                          <p className="empty-hint">Please configure applications on the host first.</p>
+                          <h3>{t('No applications')}</h3>
+                          <p>{t('%1 has no applications set up.', viewingHost.name)}</p>
+                          <p className="empty-hint">{t('Set them up on that computer first.')}</p>
                         </div>
                       ) : viewingApps ? (
                         <div className="apps-card-grid">
@@ -2119,7 +2191,7 @@ function App() {
                                       setSelectedHost(currentViewingHost || viewingHost);
                                     }}
                                     className="overlay-btn btn-play"
-                                    title="Launch Web Stream (In Browser)"
+                                    title={t('Open in the browser')}
                                   >
                                     <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
                                       <polygon points="6 4 20 12 6 20 6 4" />
@@ -2171,7 +2243,7 @@ function App() {
                                         }).toString()}`;
                                       }}
                                       className="overlay-btn btn-launch-app"
-                                      title="Launch in Native Client"
+                                      title={t('Open in the Lunaris app')}
                                     >
                                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
@@ -2185,7 +2257,7 @@ function App() {
                                       <button
                                         onClick={() => handleStopStream(currentViewingHost.id)}
                                         className="overlay-btn btn-stop-stream"
-                                        title="Terminate Active Stream Session"
+                                        title={t('End the running session')}
                                       >
                                         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                                           <rect x="4" y="4" width="16" height="16" rx="2" />
@@ -2229,7 +2301,7 @@ function App() {
                             onClick={fetchHosts}
                             disabled={hostsLoading}
                             className="btn-secondary refresh-btn"
-                            title="Refresh device status"
+                            title={t('Refresh')}
                           >
                             <svg
                               width="16"
@@ -2259,7 +2331,7 @@ function App() {
                         <div className="error-card">
                           <div className="error-title">⚠️ Sync Error</div>
                           <div className="error-desc">{hostsError}</div>
-                          <button onClick={fetchHosts} className="btn-secondary">Retry Sync</button>
+                          <button onClick={fetchHosts} className="btn-secondary">{t('Try again')}</button>
                         </div>
                       )}
 
@@ -2900,6 +2972,20 @@ function App() {
           onClose={() => setFilesSource(null)}
         />
       )}
+      {token && showMySessions && (
+        <MySessionsDialog token={token} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} onClose={() => setShowMySessions(false)} />
+      )}
+
+      {token && (showApproveDevice || approveCode) && (
+        <ApproveDeviceDialog
+          token={token}
+          username={username || ''}
+          apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
+          initialCode={approveCode}
+          onClose={() => { setShowApproveDevice(false); setApproveCode(null); }}
+        />
+      )}
+
       {showAccountSecurity && token && (
         <AccountSecurity
           token={token}
@@ -2909,6 +2995,7 @@ function App() {
           onClose={() => setShowAccountSecurity(false)}
           onToken={(next) => { localStorage.setItem('lunaris_token', next); setToken(next); }}
           onSessionEnded={() => { setShowAccountSecurity(false); handleLogout(); }}
+          onShowSessions={() => { setShowAccountSecurity(false); setShowMySessions(true); }}
         />
       )}
 
@@ -2935,13 +3022,13 @@ function App() {
               </svg>
             </div>
             <div className="host-confirm-content">
-              <h2 id="deleteHostTitle">Delete Host</h2>
-              <p>Delete <strong>{pendingDeleteHost.name}</strong> from this server? Active sessions for this host will be stopped.</p>
+              <h2 id="deleteHostTitle">{t('Remove the computer')}</h2>
+              <p>{t('Remove %1 from this server? Its running sessions stop.', pendingDeleteHost.name)}</p>
             </div>
             <div className="host-confirm-actions">
-              <button className="btn-secondary" disabled={!!deleteHostLoading} onClick={() => setPendingDeleteHost(null)}>Cancel</button>
+              <button className="btn-secondary" disabled={!!deleteHostLoading} onClick={() => setPendingDeleteHost(null)}>{t('Cancel')}</button>
               <button className="btn-danger" disabled={!!deleteHostLoading} onClick={() => handleDeleteHost(pendingDeleteHost)}>
-                {deleteHostLoading === pendingDeleteHost.id ? 'Deleting...' : 'Delete Host'}
+                {deleteHostLoading === pendingDeleteHost.id ? t('Removing…') : t('Remove')}
               </button>
             </div>
           </div>

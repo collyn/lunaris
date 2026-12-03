@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { t } from '../i18n';
 import { QUALITY_PRESETS, type QualityPreset } from '../quality';
+import { CONNECTION_PATHS, type ConnectionPath } from '../iceServers';
 import { BAR_PLACES, DRAG_SLOP_PX, menuSide, spotFromDrop, spotToPixels, type BarPlace, type FloatSpot } from '../streamBar';
 import { BrandMark } from './BrandMark';
 
@@ -30,6 +31,8 @@ export interface SimpleToolbarProps {
   quality: QualityPreset | 'custom';
   onQuality: (p: QualityPreset) => void;
   onDetails: () => void;
+  /** Which way the picture travels (Stream settings → Network); a change connects again. */
+  path?: { value: ConnectionPath; set: (p: ConnectionPath) => void };
   fullscreen: { can: boolean; on: boolean; toggle: () => void };
   sound: { on: boolean; toggle: () => void };
   pointerLock: { on: boolean; toggle: () => void };
@@ -259,6 +262,23 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                 </button>
               ))}
             </div>
+            {p.path && (
+              <>
+                <div className="simple-menu-title">{t('Connection path')}</div>
+                <div role="radiogroup" aria-label={t('Connection path')} className="simple-quality-list">
+                  {CONNECTION_PATHS.map((c) => (
+                    <button key={c.value} type="button" role="radio" aria-checked={p.path!.value === c.value} className={`simple-quality-option${p.path!.value === c.value ? ' on' : ''}`}
+                      onClick={() => { p.path!.set(c.value); close(); }}>
+                      <span className="simple-radio" aria-hidden="true" />
+                      <span className="stream-submenu-label">
+                        <span className="simple-quality-name">{t(c.label)}</span>
+                        <small>{t(c.hint)}</small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
             <button type="button" className="simple-link" onClick={() => { close(); p.onDetails(); }}>{t('Detailed settings (resolution, frame rate, codec…)')}</button>
           </div>
         )}
@@ -290,6 +310,19 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         </button>
         {menu === 'more' && (
           <div className="stream-submenu simple-menu simple-more" role="menu" aria-label={t('More')}>
+            {/* The screens here too: on a narrow bar the Screen button may not fit. */}
+            {p.displays.length > 1 && (
+              <>
+                <div className="simple-menu-title">{t('Screen')}</div>
+                {p.displays.map((d, i) => (
+                  <button key={d.id} type="button" role="menuitemradio" aria-checked={i === displayIndex} className="stream-submenu-item" onClick={() => { p.onDisplay(d.id); close(); }}>
+                    <span className="stream-submenu-label">{t('Screen %1', i + 1)}<small>{d.name}{d.is_primary ? ` · ${t('main')}` : ''}</small></span>
+                    {i === displayIndex && <span className="simple-check" aria-hidden="true">✓</span>}
+                  </button>
+                ))}
+                <div className="simple-menu-sep" />
+              </>
+            )}
             <button type="button" role="menuitemcheckbox" aria-checked={p.sound.on} className="stream-submenu-item" onClick={p.sound.toggle}>
               <span className="stream-submenu-label">{t('Sound')}</span>
               <span className={`stream-submenu-switch ${p.sound.on ? 'on' : ''}`} />

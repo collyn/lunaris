@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
+import { SettingsLayout, type SettingsCategory } from './SettingsLayout';
 import { DEFAULT_LINKS, parseGateway, parseServerInfo, updateSteps, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
 
 /** GET /api/server/info (server/src/server_info.rs). */
@@ -125,6 +126,136 @@ function GatewaySection({ token, apiBase, initial }: { token: string; apiBase: (
       )}
       {gateway.state === 'running' && (
         <p className="form-hint server-info-hint">{t('Add a computer and choose the gateway to reach it through. Administrators see it; put it in a group to let that group use the computers added through it.')}</p>
+      )}
+    </>
+  );
+}
+
+type PublicAccess = {
+  mode: 'off' | 'quick' | 'token';
+  has_token: boolean;
+  phase: 'off' | 'not_found' | 'starting' | 'connected' | 'failing';
+  url?: string | null;
+  error?: string | null;
+  program?: string | null;
+};
+
+const publicPhaseText = (p: PublicAccess): string => {
+  switch (p.phase) {
+    case 'connected': return t('Connected');
+    case 'starting': return t('Starting…');
+    case 'off': return t('Off');
+    case 'not_found': return t('cloudflared is not installed on this server');
+    case 'failing': return t('Not running (started again after a while)');
+  }
+};
+
+/** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
+function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () => string }) {
+  const [state, setState] = useState<PublicAccess | null>(null);
+  const [mode, setMode] = useState<PublicAccess['mode']>('off');
+  const [tunnelToken, setTunnelToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // The choice follows what is saved only at first: later reads (every few
+  // seconds, for the state) leave what is being chosen alone.
+  const loadedRef = useRef(false);
+
+  const load = async () => {
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/public-access`, { headers: { Authorization: `Bearer ${token}` } });
+      if (r.ok) {
+        const body = await r.json() as PublicAccess;
+        setState(body);
+        if (!loadedRef.current) {
+          loadedRef.current = true;
+          setMode(body.mode);
+        }
+      }
+    } catch { /* an older server: the section stays empty */ }
+  };
+  useEffect(() => {
+    const first = window.setTimeout(() => void load(), 0);
+    // The address and the state come a few seconds after a start.
+    const timer = window.setInterval(() => void load(), 4000);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/public-access`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, ...(tunnelToken.trim() ? { token: tunnelToken.trim() } : {}) }),
+      });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
+      setState(body as PublicAccess);
+      setTunnelToken('');
+    } catch {
+      setError(t('Cannot reach the server'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!state) return null;
+  const changed = mode !== state.mode || tunnelToken.trim() !== '';
+  return (
+    <>
+      <h3 className="ssd-section">{t('Access from the internet')}</h3>
+      <p className="form-hint server-info-hint">{t('Off by default. A Cloudflare Tunnel brings this server\'s page to a public https:// address without opening a port on the router. Only the page and the signaling go through it: the picture goes directly between the computers, or through a TURN relay the viewer can reach (Admin → TURN/STUN servers). Prefer Tailscale or a VPN when everyone who connects can use one.')}</p>
+      <dl className="ssd-card ssd-info">
+        <Row label={t('State')}>
+          <span className={`server-gateway-state server-gateway-${state.phase === 'connected' ? 'running' : state.phase === 'off' ? 'disabled' : 'failing'}`}>{publicPhaseText(state)}</span>
+          {state.error && state.phase !== 'off' && <div className="server-gateway-error">{state.error}</div>}
+        </Row>
+        {state.url && state.phase !== 'off' && (
+          <Row label={t('Public address')}>
+            <a href={state.url} target="_blank" rel="noreferrer noopener"><code className="server-info-path">{state.url}</code></a>
+          </Row>
+        )}
+        {state.program && <Row label={t('Program')}><code className="server-info-path">{state.program}</code></Row>}
+        <Row label={t('Mode')}>
+          <div role="radiogroup" aria-label={t('Mode')} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+            {([
+              ['off', t('Off')],
+              ['quick', t('Quick tunnel (a random trycloudflare.com address, for a try)')],
+              ['token', t('My Cloudflare tunnel (token)')],
+            ] as const).map(([value, label]) => (
+              <label key={value} style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="radio" name="public-access" checked={mode === value} onChange={() => setMode(value)} disabled={busy} />
+                {label}
+              </label>
+            ))}
+          </div>
+        </Row>
+        {mode === 'token' && (
+          <Row label={t('Tunnel token')}>
+            <input
+              type="password"
+              autoComplete="off"
+              value={tunnelToken}
+              onChange={e => setTunnelToken(e.target.value)}
+              placeholder={state.has_token ? t('Saved; paste a new one to replace it') : t('Paste the token of the tunnel')}
+              style={{ width: '100%' }}
+            />
+            <div className="form-hint">{t('Cloudflare dashboard → Zero Trust → Networks → Tunnels: create a tunnel, copy its token, and add a public hostname pointing to %1.', 'http://localhost:' + (window.location.port || '8090'))}</div>
+          </Row>
+        )}
+        <Row label="">
+          <button type="button" className="btn-secondary" onClick={save} disabled={busy || !changed}>{t('Save')}</button>
+          {error && <div className="server-gateway-error">{error}</div>}
+        </Row>
+      </dl>
+      {state.phase === 'not_found' && (
+        <p className="form-hint server-info-hint">{t('Install cloudflared on this machine (developers.cloudflare.com → cloudflared downloads): the server looks for it in PATH and /usr/local/bin, or where LUNARIS_CLOUDFLARED names it.')}</p>
+      )}
+      {mode !== 'off' && (
+        <p className="form-hint server-info-hint">{t('While it is on, anyone on the internet reaches the sign-in page: use strong passwords and two-step sign-in. Agents keep connecting the way they do now.')}</p>
       )}
     </>
   );
@@ -274,15 +405,34 @@ const HowToUpdate = ({ info }: { info: ServerInfo }) => {
   );
 };
 
+type ServerCategory = 'version' | 'network' | 'gateway' | 'storage' | 'about';
+
+const SERVER_CATEGORIES: SettingsCategory<ServerCategory>[] = [
+  { key: 'version', label: 'Version & updates', icon: <><path d="M12 3v12M7 10l5 5 5-5" /><path d="M5 21h14" /></> },
+  { key: 'network', label: 'Network', icon: <><circle cx="12" cy="5" r="2" /><circle cx="5" cy="19" r="2" /><circle cx="19" cy="19" r="2" /><path d="M12 7v4M12 11l-6 6M12 11l6 6" /></> },
+  { key: 'gateway', label: 'Server gateway', icon: <><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><path d="M7 7.5h.01M7 16.5h.01" /></> },
+  { key: 'storage', label: 'Storage & backup', icon: <><ellipse cx="12" cy="5.5" rx="8" ry="2.5" /><path d="M4 5.5v13c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-13M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5" /></> },
+  { key: 'about', label: 'About', icon: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></> },
+];
+
 export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string; apiBase: () => string; focusUpdate?: number }) {
   const { info, error, loading, reload, checking, checkUpdate } = useServerInfo(token, apiBase);
   const update = info?.update;
-  // Opened from the banner's "How to update": scrolled to those steps once they are shown.
+  const [category, setCategory] = useState<ServerCategory>('version');
+  // Opened from the banner's "How to update": that category, scrolled to
+  // the steps once they are shown.
   const hasInfo = !!info;
   useEffect(() => {
     if (!focusUpdate || !hasInfo) return;
-    document.getElementById('server-update-howto')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const timer = window.setTimeout(() => {
+      setCategory('version');
+      window.setTimeout(() => document.getElementById('server-update-howto')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [focusUpdate, hasInfo]);
+  const categories = SERVER_CATEGORIES
+    .filter(c => c.key !== 'gateway' || !!info?.gateway)
+    .map(c => ({ ...c, label: t(c.label) }));
   return (
     <div className="admin-page-container">
       <div className="section-header">
@@ -294,57 +444,77 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
       </div>
       {error && <div className="error-card"><div className="error-desc">{error}</div></div>}
       {info && (
-        <div className="server-info">
-          <h3 className="ssd-section">{t('Version')}</h3>
-          <dl className="ssd-card ssd-info">
-            <Row label={t('Server version')}>{info.version || '?'}</Row>
-            <Row label={t('Web page version')}>{webVersion() || '?'}</Row>
-            <Row label={t('Updates')}>
-              {!update || !update.checks ? t('Not checked by this server (LUNARIS_NO_UPDATE_CHECK is set)')
-                : update.available && update.latest ? (
-                  <span className="server-update-available">
-                    {t('Lunaris %1 is available', update.latest)}{' '}
-                    {update.url && <a href={update.url} target="_blank" rel="noreferrer noopener">{t('What is new')}</a>}
-                  </span>
-                )
-                : update.latest ? t('Up to date (latest: %1)', update.latest)
-                : update.error ? t('The last check failed: %1', update.error)
-                : t('Not checked yet (the first check is shortly after the server starts)')}
-            </Row>
-            {update?.checks ? (
-              <Row label={t('Last checked')}>
-                <span className="server-update-check">
-                  {update.checkedAt ? checkedText(update.checkedAt) : '—'}
-                  <button type="button" className="btn-secondary" onClick={checkUpdate} disabled={checking}>
-                    {checking ? t('Checking…') : t('Check for updates')}
-                  </button>
-                </span>
-              </Row>
-            ) : null}
-          </dl>
-          <p className="form-hint server-info-hint">{t('The server never updates itself: update the package, the Docker image or the service the way it was installed.')}</p>
-          <HowToUpdate info={info} />
+        <SettingsLayout categories={categories} active={category} onSelect={setCategory} label={t('Server')}>
+          <div className="server-info">
+            {category === 'version' && (
+              <>
+                <h3 className="ssd-section">{t('Version')}</h3>
+                <dl className="ssd-card ssd-info">
+                  <Row label={t('Server version')}>{info.version || '?'}</Row>
+                  <Row label={t('Web page version')}>{webVersion() || '?'}</Row>
+                  <Row label={t('Updates')}>
+                    {!update || !update.checks ? t('Not checked by this server (LUNARIS_NO_UPDATE_CHECK is set)')
+                      : update.available && update.latest ? (
+                        <span className="server-update-available">
+                          {t('Lunaris %1 is available', update.latest)}{' '}
+                          {update.url && <a href={update.url} target="_blank" rel="noreferrer noopener">{t('What is new')}</a>}
+                        </span>
+                      )
+                      : update.latest ? t('Up to date (latest: %1)', update.latest)
+                      : update.error ? t('The last check failed: %1', update.error)
+                      : t('Not checked yet (the first check is shortly after the server starts)')}
+                  </Row>
+                  {update?.checks ? (
+                    <Row label={t('Last checked')}>
+                      <span className="server-update-check">
+                        {update.checkedAt ? checkedText(update.checkedAt) : '—'}
+                        <button type="button" className="btn-secondary" onClick={checkUpdate} disabled={checking}>
+                          {checking ? t('Checking…') : t('Check for updates')}
+                        </button>
+                      </span>
+                    </Row>
+                  ) : null}
+                </dl>
+                <p className="form-hint server-info-hint">{t('The server never updates itself: update the package, the Docker image or the service the way it was installed.')}</p>
+                <HowToUpdate info={info} />
+              </>
+            )}
 
-          <h3 className="ssd-section">{t('Network')}</h3>
-          <dl className="ssd-card ssd-info">
-            <Row label={t('HTTP port')}>{info.ports?.http ?? '?'}</Row>
-            <Row label={t('HTTPS port')}>{info.ports ? (info.ports.https ?? t('Off')) : '?'}</Row>
-          </dl>
+            {category === 'network' && (
+              <>
+                <h3 className="ssd-section">{t('Ports')}</h3>
+                <dl className="ssd-card ssd-info">
+                  <Row label={t('HTTP port')}>{info.ports?.http ?? '?'}</Row>
+                  <Row label={t('HTTPS port')}>{info.ports ? (info.ports.https ?? t('Off')) : '?'}</Row>
+                </dl>
+                <PublicAccessSection token={token} apiBase={apiBase} />
+              </>
+            )}
 
-          {/* Read again (Refresh): a new section with what the server said. */}
-          {info.gateway && <GatewaySection key={JSON.stringify(info.gateway)} token={token} apiBase={apiBase} initial={info.gateway} />}
+            {/* Read again (Refresh): a new section with what the server said. */}
+            {category === 'gateway' && info.gateway && (
+              <GatewaySection key={JSON.stringify(info.gateway)} token={token} apiBase={apiBase} initial={info.gateway} />
+            )}
 
-          <h3 className="ssd-section">{t('Storage')}</h3>
-          <dl className="ssd-card ssd-info">
-            <Row label={t('Data folder')}><code className="server-info-path">{info.dataDir || '?'}</code></Row>
-          </dl>
-          <p className="form-hint server-info-hint">{t('Everything is kept in this folder: a SQLite database (accounts, computers, groups, install tokens, settings) and the server\'s keys.')}</p>
+            {category === 'storage' && (
+              <>
+                <h3 className="ssd-section">{t('Storage')}</h3>
+                <dl className="ssd-card ssd-info">
+                  <Row label={t('Data folder')}><code className="server-info-path">{info.dataDir || '?'}</code></Row>
+                </dl>
+                <p className="form-hint server-info-hint">{t('Everything is kept in this folder: a SQLite database (accounts, computers, groups, install tokens, settings) and the server\'s keys.')}</p>
+                <BackupSection token={token} apiBase={apiBase} />
+              </>
+            )}
 
-          <BackupSection token={token} apiBase={apiBase} />
-
-          <h3 className="ssd-section">{t('Project')}</h3>
-          <Links info={info} />
-        </div>
+            {category === 'about' && (
+              <>
+                <h3 className="ssd-section">{t('Project')}</h3>
+                <Links info={info} />
+              </>
+            )}
+          </div>
+        </SettingsLayout>
       )}
     </div>
   );

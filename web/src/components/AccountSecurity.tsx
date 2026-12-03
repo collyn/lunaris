@@ -25,6 +25,8 @@ interface Props {
   onToken: (token: string) => void;
   /** The token is no longer accepted (401). */
   onSessionEnded: () => void;
+  /** Opens the list of this account's sign-ins. */
+  onShowSessions?: () => void;
 }
 
 interface Setup {
@@ -51,7 +53,7 @@ const ShieldIcon = () => (
   </svg>
 );
 
-export function AccountSecurity({ token, username, server, apiBase, onClose, onToken, onSessionEnded }: Props) {
+export function AccountSecurity({ token, username, server, apiBase, onClose, onToken, onSessionEnded, onShowSessions }: Props) {
   const [view, setView] = useState<View>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -259,9 +261,16 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
   );
 
   const logoutAllButton = (from: View) => (
-    <button type="button" className="btn-secondary" onClick={() => { resetFields(); setView({ kind: 'logoutAll', back: from }); }} disabled={busy}>
-      {t('Sign out everywhere')}
-    </button>
+    <>
+      {onShowSessions && (
+        <button type="button" className="btn-secondary" onClick={onShowSessions} disabled={busy}>
+          {t('My sign-ins')}
+        </button>
+      )}
+      <button type="button" className="btn-secondary" onClick={() => { resetFields(); setView({ kind: 'logoutAll', back: from }); }} disabled={busy}>
+        {t('Sign out everywhere')}
+      </button>
+    </>
   );
 
   let body: React.ReactNode = null;

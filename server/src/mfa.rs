@@ -544,11 +544,12 @@ pub async fn login_mfa_handler(
     let Some((username, role, _, version)) = row.filter(|(_, _, active, _)| *active != 0) else {
         return Err(err(StatusCode::UNAUTHORIZED, "Invalid username or password"));
     };
-    let token = crate::auth::create_jwt(&user_id, &username, &role, version).map_err(|e| {
+    let method = if req.code.as_deref().is_none_or(|c| c.trim().is_empty()) { "recovery_code" } else { "two_factor" };
+    let sign_in = crate::auth::SignIn::from_request(audit_ip.clone(), &headers, method);
+    let token = crate::auth::start_session(&state.db, &user_id, &username, &role, version, &sign_in).await.map_err(|e| {
         error!("Token error: {}", e);
         err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to generate token")
     })?;
-    let method = if req.code.as_deref().is_none_or(|c| c.trim().is_empty()) { "recovery_code" } else { "two_factor" };
     state.audit.login(&user_id, &username, audit_ip, method);
     Ok((StatusCode::OK, Json(common::AuthResponse { token, username, role })).into_response())
 }
@@ -741,7 +742,9 @@ pub async fn disable(
     // Every session ends (one may have been signed in by whoever had the
     // second factor); this one goes on with the new token in the answer.
     let version = crate::auth::revoke_sessions(&state, &user.user_id).await.map_err(db_error)?;
-    let token = crate::auth::create_jwt(&user.user_id, &user.username, &user.role, version).map_err(|e| {
+    // Every sign-in ended: this one goes on as a new one.
+    let sign_in = crate::auth::SignIn { ip: None, user_agent: String::new(), method: "two_factor_off".into() };
+    let token = crate::auth::start_session(&state.db, &user.user_id, &user.username, &user.role, version, &sign_in).await.map_err(|e| {
         error!("Token error: {}", e);
         err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to generate token")
     })?;

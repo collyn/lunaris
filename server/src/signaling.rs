@@ -124,6 +124,9 @@ pub struct SignalingState {
     /// screen) a connection signed in with a link token may address
     /// (`Claims::host`, link_tickets.rs).
     pub client_scopes: RwLock<HashMap<String, (String, Option<String>)>>,
+    /// The sign-in (sessions.rs) of each client connection that has one:
+    /// ending the sign-in closes its connections.
+    pub client_sessions: RwLock<HashMap<String, String>>,
     /// Unknown link tickets per client address.
     pub link_ticket_limit: FailureLimiter,
     /// Unknown or used-up invite links per client address (invites.rs).
@@ -179,6 +182,7 @@ impl SignalingState {
             agent_token_limit: FailureLimiter::new(300, std::time::Duration::from_secs(300), 10_000),
             mfa: crate::mfa::MfaState::default(),
             client_scopes: RwLock::new(HashMap::new()),
+            client_sessions: RwLock::new(HashMap::new()),
             link_ticket_limit: FailureLimiter::standard(),
             invite_limit: FailureLimiter::standard(),
         }
@@ -210,6 +214,38 @@ impl SignalingState {
         if !conn_ids.is_empty() {
             info!("Closed {} connection(s) of user {}", conn_ids.len(), user_id);
         }
+    }
+
+    /// Closes the client WebSockets of one sign-in (sessions.rs): its stream
+    /// and file sessions end, like `close_user_connections` for one user.
+    pub fn close_session_connections(&self, sid: &str) {
+        let conn_ids: Vec<String> = self
+            .client_sessions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| s.as_str() == sid)
+            .map(|(conn, _)| conn.clone())
+            .collect();
+        for conn in &conn_ids {
+            self.audit.stream_ended(conn, crate::audit::reason::SIGNED_OUT);
+            self.audit.files_ended(conn, crate::audit::reason::SIGNED_OUT);
+            self.end_connection_sessions(conn);
+        }
+        let clients = self.clients.read().unwrap();
+        for conn in &conn_ids {
+            if let Some(tx) = clients.get(conn) {
+                tx.close();
+            }
+        }
+        if !conn_ids.is_empty() {
+            info!("Closed {} connection(s) of an ended sign-in", conn_ids.len());
+        }
+    }
+
+    /// The sign-ins with an open client connection.
+    pub fn connected_sessions(&self) -> std::collections::HashSet<String> {
+        self.client_sessions.read().unwrap().values().cloned().collect()
     }
 
     /// Ends the stream session and the file session of a client connection
@@ -416,43 +452,9 @@ impl SignalingState {
         servers
     }
 
+    /// The STUN/TURN entries that are on (ice_servers.rs).
     pub async fn fetch_ice_servers(&self) -> Vec<common::RtcIceServer> {
-        let rows: Result<Vec<(String, Option<String>, Option<String>)>, _> =
-            sqlx::query_as("SELECT urls, username, credential FROM turn_servers")
-                .fetch_all(&self.db)
-                .await;
-
-        match rows {
-            Ok(rows) if !rows.is_empty() => rows
-                .into_iter()
-                .map(|(urls, username, credential)| {
-                    let urls_vec = urls
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    common::RtcIceServer {
-                        urls: urls_vec,
-                        username,
-                        credential,
-                    }
-                })
-                .collect(),
-            _ => {
-                vec![
-                    common::RtcIceServer {
-                        urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                        username: None,
-                        credential: None,
-                    },
-                    common::RtcIceServer {
-                        urls: vec!["stun:stun1.l.google.com:19302".to_string()],
-                        username: None,
-                        credential: None,
-                    },
-                ]
-            }
-        }
+        crate::ice_servers::enabled(&self.db).await
     }
 }
 
@@ -751,8 +753,13 @@ pub async fn client_ws_handler(
     };
     // A valid token is not enough: the account must still exist and be
     // active, and the token be from after the last password change.
-    match crate::auth::check_session(&state.db, &claims).await {
+    let user_agent = headers.get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    match crate::auth::check_session_from(&state.db, &claims, Some(user_agent)).await {
         Ok(crate::auth::SessionCheck::Ok(_)) => {}
+        Ok(crate::auth::SessionCheck::Ended(why)) => {
+            crate::sessions::ended_by_itself(&state, &claims, &why);
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
         Ok(_) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(e) => {
             error!("Database error checking user: {}", e);
@@ -773,7 +780,7 @@ pub async fn client_ws_handler(
     let local_ip = addrs.local.map(|a| a.ip());
     let client_ip = security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string();
     ws.max_message_size(CLIENT_MAX_MESSAGE).on_upgrade(move |socket| {
-        handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), local_ip, Some(client_ip), state)
+        handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), claims.sid, local_ip, Some(client_ip), state)
     })
 }
 
@@ -1164,6 +1171,8 @@ async fn handle_client_socket(
     client_id: String,
     // The one host (and source) it may address: a token from a link ticket.
     scope: Option<(String, Option<String>)>,
+    // Its sign-in (sessions.rs), when the token names one.
+    session: Option<String>,
     local_ip: Option<IpAddr>,
     // Where the viewer connects from, for the access log.
     client_ip: Option<String>,
@@ -1188,6 +1197,9 @@ async fn handle_client_socket(
     }
     if let Some(scope) = scope {
         state.client_scopes.write().unwrap().insert(conn_id_str.clone(), scope);
+    }
+    if let Some(sid) = session {
+        state.client_sessions.write().unwrap().insert(conn_id_str.clone(), sid);
     }
     state.audit.conn_opened(&conn_id_str, &client_id, client_ip);
     info!("Client WebSocket connected: {} (conn: {})", client_id, conn_id_str);
@@ -1301,6 +1313,7 @@ async fn handle_client_socket(
     state.client_connections.write().unwrap().remove(&conn_id_str);
     state.client_local_ips.write().unwrap().remove(&conn_id_str);
     state.client_scopes.write().unwrap().remove(&conn_id_str);
+    state.client_sessions.write().unwrap().remove(&conn_id_str);
     state.chat_waiting.write().unwrap().remove(&conn_id_str);
     state.client_asked.write().unwrap().retain(|(c, _)| *c != conn_id_str);
     state.audit.conn_closed(&conn_id_str);

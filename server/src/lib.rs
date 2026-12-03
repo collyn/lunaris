@@ -17,12 +17,14 @@ mod audit;
 mod auth;
 pub mod bridge;
 mod db;
+mod device_login;
 mod gateway;
 mod host_admin;
 mod host_settings;
 mod host_restart;
 mod invites;
 mod host_update;
+mod ice_servers;
 mod backup;
 mod server_info;
 mod import;
@@ -32,9 +34,11 @@ mod link_tickets;
 mod links;
 mod mfa;
 mod paths;
+mod public_tunnel;
 mod queue;
 mod security;
 mod service;
+mod sessions;
 mod setup;
 mod sources;
 mod tls;
@@ -48,7 +52,7 @@ mod win_acl;
 pub mod signaling;
 
 use crate::{
-    auth::{create_jwt, verify_password_blocking, AuthenticatedUser, DUMMY_HASH},
+    auth::{verify_password_blocking, AuthenticatedUser, DUMMY_HASH},
     db::init_db,
     signaling::{agent_ws_handler, client_ws_handler, SignalingState},
 };
@@ -366,6 +370,9 @@ pub(crate) async fn run_server(
     // The agent the server runs itself, when it is on and found (gateway.rs).
     gateway::start(&signaling_state).await;
     let gateway_state = signaling_state.clone();
+    // Access from the internet through a Cloudflare Tunnel, when an
+    // administrator turned it on (public_tunnel.rs).
+    public_tunnel::start(&pool, std::env::var("SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8090)).await;
 
     let cors = cors_layer(cors_origins_from_env());
 
@@ -382,6 +389,18 @@ pub(crate) async fn run_server(
         .route("/api/setup", get(setup::status).post(setup::complete))
         // Two-factor sign-in with an authenticator app (mfa.rs).
         .route("/api/auth/login/mfa", post(mfa::login_mfa_handler))
+        // Signing a device in with a QR code or a code (device_login.rs).
+        // Sign-ins: all of them for administrators, one's own (sessions.rs).
+        .route("/api/admin/sessions", get(sessions::list_all))
+        .route("/api/admin/sessions/{id}", delete(sessions::end_any))
+        .route("/api/auth/sessions", get(sessions::list_own))
+        .route("/api/auth/sessions/{id}", delete(sessions::end_own))
+        .route("/api/auth/notices", get(sessions::notices))
+        .route("/api/auth/notices/{id}", post(sessions::answer_notice))
+        .route("/api/auth/device/start", post(device_login::start))
+        .route("/api/auth/device/poll", post(device_login::poll))
+        .route("/api/auth/device/{code}", get(device_login::info))
+        .route("/api/auth/device/{code}/approve", post(device_login::approve))
         .route("/api/auth/mfa", get(mfa::status))
         .route("/api/auth/mfa/setup", post(mfa::setup))
         .route("/api/auth/mfa/enable", post(mfa::enable))
@@ -405,6 +424,11 @@ pub(crate) async fn run_server(
         )
         // The server gateway: its state and its switch (gateway.rs).
         .route("/api/admin/server/gateway", get(gateway::get_gateway).put(gateway::put_gateway))
+        // Access from the internet (public_tunnel.rs).
+        .route(
+            "/api/admin/server/public-access",
+            get(public_tunnel::get_public_access).put(public_tunnel::put_public_access),
+        )
         .route(
             "/api/admin/hosts/{id}/settings",
             get(host_settings::get_settings).put(host_settings::put_settings),
@@ -463,7 +487,11 @@ pub(crate) async fn run_server(
         .route("/api/admin/turn-servers/builtin", get(admin::builtin_turn_status))
         .route(
             "/api/admin/turn-servers/{id}",
-            delete(admin::delete_turn_server),
+            delete(admin::delete_turn_server).put(admin::update_turn_server),
+        )
+        .route(
+            "/api/admin/turn-servers/{id}/ice",
+            get(admin::turn_server_ice),
         )
         // One-line agent installation (install.rs).
         .route(
@@ -528,6 +556,7 @@ pub(crate) async fn run_server(
     }
     // Its standard input closes, then it is killed if it is still there.
     gateway_state.gateway.shutdown().await;
+    public_tunnel::shutdown();
     served?;
 
     Ok(())
@@ -732,7 +761,8 @@ async fn login_handler(
         }
     }
 
-    let token = create_jwt(&user_id, &payload.username, &role, token_version).map_err(|e| {
+    let sign_in = auth::SignIn::from_request(audit_ip.clone(), &headers, "password");
+    let token = auth::start_session(&state.db, &user_id, &payload.username, &role, token_version, &sign_in).await.map_err(|e| {
         error!("Token error: {}", e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,

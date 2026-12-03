@@ -109,6 +109,64 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
     )
     .execute(&pool)
     .await?;
+    // Sign-ins, listed and ended on the Users page (sessions.rs).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS user_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            ip TEXT,
+            user_agent TEXT NOT NULL DEFAULT '',
+            method TEXT NOT NULL DEFAULT '',
+            new_device INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .execute(&pool)
+    .await?;
+    // The browsers and networks each account signed in from (a new pair
+    // leaves a notice), and those notices.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS user_devices (
+            user_id TEXT NOT NULL,
+            browser TEXT NOT NULL,
+            network TEXT NOT NULL,
+            first_seen INTEGER NOT NULL,
+            last_seen INTEGER NOT NULL,
+            PRIMARY KEY (user_id, browser, network)
+        );",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS user_notices (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            session_id TEXT NOT NULL,
+            browser TEXT NOT NULL,
+            ip TEXT,
+            method TEXT NOT NULL,
+            seen INTEGER NOT NULL DEFAULT 0
+        );",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);")
+        .execute(&pool)
+        .await?;
+    // Tables made by builds before the column (additive).
+    let session_columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('user_sessions')")
+        .fetch_all(&pool)
+        .await?;
+    if !session_columns.iter().any(|c| c == "new_device") {
+        sqlx::query("ALTER TABLE user_sessions ADD COLUMN new_device INTEGER NOT NULL DEFAULT 0;")
+            .execute(&pool)
+            .await?;
+    }
+    // On/off per entry and the public STUN presets (ice_servers.rs).
+    crate::ice_servers::migrate(&pool).await?;
 
     // Computers added by address (links.rs): the server connects to them.
     // The password is the agent's access password, kept to reconnect.

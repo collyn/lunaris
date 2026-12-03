@@ -99,16 +99,25 @@ export function decodeStatText(decoder: string, ms: number): string {
  * at. Without it, `remote-inbound-rtp.roundTripTime` (from the RTCP reports
  * about a stream this side sends, the microphone; seconds as well).
  */
-export function agentRoundTripMs(reports: Iterable<any>): number | null {
+/** The candidate pair in use: `RTCTransportStats.selectedCandidatePairId`
+ *  (Chrome, Safari), else the pair marked `selected` (Firefox), else the
+ *  nominated pair that succeeded. */
+export function selectedCandidatePair(reports: Iterable<any>): any | undefined {
   const all = Array.from(reports);
   const selectedIds = new Set(
     all.filter(r => r?.type === 'transport' && r.selectedCandidatePairId).map(r => r.selectedCandidatePairId),
   );
   const pairs = all.filter(r => r?.type === 'candidate-pair');
-  const pair =
+  return (
     pairs.find(r => selectedIds.has(r.id)) ??
     pairs.find(r => r.selected === true) ??
-    pairs.find(r => r.nominated === true && r.state === 'succeeded');
+    pairs.find(r => r.nominated === true && r.state === 'succeeded')
+  );
+}
+
+export function agentRoundTripMs(reports: Iterable<any>): number | null {
+  const all = Array.from(reports);
+  const pair = selectedCandidatePair(all);
   if (pair) {
     const current = Number(pair.currentRoundTripTime);
     if (Number.isFinite(current) && current > 0) return current * 1000;
