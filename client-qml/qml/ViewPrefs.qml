@@ -25,6 +25,21 @@ QtObject {
     // streamingpreferences.cpp 155-156); "always" is how RustDesk works, and
     // the default here, as for a remote desktop.
     property string systemKeys: "always"
+    // V-Sync of the stream picture. Off (the default): a frame shows as soon
+    // as it is drawn, about a screen refresh sooner (measured 69 -> 45 ms key
+    // to photon at 60 Hz); in full screen it may tear. Linux only (main.qml
+    // vsyncSwitchable): elsewhere the picture always waits for the screen.
+    property bool vsync: false
+    // The session bar (the web client's streamBar.ts): "simple" (fewer,
+    // labelled buttons; the default) or "advanced" (every control), where the
+    // Simple one sits ("top" | "left" | "right" | "float": a round button),
+    // where that button is (fractions of the stream area), and whether the
+    // bar stays shown.
+    property string barStyle: "simple"
+    property string barPlace: "top"
+    property real barSpotX: 0
+    property real barSpotY: 0
+    property bool barPinned: false
     // The computers (ids) whose game mouse is turned on: a USB mouse their
     // agent plugs in, which games with an anti-cheat accept (off until
     // chosen, per computer; the web client keeps the same per computer).
@@ -47,7 +62,9 @@ QtObject {
     function toJson() {
         return JSON.stringify({ displayMode: displayMode, audioEnabled: audioEnabled, volume: volume,
                                 recordMicrophone: recordMicrophone, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad,
-                                systemKeys: systemKeys, gameMouseHosts: gameMouseHosts });
+                                systemKeys: systemKeys, vsync: vsync,
+                                barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
+                                gameMouseHosts: gameMouseHosts });
     }
     function fromJson(text) {
         if (!text) return;
@@ -61,6 +78,12 @@ QtObject {
             if (typeof p.fileTransfer === "boolean") fileTransfer = p.fileTransfer;
             if (typeof p.gamepad === "boolean") gamepad = p.gamepad;
             if (["off", "fullscreen", "always"].indexOf(p.systemKeys) !== -1) systemKeys = p.systemKeys;
+            if (typeof p.vsync === "boolean") vsync = p.vsync;
+            if (p.barStyle === "simple" || p.barStyle === "advanced") barStyle = p.barStyle;
+            if (["top", "left", "right", "float"].indexOf(p.barPlace) !== -1) barPlace = p.barPlace;
+            if (typeof p.barSpotX === "number" && isFinite(p.barSpotX)) barSpotX = Math.max(0, Math.min(1, p.barSpotX));
+            if (typeof p.barSpotY === "number" && isFinite(p.barSpotY)) barSpotY = Math.max(0, Math.min(1, p.barSpotY));
+            if (typeof p.barPinned === "boolean") barPinned = p.barPinned;
             if (Array.isArray(p.gameMouseHosts)) gameMouseHosts = p.gameMouseHosts.filter(function (h) { return typeof h === "string"; }).slice(0, 200);
         } catch (e) { console.log("view_prefs: " + e); }
     }

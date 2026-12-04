@@ -59,6 +59,55 @@ QtObject {
         { value: "webtransport", label: "WebTransport" }
     ]
 
+    // ---- The three picture qualities of the Simple bar (the web client's
+    // quality.ts): each sets the frame rate and the bitrate, "smooth" also
+    // caps the size at 1080p. `res` is "WxH", `fullRes` the size the session
+    // started with (the web client's "native"), `list` the frame rates offered.
+    readonly property var qualityPresets: ["auto", "smooth", "sharp"]
+    function sizeOf(res) {
+        var p = String(res).split("x");
+        var w = parseInt(p[0]), h = parseInt(p[1]);
+        return (w > 0 && h > 0) ? { width: w, height: h } : { width: 1920, height: 1080 };
+    }
+    // The highest frame rate offered that the screen can show (streamPrefs.ts fpsForRefresh).
+    function fpsForRefresh(list, hz) {
+        if (!(hz > 0)) return 60;
+        var best = 0, lowest = list[0];
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] <= hz * 1.05 && list[i] > best) best = list[i];
+            if (list[i] < lowest) lowest = list[i];
+        }
+        if (best === 0) best = lowest;
+        return hz >= 45 && best < 60 ? 60 : best;
+    }
+    // 20 Mbps for 1080p at 60 fps, scaled by pixels and (less than linearly) by frame rate.
+    function baseBitrate(size, fps) {
+        return 20000 * (size.width * size.height) / (1920 * 1080) * Math.pow(fps / 60, 0.6);
+    }
+    function nearestBitrate(kbps) { return bitrates[nearestIndex(bitrates, kbps)]; }
+    function qualitySettings(preset, fullRes, list, hz) {
+        var host = sizeOf(fullRes);
+        var screenFps = fpsForRefresh(list, hz);
+        if (preset === "smooth") {
+            var larger = host.width > 1920 || host.height > 1080;
+            var size = larger ? { width: 1920, height: 1080 } : host;
+            var fps = Math.max(60, Math.min(screenFps, 144));
+            return { resolution: larger ? "1920x1080" : fullRes, fps: fps, bitrate: nearestBitrate(Math.max(5000, baseBitrate(size, fps) * 0.7)) };
+        }
+        if (preset === "sharp")
+            return { resolution: fullRes, fps: 60, bitrate: nearestBitrate(baseBitrate(host, 60) * 1.75) };
+        var autoFps = Math.min(screenFps, 120);
+        return { resolution: fullRes, fps: autoFps, bitrate: nearestBitrate(baseBitrate(host, autoFps)) };
+    }
+    // Which preset the settings are, or "custom".
+    function presetOf(res, fps, bitrate, fullRes, list, hz) {
+        for (var i = 0; i < qualityPresets.length; i++) {
+            var s = qualitySettings(qualityPresets[i], fullRes, list, hz);
+            if (s.resolution === res && s.fps === fps && s.bitrate === bitrate) return qualityPresets[i];
+        }
+        return "custom";
+    }
+
     function bitrateLabel(kbps) { return (kbps / 1000) + " Mbps"; }
 
     function indexOfValue(list, value) {

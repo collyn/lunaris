@@ -48,6 +48,12 @@ void set_keyboard_grab_helper(bool grab);
 // How it does that: see keyboard_grab.cpp (0 not at all, 1 the Wayland
 // compositor, 2 an X11 grab, 3 an X11 grab under XWayland, 4 inside the app only).
 int system_keys_support_helper();
+// Asks an X11 compositor to show the stream window directly (while it is full
+// screen): one frame less of latency (keyboard_grab.cpp). Nothing elsewhere.
+void set_compositor_bypass_helper(bool bypass);
+// V-Sync of the window's picture, changed while it runs (Linux with OpenGL;
+// nothing elsewhere): video_helper.cpp.
+void set_stream_vsync_helper(bool vsync);
 
 void register_bridge_instance(StreamBridge* bridge);
 void set_pointer_locked_helper(bool locked);

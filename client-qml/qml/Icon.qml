@@ -6,6 +6,8 @@ import QtQuick.Shapes
 Item {
     id: icon
     property string name: ""
+    // Path data of its own, instead of a name from the list below.
+    property string path: ""
     property color color: Theme.text
     property real size: 18
     property real strokeWidth: 1.8
@@ -68,7 +70,7 @@ Item {
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
-            PathSvg { path: icon.paths[icon.name] || "" }
+            PathSvg { path: icon.path !== "" ? icon.path : (icon.paths[icon.name] || "") }
         }
     }
 }

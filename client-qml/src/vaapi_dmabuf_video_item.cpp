@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <iostream>
@@ -73,6 +74,16 @@ std::chrono::steady_clock::time_point g_streamFpsSince = std::chrono::steady_clo
 // every V-sync; this render callback does not run while the window is hidden).
 constexpr size_t MAX_PACING_QUEUE = 8;
 const bool g_statsEnabled = qEnvironmentVariableIsSet("LUNARIS_CLIENT_STATS");
+// LUNARIS_FRAME_TRACE=1: a line per frame handed over, imported for drawing
+// and swapped to the window (wall clock in ms), next to the decoder's.
+const bool g_frameTrace = qgetenv("LUNARIS_FRAME_TRACE") == "1";
+double wallMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+void traceFrame(const char *what, uint64_t owner) {
+    std::fprintf(stderr, "frame_trace %s wall=%.2f owner=%llu\n", what, wallMs(),
+                 static_cast<unsigned long long>(owner));
+}
 std::atomic_int g_statDelivered{0}, g_statShown{0}, g_statReplaced{0};
 std::chrono::steady_clock::time_point g_statSince = std::chrono::steady_clock::now();
 std::atomic<VaapiDmabufVideoItem *> g_activeItem{nullptr};
@@ -220,6 +231,11 @@ void VaapiDmabufVideoItem::registerTypes() {
 void VaapiDmabufVideoItem::handleWindowChanged(QQuickWindow *win) {
     if (win) {
         connect(win, &QQuickWindow::beforeRenderPassRecording, this, &VaapiDmabufVideoItem::renderNative, Qt::DirectConnection);
+        if (g_frameTrace) {
+            // Render thread, after the swap of a scene-graph frame.
+            connect(win, &QQuickWindow::frameSwapped, this, []() { traceFrame("swapped", g_displayedOwner); },
+                    Qt::DirectConnection);
+        }
         // Free the GL objects while their context is still current (render
         // thread). By the time the item is destroyed at exit the context is
         // gone, and g_gl would point into it.
@@ -474,6 +490,7 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
     // frame being shown until the next one is rendered).
     cleanupFrameLocked();
     g_displayedOwner = frame.owner;
+    if (g_frameTrace) traceFrame("imported", frame.owner);
     g_statShown++;
     m_yImage = newYImage;
     m_uvImage = newUvImage;
@@ -644,6 +661,7 @@ extern "C" bool deliver_dmabuf_frame(int fd0,
     frame.height = height;
     frame.owner = owner;
     g_pacingQueue.push_back(frame);
+    if (g_frameTrace) traceFrame("delivered", owner);
     g_dmabufStreamActive = true;
     if (VaapiDmabufVideoItem *item = g_activeItem.load()) {
         QMetaObject::invokeMethod(item, [item]() { item->update(); }, Qt::QueuedConnection);

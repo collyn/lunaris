@@ -105,6 +105,69 @@ pub fn set_requested_encoder_csc_mode(mode: i32) {
     crate::bridge::qobject::set_requested_csc_mode(mode);
 }
 
+/// LUNARIS_FRAME_TRACE: mean luma (0..255) of a 16x16 square in the middle
+/// of the last decoded frame, -1 when unread; logged with the frame.
+static TRACED_LUMA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// The luma read from the last frame (-1: none), and forget it.
+pub fn take_traced_luma() -> i32 {
+    TRACED_LUMA.swap(-1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reads the middle of `frame` for the frame trace (to tell which frame first
+/// shows a change made on the host). Mapping a VAAPI surface waits for its
+/// decode, so only with LUNARIS_FRAME_TRACE.
+unsafe fn trace_luma(frame: *mut ffi::AVFrame) {
+    let (w, h) = ((*frame).width, (*frame).height);
+    let region = (w / 2 - 8, h / 2 - 8, 16, 16);
+    let luma = if (*frame).format == ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 {
+        crate::luma_tap::read_hw(frame, region, false, crate::luma_tap::Read::MapDirect)
+    } else {
+        None
+    };
+    let mean = luma
+        .filter(|l| !l.is_empty())
+        .map_or(-1, |l| (l.iter().map(|&v| v as u32).sum::<u32>() / l.len() as u32) as i32);
+    TRACED_LUMA.store(mean, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The picture's size as the host's encoder was given it (EncoderStatus),
+/// width << 32 | height; 0 when the host did not say (older agents).
+static HOST_PICTURE_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Store the size the host says its picture has (None: unknown).
+pub fn set_host_picture_size(size: Option<(u32, u32)>) {
+    let packed = size.map_or(0, |(w, h)| (u64::from(w) << 32) | u64::from(h));
+    HOST_PICTURE_SIZE.store(packed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn host_picture_size() -> Option<(i32, i32)> {
+    let packed = HOST_PICTURE_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+    let (w, h) = ((packed >> 32) as i32, (packed & 0xffff_ffff) as i32);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// The part of a decoded `frame` (width, height) to show. Hardware encoders
+/// round the picture up to their block size (1920x1080 is coded as
+/// 1920x1088) and should tell the decoder to crop the rest; when the stream
+/// does not (seen with hevc_vaapi on an RX 6600: 1920x1088, no crop) the 8
+/// extra lines show as a green band (0,77,0). The host says the picture's
+/// size: a frame at most 64 lines or columns larger is cut to it, from the
+/// bottom and the right, like av_frame_apply_cropping does for hardware
+/// frames. Anything else (a size change in flight) is shown whole.
+fn shown_size(frame: (i32, i32), picture: Option<(i32, i32)>) -> (i32, i32) {
+    const MAX_PADDING: i32 = 64;
+    match picture {
+        Some((w, h))
+            if (0..=MAX_PADDING).contains(&(frame.0 - w))
+                && (0..=MAX_PADDING).contains(&(frame.1 - h)) =>
+        {
+            (w, h)
+        }
+        _ => frame,
+    }
+}
+
 /// Matrix (BT.709 or not: BT.601) and range (full or studio) of a frame
 /// from its tags. Port of moonlight-qt renderer.h:245-275 (getFrameColorspace,
 /// isFrameFullRange): "If the colorspace is not populated, assume the encoder
@@ -320,6 +383,10 @@ pub struct HardwareDecoder {
     bgrx_key: (i32, i32, i32, i32, i32),
     /// Why VAAPI frames went through the CPU was logged once.
     dmabuf_layout_logged: bool,
+    /// (width, height) of the last DMA-BUF frame whose layout was logged.
+    dmabuf_size_logged: (i32, i32),
+    /// The decoded size last logged as cut to the host's picture.
+    cut_logged: (i32, i32),
     /// (BT.709, full range) of the last frame, to log changes.
     last_color: Option<(bool, bool)>,
     /// The last presentation label with the (decode, present) names it was
@@ -602,6 +669,8 @@ impl HardwareDecoder {
             bgrx_sws_ctx: std::ptr::null_mut(),
             bgrx_key: (0, 0, -1, -1, -1),
             dmabuf_layout_logged: false,
+            dmabuf_size_logged: (0, 0),
+            cut_logged: (0, 0),
             last_color: None,
             presentation_label: std::sync::Mutex::new((String::new(), "", String::new())),
         })
@@ -885,6 +954,24 @@ impl HardwareDecoder {
         gpu_frame: *mut ffi::AVFrame,
     ) -> Result<DecodedFrame, anyhow::Error> {
         let format = unsafe { (*gpu_frame).format };
+        // Every renderer below (and the CPU copy) takes the frame's width and
+        // height as the picture's: cut the encoder's padding off here.
+        unsafe {
+            let decoded = ((*gpu_frame).width, (*gpu_frame).height);
+            let (w, h) = shown_size(decoded, host_picture_size());
+            if (w, h) != decoded && self.cut_logged != decoded {
+                self.cut_logged = decoded;
+                println!(
+                    "Decoded {}x{} shown as {}x{}: the host's picture (encoder padding cut off)",
+                    decoded.0, decoded.1, w, h
+                );
+            }
+            (*gpu_frame).width = w;
+            (*gpu_frame).height = h;
+        }
+        if crate::bridge::frame_trace_enabled() {
+            unsafe { trace_luma(gpu_frame) };
+        }
         // The renderers convert YCbCr with the stream's own matrix and range.
         let (bt709, full_range) =
             unsafe { frame_color(
@@ -1401,6 +1488,26 @@ impl HardwareDecoder {
             }
 
             let modifier = object0.format_modifier;
+            let size = ((*gpu_frame).width as i32, (*gpu_frame).height as i32);
+            if size != self.dmabuf_size_logged {
+                // The size shown is the frame's (after the stream's
+                // cropping); the surface under it is usually taller (1088
+                // for 1080), which a wrong size would show as a band.
+                self.dmabuf_size_logged = size;
+                println!(
+                    "DMA-BUF frame {}x{} (crop t/b/l/r {}/{}/{}/{}), Y pitch {}, UV offset {} pitch {}, object size {}",
+                    size.0,
+                    size.1,
+                    (*gpu_frame).crop_top,
+                    (*gpu_frame).crop_bottom,
+                    (*gpu_frame).crop_left,
+                    (*gpu_frame).crop_right,
+                    plane0.pitch,
+                    plane1.offset,
+                    plane1.pitch,
+                    object0.size
+                );
+            }
             let delivered = crate::bridge::qobject::deliver_dmabuf_frame(
                 fd0,
                 fd1,
@@ -1747,6 +1854,31 @@ mod av1_offline_tests {
         assert!(!av1_unit_has_sequence_header(&[0x32, 2, 9, 9]));
         assert!(!av1_unit_has_sequence_header(&[]));
         assert!(!av1_unit_has_sequence_header(&[0x32, 0x80]));
+    }
+}
+
+#[cfg(test)]
+mod shown_size_tests {
+    use super::shown_size;
+
+    #[test]
+    fn padding_from_the_encoder_is_cut() {
+        assert_eq!(shown_size((1920, 1088), Some((1920, 1080))), (1920, 1080));
+        assert_eq!(shown_size((2560, 1472), Some((2560, 1440))), (2560, 1440));
+        assert_eq!(shown_size((1376, 768), Some((1366, 768))), (1366, 768));
+    }
+
+    #[test]
+    fn other_sizes_are_shown_whole() {
+        // Unknown picture size (older agent).
+        assert_eq!(shown_size((1920, 1088), None), (1920, 1088));
+        // Same size.
+        assert_eq!(shown_size((1920, 1080), Some((1920, 1080))), (1920, 1080));
+        // A resolution change in flight: the frame is smaller, or far larger.
+        assert_eq!(shown_size((1280, 720), Some((1920, 1080))), (1280, 720));
+        assert_eq!(shown_size((3840, 2160), Some((1920, 1080))), (3840, 2160));
+        // Larger in one direction only, smaller in the other.
+        assert_eq!(shown_size((1920, 1088), Some((2560, 1080))), (1920, 1088));
     }
 }
 

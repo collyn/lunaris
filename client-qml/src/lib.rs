@@ -6,6 +6,7 @@ use cxx_qt_lib::{QQmlApplicationEngine, QUrl};
 pub mod audio;
 pub mod av1_rtp;
 pub mod bridge;
+pub mod chat;
 pub mod decoder;
 pub mod deeplink;
 pub mod display_gpu;
@@ -418,6 +419,15 @@ pub fn run() {
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false);
 
+    // Qt holds every update request of a window for 5 ms before the render
+    // thread hears of it (QPlatformWindow::requestUpdate, its idle timer):
+    // each decoded frame waited that long to be drawn (measured: handed over
+    // -> drawn 6.0 ms, median and 95th percentile alike). None of it is
+    // needed here; an explicit setting wins.
+    if cfg!(target_os = "linux") && std::env::var_os("QT_QPA_UPDATE_IDLE_TIME").is_none() {
+        std::env::set_var("QT_QPA_UPDATE_IDLE_TIME", "0");
+    }
+
     if gpu_mode_enabled && !force_cpu_present {
         let opengl_available = !cfg!(target_os = "linux") || qt_opengl_scenegraph_available();
 
@@ -461,6 +471,19 @@ pub fn run() {
                     .unwrap_or(cfg!(target_os = "linux"));
                 if dmabuf_on {
                     std::env::set_var("LUNARIS_CLIENT_DMABUF_GL", "1");
+                    // The DMA-BUF renderer imports frames with EGL, but Qt's
+                    // xcb platform makes GLX contexts by default: under X11
+                    // there was no EGL display, every frame went through the
+                    // CPU (62% of a core on an i5-1135G7 for 1080p60, against
+                    // 18% with EGL). Not with CUDA-GL, which keeps the
+                    // default; an explicit setting wins. Only the xcb
+                    // platform reads it (a Wayland session uses EGL anyway).
+                    if cfg!(target_os = "linux")
+                        && std::env::var("LUNARIS_CLIENT_CUDA_GL").unwrap_or_default() != "1"
+                        && std::env::var_os("QT_XCB_GL_INTEGRATION").is_none()
+                    {
+                        std::env::set_var("QT_XCB_GL_INTEGRATION", "xcb_egl");
+                    }
                 } else if dmabuf_gl_explicit.is_none() {
                     std::env::remove_var("LUNARIS_CLIENT_DMABUF_GL");
                 }

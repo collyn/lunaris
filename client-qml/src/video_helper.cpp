@@ -14,12 +14,17 @@
 #include <QWheelEvent>
 #include <QMetaObject>
 #include <QPointer>
+#include <QOpenGLContext>
+#include <QQuickWindow>
 #include <QThread>
 #include <cstring>
 #include <iostream>
 #include <cmath>
 #include <vector>
 #include <atomic>
+#if defined(Q_OS_LINUX)
+#include <dlfcn.h>
+#endif
 
 // Untagged streams: BT.709 studio range, as decoders assume for HD video.
 static std::atomic<bool> g_colorBt709{true};
@@ -183,6 +188,94 @@ double window_screen_refresh_rate() {
 }
 
 // set_keyboard_grab_helper: keyboard_grab.cpp.
+
+// ---- V-Sync of the stream picture (Linux, OpenGL) ----
+//
+// With V-Sync a drawn frame waits for the screen's next refresh before it
+// shows, and the render thread waits with it: measured on a 60 Hz laptop
+// (Iris Xe, full screen, compositor bypassed) decoded -> on screen 31 ms with
+// it and 8 ms without (key -> photon 69 -> 45 ms). Without it a frame may
+// show part-way down the screen (tearing) in full screen; under a compositor
+// the compositor still shows whole frames.
+//
+// Qt takes the swap interval from the window's format once, when it first
+// makes the context current (QEGLPlatformContext/QGLXContext::makeCurrent
+// only call it again when their own remembered value changes), so the
+// interval is set here directly, on the render thread, before each frame.
+#if defined(Q_OS_LINUX)
+namespace {
+std::atomic<int> g_swapIntervalWanted{1};
+std::atomic<int> g_swapIntervalApplied{-1};
+std::atomic<bool> g_swapIntervalHooked{false};
+
+void* gl_symbol(const char* library, const char* name) {
+    if (void* sym = dlsym(RTLD_DEFAULT, name)) return sym;
+    void* lib = dlopen(library, RTLD_LAZY | RTLD_NOLOAD);
+    return lib ? dlsym(lib, name) : nullptr;
+}
+
+// Render thread, the window's context current.
+void apply_swap_interval() {
+    const int want = g_swapIntervalWanted.load();
+    // 1 is what a surface starts with: set once. 0 again each frame, since a
+    // surface made anew (the window hidden and shown) starts with 1.
+    if (want != 0 && g_swapIntervalApplied.load() == want) return;
+    if (!QOpenGLContext::currentContext()) return;
+
+    typedef void* (*GetPointerFn)();
+    typedef unsigned int (*EglSwapIntervalFn)(void*, int);
+    auto egl_context = (GetPointerFn)gl_symbol("libEGL.so.1", "eglGetCurrentContext");
+    if (egl_context && egl_context()) {
+        auto egl_display = (GetPointerFn)gl_symbol("libEGL.so.1", "eglGetCurrentDisplay");
+        auto egl_swap_interval = (EglSwapIntervalFn)gl_symbol("libEGL.so.1", "eglSwapInterval");
+        if (egl_display && egl_swap_interval && egl_swap_interval(egl_display(), want)) {
+            if (g_swapIntervalApplied.exchange(want) != want) {
+                std::cerr << "Lunaris Client: V-Sync " << (want ? "on" : "off") << " (EGL)" << std::endl;
+            }
+        }
+        return;
+    }
+    typedef unsigned long (*GetDrawableFn)();
+    typedef void (*GlxSwapIntervalExtFn)(void*, unsigned long, int);
+    typedef int (*GlxSwapIntervalMesaFn)(unsigned int);
+    auto glx_display = (GetPointerFn)gl_symbol("libGL.so.1", "glXGetCurrentDisplay");
+    auto glx_drawable = (GetDrawableFn)gl_symbol("libGL.so.1", "glXGetCurrentDrawable");
+    if (!glx_display || !glx_drawable || !glx_display() || !glx_drawable()) return;
+    QOpenGLContext* context = QOpenGLContext::currentContext();
+    if (auto ext = (GlxSwapIntervalExtFn)context->getProcAddress("glXSwapIntervalEXT")) {
+        ext(glx_display(), glx_drawable(), want);
+    } else if (auto mesa = (GlxSwapIntervalMesaFn)context->getProcAddress("glXSwapIntervalMESA")) {
+        mesa((unsigned int)want);
+    } else {
+        return;
+    }
+    if (g_swapIntervalApplied.exchange(want) != want) {
+        std::cerr << "Lunaris Client: V-Sync " << (want ? "on" : "off") << " (GLX)" << std::endl;
+    }
+}
+}  // namespace
+#endif
+
+void set_stream_vsync_helper(bool vsync) {
+#if defined(Q_OS_LINUX)
+    g_swapIntervalWanted.store(vsync ? 1 : 0);
+    const auto windows = QGuiApplication::topLevelWindows();
+    for (QWindow* candidate : windows) {
+        auto* window = qobject_cast<QQuickWindow*>(candidate);
+        if (!window) continue;
+        if (!g_swapIntervalHooked.exchange(true)) {
+            QObject::connect(window, &QQuickWindow::beforeRendering, window,
+                             [] { apply_swap_interval(); }, Qt::DirectConnection);
+            QObject::connect(window, &QQuickWindow::sceneGraphInitialized, window,
+                             [] { g_swapIntervalApplied.store(-1); }, Qt::DirectConnection);
+        }
+        window->update();
+        break;
+    }
+#else
+    (void)vsync;
+#endif
+}
 
 static bool g_pointerLocked = false;
 static QObject* g_streamBridge = nullptr;

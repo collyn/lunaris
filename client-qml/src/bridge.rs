@@ -207,6 +207,21 @@ pub struct PendingHostInfo {
 pub static PENDING_HOST_INFO: std::sync::Mutex<Option<PendingHostInfo>> =
     std::sync::Mutex::new(None);
 
+/// `LUNARIS_FRAME_TRACE=1`: info lines per received and decoded frame
+/// ("frame_trace ...", wall clock in ms since the epoch, RTP timestamp), to
+/// follow frames against the host's own frame_trace lines. Read once.
+pub(crate) fn frame_trace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LUNARIS_FRAME_TRACE").is_ok_and(|v| v == "1"))
+}
+
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingEncoderStatus {
     pub encoder: String,
@@ -473,6 +488,12 @@ pub mod qobject {
 
         #[rust_name = "set_keyboard_grab_helper"]
         fn set_keyboard_grab_helper(grab: bool);
+
+        #[rust_name = "set_compositor_bypass_helper"]
+        fn set_compositor_bypass_helper(bypass: bool);
+
+        #[rust_name = "set_stream_vsync_helper"]
+        fn set_stream_vsync_helper(vsync: bool);
 
         #[rust_name = "system_keys_support_helper"]
         fn system_keys_support_helper() -> i32;
@@ -766,6 +787,12 @@ pub mod qobject {
         fn set_keyboard_grab(self: Pin<&mut StreamBridge>, grab: bool);
 
         #[qinvokable]
+        fn set_compositor_bypass(self: Pin<&mut StreamBridge>, bypass: bool);
+
+        #[qinvokable]
+        fn set_stream_vsync(self: Pin<&mut StreamBridge>, vsync: bool);
+
+        #[qinvokable]
         fn set_pointer_locked(self: Pin<&mut StreamBridge>, locked: bool);
 
         #[qinvokable]
@@ -875,6 +902,18 @@ pub mod qobject {
         fn files_cancel(self: Pin<&mut StreamBridge>, id: QString);
         #[qinvokable]
         fn files_clear_finished(self: Pin<&mut StreamBridge>);
+
+        /// The chat of the computer shown (chat.rs). A line, or a file that
+        /// is on the computer at `path`; false when it could not be sent.
+        #[qinvokable]
+        fn chat_send(self: Pin<&mut StreamBridge>, text: QString) -> bool;
+        #[qinvokable]
+        fn chat_send_file(self: Pin<&mut StreamBridge>, name: QString, size: f64, path: QString) -> bool;
+        /// Changes when chat_state changes.
+        #[qinvokable]
+        fn chat_version(self: Pin<&mut StreamBridge>) -> i32;
+        #[qinvokable]
+        fn chat_state(self: Pin<&mut StreamBridge>) -> QString;
 
         /// A small JSON store of the app ("app_settings", "peers"); "" if none.
         #[qinvokable]
@@ -1173,6 +1212,14 @@ impl qobject::StreamBridge {
 
     pub fn set_keyboard_grab(self: Pin<&mut Self>, grab: bool) {
         qobject::set_keyboard_grab_helper(grab);
+    }
+
+    pub fn set_compositor_bypass(self: Pin<&mut Self>, bypass: bool) {
+        qobject::set_compositor_bypass_helper(bypass);
+    }
+
+    pub fn set_stream_vsync(self: Pin<&mut Self>, vsync: bool) {
+        qobject::set_stream_vsync_helper(vsync);
     }
 
     pub fn set_pointer_locked(self: Pin<&mut Self>, locked: bool) {
@@ -1573,6 +1620,27 @@ impl qobject::StreamBridge {
 
     pub fn files_clear_finished(self: Pin<&mut Self>) {
         crate::files::clear_finished();
+    }
+
+    pub fn chat_send(self: Pin<&mut Self>, text: QString) -> bool {
+        crate::chat::send(&text.to_string(), None)
+    }
+
+    pub fn chat_send_file(self: Pin<&mut Self>, name: QString, size: f64, path: QString) -> bool {
+        let file = common::ChatFile {
+            name: name.to_string(),
+            size: if size.is_finite() && size > 0.0 { size as u64 } else { 0 },
+            path: Some(path.to_string()).filter(|p| !p.is_empty()),
+        };
+        crate::chat::send("", Some(file))
+    }
+
+    pub fn chat_version(self: Pin<&mut Self>) -> i32 {
+        crate::chat::version() as i32
+    }
+
+    pub fn chat_state(self: Pin<&mut Self>) -> QString {
+        QString::from(&crate::chat::state_json())
     }
 
     pub fn load_store(self: Pin<&mut Self>, name: QString) -> QString {
@@ -2292,6 +2360,8 @@ async fn handle_remote_track(
                 let mut stats_first_ts: Option<u32> = None;
                 let mut stats_frame_packets: Vec<(u16, f64)> = Vec::new();
                 let mut stats_first_at = stats_started;
+                // RTP timestamp of the frame whose first packet was traced.
+                let mut trace_first_ts: Option<u32> = None;
                 let mut stats_prev_frames: usize = 0;
                 let mut stats_last_frame_at: Option<std::time::Instant> = None;
                 let mut stats_gap_min = f64::MAX;
@@ -2332,6 +2402,15 @@ async fn handle_remote_track(
                     }
 
                     let stats_rtp_ts = rtp_packet.header.timestamp;
+                    if frame_trace_enabled() && trace_first_ts != Some(stats_rtp_ts) {
+                        trace_first_ts = Some(stats_rtp_ts);
+                        println!(
+                            "frame_trace first_packet wall={:.2} rtp={} seq={}",
+                            wall_ms(),
+                            stats_rtp_ts,
+                            rtp_packet.header.sequence_number
+                        );
+                    }
                     if stats_frame_log {
                         if stats_first_ts != Some(stats_rtp_ts) {
                             // First packet of a new frame taken off the queue.
@@ -2436,10 +2515,23 @@ async fn handle_remote_track(
                         
                         byte_count += payload.len();
                         
+                        let trace_rtp = pkt.header.timestamp;
                         let mut process_and_deliver = |annex_b_data: &[u8], decoder_ref: &mut super::decoder::HardwareDecoder, decode_count_ref: &mut usize, total_decode_time_ref: &mut f64, frame_count_ref: &mut usize, has_decoded_ref: &Arc<std::sync::atomic::AtomicBool>, sink_ref: &VideoSinkWrapper| -> Result<(), anyhow::Error> {
                             let start_decode = std::time::Instant::now();
+                            let start_wall = if frame_trace_enabled() { wall_ms() } else { 0.0 };
                             let decoded_frames = decoder_ref.decode(annex_b_data)?;
                             let decode_time_ms = start_decode.elapsed().as_secs_f64() * 1000.0;
+                            if frame_trace_enabled() {
+                                println!(
+                                    "frame_trace decoded wall={:.2} start={:.2} rtp={} bytes={} frames={} luma={}",
+                                    wall_ms(),
+                                    start_wall,
+                                    trace_rtp,
+                                    annex_b_data.len(),
+                                    decoded_frames.len(),
+                                    super::decoder::take_traced_luma()
+                                );
+                            }
                             
                             if !decoded_frames.is_empty() {
                                 if *decode_count_ref == 0 {
@@ -3435,6 +3527,8 @@ async fn run_webrtc_client_task(
     let (mut ws_write, mut ws_read) = ws_stream.split();
 
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
+    // The chat of this computer goes out on this connection, until it ends.
+    let _chat = crate::chat::attach(host_id.clone(), outbox_tx.clone());
 
     let mut peer_connection: Option<Arc<dyn PeerConnection>> = None;
     let mut pending_remote_ice: Vec<RTCIceCandidateInit> = Vec::new();
@@ -3811,8 +3905,13 @@ async fn run_webrtc_client_task(
                         host_os,
                         display_id,
                         display_name,
+                        width,
+                        height,
                         ..
                     } => {
+                        // The picture's size, to cut an encoder's padding off
+                        // the decoded frames (decoder::shown_size).
+                        crate::decoder::set_host_picture_size(width.zip(height));
                         let host_os = host_os.unwrap_or_default().to_ascii_lowercase();
                         if !host_os.is_empty() {
                             *PENDING_HOST_OS.lock().unwrap() = Some(host_os.clone());
@@ -4048,6 +4147,9 @@ async fn run_webrtc_client_task(
                                 pending_remote_ice.len()
                             );
                         }
+                    }
+                    SignalingMessage::ChatMessage { id, text, file, from, from_host, sent_at, .. } => {
+                        crate::chat::received(id, text, file, from, from_host, sent_at);
                     }
                     SignalingMessage::EndSession { .. } => {
                         println!("Stream session ended by remote host.");

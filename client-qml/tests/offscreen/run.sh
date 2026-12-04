@@ -12,6 +12,8 @@ export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STY
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 "$runner" -import "$here/stubs" -input "$here/tst_launcher.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_session_settings.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_session_bar.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_chat.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_pointer_in_picture.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_keyboard.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_stats_overlay.qml"

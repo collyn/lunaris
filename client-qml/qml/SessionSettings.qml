@@ -18,6 +18,8 @@ Popup {
     // How this window system gives a window the system's shortcuts
     // (main.qml systemKeysKind): "window" cannot (Windows, macOS).
     property string systemKeysKind: "grab"
+    // Whether V-Sync can be switched on this system (main.qml).
+    property bool vsyncSwitchable: false
     // The controllers' live test is shown.
     property bool testerShown: false
     // main.qml: the game mouse of the computer shown is on.
@@ -243,6 +245,17 @@ Popup {
                     options: ViewPrefs.displayModes
                     value: ViewPrefs.displayMode
                     onPicked: (v) => ViewPrefs.displayMode = v
+                }
+            }
+            SettingRow {
+                visible: panel.vsyncSwitchable
+                title: I18n.t("V-Sync")
+                hint: I18n.t("Off for the lowest latency: a frame shows as soon as it arrives. Turn on if the picture tears in full screen; each frame then waits for the screen's next refresh.")
+                Toggle {
+                    objectName: "vsyncToggle"
+                    checked: ViewPrefs.vsync
+                    onToggled: ViewPrefs.vsync = checked
+                    Accessible.name: I18n.t("V-Sync")
                 }
             }
             SettingRow {

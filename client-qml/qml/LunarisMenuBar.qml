@@ -17,6 +17,10 @@ Item {
     signal statsToggled()
     // "Send file" button (main.qml opens the file dialog).
     signal sendFilesRequested()
+    // The chat panel (ChatPanel.qml): shown, and the lines not read yet.
+    signal chatToggled()
+    property bool chatOpen: false
+    property int chatUnread: 0
     // "Send keys": a key combination this computer keeps for itself, to be
     // pressed on the remote computer (Qt key codes, in the order pressed).
     signal sendKeysRequested(var keys)
@@ -24,6 +28,8 @@ Item {
     signal sessionSettingsRequested()
     // The remote computer's system when it says so ("windows", "linux", ...).
     property string hostOs: "unknown"
+    // Whether V-Sync can be switched on this system (main.qml).
+    property bool vsyncSwitchable: false
     signal cursorHideToggled()
     signal settingsChanged(string res, int fps, string codec, int bitrate, int queueLimit, bool disableCuda, string renderBackend, string inputProtocol)
     signal exitTriggered()
@@ -129,8 +135,30 @@ Item {
         return "auto_gpu";
     }
 
+    // Back to the Simple bar (main.qml; the web client's "Simple" button).
+    signal simpleRequested()
+    // The size the session started with: what the quality presets of the
+    // Simple bar call the full size (StreamOptions.qualitySettings).
+    property string fullResolution: StreamOptions.defaultResolution
+    // The preset the settings here are ("auto" | "smooth" | "sharp" | "custom").
+    readonly property string quality: StreamOptions.presetOf(
+        StreamOptions.resolutions[Math.max(0, resComboBox.currentIndex)].value,
+        menuContainer.fpsPresets[Math.max(0, fpsComboBox.currentIndex)],
+        StreamOptions.bitrates[Math.max(0, bitrateComboBox.currentIndex)],
+        fullResolution, menuContainer.fpsPresets, bridge.screenRefreshRate())
+    function applyQuality(preset) {
+        var s = StreamOptions.qualitySettings(preset, fullResolution, menuContainer.fpsPresets, bridge.screenRefreshRate());
+        var fpsIdx = menuContainer.fpsPresets.indexOf(s.fps);
+        if (fpsIdx === -1) return;
+        resComboBox.currentIndex = StreamOptions.resolutionIndex(s.resolution);
+        fpsComboBox.currentIndex = fpsIdx;
+        bitrateComboBox.currentIndex = StreamOptions.nearestIndex(StreamOptions.bitrates, s.bitrate);
+        applyCurrentSettings();
+    }
+
     function initializeSettings(res, fps, codec, bitrate, queueLimit, host, disableCuda, inputProtocol, renderBackend) {
         isInitializing = true;
+        fullResolution = StreamOptions.resolutions[StreamOptions.resolutionIndex(res)].value;
         
         hostName = host;
 
@@ -270,6 +298,33 @@ Item {
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: 10
+
+            // Back to the Simple bar
+            Button {
+                focusPolicy: Qt.NoFocus
+                id: simpleButton
+                objectName: "simpleBarButton"
+                height: 28
+                padding: 0
+                leftPadding: 10
+                rightPadding: 10
+                anchors.verticalCenter: parent.verticalCenter
+                LunarisToolTip { text: I18n.t("Fewer, labelled buttons") }
+                background: Rectangle {
+                    radius: 6
+                    color: "transparent"
+                    border.width: 1
+                    border.color: simpleButton.hovered ? Theme.live.accentFg : Theme.live.ink(0.15)
+                }
+                contentItem: Text {
+                    text: I18n.t("Simple")
+                    color: simpleButton.hovered ? Theme.live.accentFg : Theme.live.textStrong
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    verticalAlignment: Text.AlignVCenter
+                }
+                onClicked: menuContainer.simpleRequested()
+            }
 
             // Resolution Dropdown
             LunarisComboBox {
@@ -536,6 +591,100 @@ Item {
                 }
                 onClicked: {
                     menuContainer.statsToggled();
+                    if (!menuContainer.isPinned) autoHideTimer.restart();
+                }
+            }
+
+            // V-Sync (ViewPrefs.vsync, also in the session settings)
+            Button {
+                // Keys belong to the remote computer: a clicked button must not
+                // keep the focus, or the next Space or Enter presses it again.
+                focusPolicy: Qt.NoFocus
+                id: vsyncButton
+                objectName: "vsyncButton"
+                visible: menuContainer.vsyncSwitchable
+                width: 28
+                height: 28
+                padding: 0
+                anchors.verticalCenter: parent.verticalCenter
+                LunarisToolTip {
+                    text: ViewPrefs.vsync ? I18n.t("V-Sync is on (no tearing). Click for the lowest latency.")
+                                          : I18n.t("V-Sync is off (lowest latency). Click if the picture tears.")
+                }
+                Accessible.name: I18n.t("V-Sync")
+                background: Rectangle {
+                    anchors.fill: parent
+                    color: vsyncButton.hovered ? Theme.live.ink(0.12) : (ViewPrefs.vsync ? Theme.live.ink(0.08) : "transparent")
+                    radius: 14
+                }
+                contentItem: Canvas {
+                    id: vsyncIcon
+                    width: 28
+                    height: 28
+                    contextType: "2d"
+
+                    Connections {
+                        target: ViewPrefs
+                        function onVsyncChanged() { vsyncIcon.requestPaint(); }
+                    }
+
+                    onPaint: {
+                        var ctx = vsyncIcon.getContext("2d");
+                        ctx.reset();
+                        ctx.strokeStyle = Theme.live.text;
+                        ctx.lineWidth = 1.6;
+                        ctx.lineJoin = "round";
+                        ctx.lineCap = "round";
+                        // A screen: whole with V-Sync, its lower half
+                        // shifted (a torn frame) without.
+                        ctx.beginPath();
+                        if (ViewPrefs.vsync) {
+                            ctx.rect(8, 9, 12, 10);
+                        } else {
+                            ctx.moveTo(7, 14); ctx.lineTo(7, 9); ctx.lineTo(19, 9); ctx.lineTo(19, 14);
+                            ctx.moveTo(9, 14); ctx.lineTo(9, 19); ctx.lineTo(21, 19); ctx.lineTo(21, 14);
+                            ctx.moveTo(5.5, 14); ctx.lineTo(22.5, 14);
+                        }
+                        ctx.stroke();
+                    }
+                }
+                onClicked: {
+                    ViewPrefs.vsync = !ViewPrefs.vsync;
+                    if (!menuContainer.isPinned) autoHideTimer.restart();
+                }
+            }
+
+            // Chat with the person at the computer and everyone watching it
+            Button {
+                focusPolicy: Qt.NoFocus
+                id: chatButton
+                objectName: "chatButton"
+                width: 28
+                height: 28
+                padding: 0
+                anchors.verticalCenter: parent.verticalCenter
+                LunarisToolTip { text: I18n.t("Chat") }
+                Accessible.name: I18n.t("Chat")
+                background: Rectangle {
+                    anchors.fill: parent
+                    color: chatButton.hovered ? Theme.live.ink(0.12) : (menuContainer.chatOpen ? Theme.live.ink(0.08) : "transparent")
+                    radius: 14
+                }
+                contentItem: Item {
+                    Icon { anchors.centerIn: parent; size: 16; color: Theme.live.text; path: "M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z" }
+                    Rectangle {
+                        visible: menuContainer.chatUnread > 0
+                        x: parent.width - width + 3
+                        y: -3
+                        width: Math.max(16, chatBadge.implicitWidth + 8)
+                        height: 16
+                        radius: 8
+                        color: Theme.live.danger
+                        Text { id: chatBadge; anchors.centerIn: parent; text: menuContainer.chatUnread > 9 ? "9+" : menuContainer.chatUnread; color: "#ffffff"; font.pixelSize: 10; font.bold: true }
+                    }
+                }
+                onClicked: {
+                    menuContainer.chatToggled();
                     if (!menuContainer.isPinned) autoHideTimer.restart();
                 }
             }

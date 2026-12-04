@@ -69,6 +69,24 @@ StubBridge {
     function warpCursor(x, y) {}
     function setKeyboardGrab(grab) { stub.keyboardGrabs = stub.keyboardGrabs.concat([grab]); }
     function setPointerLocked(locked) {}
+    function currentHostId() { return "stub-host"; }
+    // The chat (chat.rs): what was sent, and the state the panel reads.
+    property var chatSent: []
+    property var chatFilesSent: []
+    property var chatLines: []
+    property int chatSeq: 1
+    property bool chatConnected: true
+    function chatSend(text) { if (!stub.chatConnected) return false; stub.chatSent = stub.chatSent.concat([text]); return true; }
+    function chatSendFile(name, size, path) { stub.chatFilesSent = stub.chatFilesSent.concat([{ name: name, size: size, path: path }]); return true; }
+    function chatVersion() { return stub.chatSeq; }
+    function chatState() { return JSON.stringify({ connected: stub.chatConnected, lines: stub.chatLines }); }
+    // A line as the server passes it on.
+    function chatReceive(line) { stub.chatLines = stub.chatLines.concat([line]); stub.chatSeq += 1; }
+    // Full screen on X11 skips the compositor; V-Sync of the picture.
+    property var compositorBypasses: []
+    property var vsyncs: []
+    function setCompositorBypass(bypass) { stub.compositorBypasses = stub.compositorBypasses.concat([bypass]); }
+    function setStreamVsync(vsync) { stub.vsyncs = stub.vsyncs.concat([vsync]); }
     // What the session settings applied last.
     property var audio: ({ on: true, volume: 100 })
     property bool microphone: false
@@ -80,18 +98,26 @@ StubBridge {
     function setGamepadEnabled(on) { stub.gamepad = on; }
     function gamepadsJson() { return "[]"; }
     function vibrateGamepad(slot) {}
-    function filesOpenCurrent() { return false; }
+    // The file connection (files.rs), as far as the chat needs it.
+    property bool filesOpen: false
+    property int filesSeq: 0
+    property var filesJobs: []
+    property var filesUploads: []
+    property var filesDownloads: []
+    property var filesCancelled: []
+    function filesOpenCurrent() { return stub.filesOpen; }
     function filesClose() {}
-    function filesVersion() { return 0; }
-    function filesState() { return "{}"; }
+    function filesVersion() { return stub.filesSeq; }
+    function filesState() { return JSON.stringify({ jobs: stub.filesJobs }); }
+    function filesSetJobs(jobs) { stub.filesJobs = jobs; stub.filesSeq += 1; }
     function filesListRemote(path, hidden) {}
     function filesRemoteOp(op, path, name) {}
-    function filesLocalPlaces() { return JSON.stringify({ home: "/" }); }
+    function filesLocalPlaces() { return JSON.stringify({ home: "/home/me", sep: "/", roots: [{ name: "Home", path: "/home/me" }, { name: "Downloads", path: "/home/me/Downloads" }] }); }
     function filesListLocal(path, hidden) { return "[]"; }
     function filesLocalOp(op, path, name) { return ""; }
     function filesUpload(paths, dir) {}
-    function filesUploadDropped(paths) {}
-    function filesDownload(names, remoteDir, localDir) {}
-    function filesCancel(id) {}
+    function filesUploadDropped(paths) { stub.filesUploads = stub.filesUploads.concat([paths]); }
+    function filesDownload(names, remoteDir, localDir) { stub.filesDownloads = stub.filesDownloads.concat([{ names: names, remoteDir: remoteDir, localDir: localDir }]); }
+    function filesCancel(id) { stub.filesCancelled = stub.filesCancelled.concat([id]); }
     function filesClearFinished() {}
 }
