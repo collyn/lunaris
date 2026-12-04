@@ -2330,7 +2330,7 @@ async fn run_session_logic(
                         target_id,
                         displays,
                         encoders,
-                        gpu_info: if own_screen { lunaris_media::encode::describe_host_gpu(None) } else { None },
+                        gpu_info: if own_screen { bridge::host_gpu_for_viewers() } else { None },
                         // While another computer is shown, the viewer treats the
                         // pointer by what that computer is.
                         host_os: Some(crate::connector::media::source_os().unwrap_or_else(|| std::env::consts::OS.to_string())),

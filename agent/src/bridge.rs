@@ -62,6 +62,27 @@ use crate::input::TransportChannelId;
 /// not collide with the 96/98/102/111 this host registers.
 const FLEX_FEC_PAYLOAD_TYPE: u8 = 49;
 
+/// The GPU the last stream's encoder ran on (MediaEvent::EncoderStarted).
+static LAST_ENCODER_GPU: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn remember_encoder_gpu(name: &str) {
+    *LAST_ENCODER_GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+}
+
+/// The GPU named to viewers in CapabilitiesResponse, which they pick the
+/// codec by: the one the encoder last ran on. `describe_host_gpu` names the
+/// first NVIDIA card on Linux even when VAAPI encodes on the GPU driving the
+/// displays (an RX 6600 encoding, an idle RTX 2060 reported); which one
+/// encodes depends on the capture (DMA-BUF frames prefer VAAPI), not known
+/// before a stream, so the first stream after a start still gets that guess.
+pub(crate) fn host_gpu_for_viewers() -> Option<String> {
+    LAST_ENCODER_GPU
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .or_else(|| lunaris_media::encode::describe_host_gpu(None))
+}
+
 fn random_ssrc() -> u32 {
     (uuid::Uuid::new_v4().as_u128() & 0xFFFF_FFFF) as u32
 }
@@ -1378,6 +1399,9 @@ pub async fn setup_bridge_session(
                     gpu_name,
                     requested_encoder,
                 } => {
+                    if let Some(name) = gpu_name.as_ref() {
+                        remember_encoder_gpu(name);
+                    }
                     info!(
                         "Active media encoder: {} ({}) on {} requested={}",
                         encoder.name,
@@ -1409,6 +1433,14 @@ pub async fn setup_bridge_session(
                     }
                     let elapsed = start_time.elapsed();
                     let timestamp = (elapsed.as_nanos() * 90000 / 1_000_000_000) as u32;
+                    if lunaris_media::pipeline::frame_trace_enabled() {
+                        info!(
+                            "frame_trace agent_in wall={:.2} rtp={} bytes={}",
+                            lunaris_media::pipeline::wall_ms(),
+                            timestamp,
+                            frame.data.len()
+                        );
+                    }
                     let payload = VideoFramePayload {
                         full_frame: frame.data,
                         timestamp,
@@ -1621,6 +1653,8 @@ pub async fn setup_bridge_session(
                 }
 
                 let writer_frame_started = Instant::now();
+                let writer_started_wall = lunaris_media::pipeline::frame_trace_enabled()
+                    .then(lunaris_media::pipeline::wall_ms);
                 let mut writer_sleep = Duration::ZERO;
                 let mut writer_sleeps = 0u32;
                 let mut writer_write_max = Duration::ZERO;
@@ -1693,6 +1727,16 @@ pub async fn setup_bridge_session(
                 }
                 if let Some(rtp_time) = frame_rtp_time {
                     crate::connector::media::frame_sent(rtp_time);
+                }
+                if let Some(started) = writer_started_wall {
+                    info!(
+                        "frame_trace agent_sent wall={:.2} start={:.2} rtp={} packets={} queue={}",
+                        lunaris_media::pipeline::wall_ms(),
+                        started,
+                        frame_rtp_time.unwrap_or_default(),
+                        packet_count,
+                        packet_rx.len()
+                    );
                 }
                 if writer_frame_started.elapsed() > Duration::from_millis(9) {
                     debug!(
