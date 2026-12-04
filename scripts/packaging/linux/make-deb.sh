@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Linux .debs (Ubuntu 24.04+, Debian 13+):
-#   lunaris-agent_<ver>_<arch>.deb            the agent: command line and services, no Qt
-#                                             (desktops and headless servers alike)
-#   lunaris-approval-helper_<ver>_<arch>.deb  optional tray that accepts connections (Qt)
-#   lunaris-client_<ver>_<arch>.deb           the stream window (Qt)
+#   lunaris-agent_<ver>_<arch>.deb   the agent: command line and services, no Qt
+#                                    (desktops and headless servers alike), with
+#                                    lunaris-approval-helper in it: the tray of
+#                                    the person at the computer (connection
+#                                    requests, chat). Only the helper uses Qt,
+#                                    so Qt is recommended, not required: a
+#                                    server installs none of it
+#                                    (apt --no-install-recommends).
+#   lunaris-client_<ver>_<arch>.deb  the stream window (Qt)
 # Run on the build distro: dpkg-shlibdeps computes the shared-library
 # dependencies (Qt, PipeWire, libva, ...) against it.
 #
@@ -13,7 +18,8 @@
 # starts the result on each supported release.
 #
 # Usage: make-deb.sh <cargo target dir> <output dir> <static ffmpeg prefix>
-# Env:   ONLY="agent approval-helper client"  build a subset
+# Env:   ONLY="agent client"  build a subset
+#        HELPER=0             the agent package without the helper (no Qt on the build computer)
 set -euo pipefail
 
 TARGET="$1"; OUT="$(mkdir -p "$2" && cd "$2" && pwd)"; FFMPEG="$3"
@@ -131,6 +137,27 @@ build() {
     printf 'Source: %s\n' "$name" > "$work/debian/control"
     local shlibs
     shlibs="$(cd "$work" && dpkg-shlibdeps -O -e "$root/usr/bin/$name" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+    # The helper, in the agent's package: what it needs (Qt) is recommended.
+    local takes_over=""
+    if [[ "$kind" == agent && "${HELPER:-1}" != 0 ]]; then
+        local helper="$TARGET/release/lunaris-approval-helper"
+        "$HERE/stage.sh" approval-helper "$helper" "$root" "$FFMPEG"
+        strip --strip-unneeded "$root/usr/bin/lunaris-approval-helper"
+        local helper_libs
+        helper_libs="$(cd "$work" && dpkg-shlibdeps -O -e "$root/usr/bin/lunaris-approval-helper" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+        if grep -q 'private-abi' <<<"$helper_libs"; then
+            echo "error: lunaris-approval-helper uses Qt private API ($helper_libs): it would only run with the build distro's Qt" >&2
+            exit 1
+        fi
+        # Without the packages the agent itself needs already (libc6, ...).
+        helper_libs="$(tr ',' '\n' <<<"$helper_libs" | sed 's/^ *//' \
+            | awk 'NR == FNR { have[$1] = 1; next } !($1 in have)' <(tr ',' '\n' <<<"$shlibs" | sed 's/^ *//') - \
+            | paste -sd, | sed 's/,/, /g')"
+        helper_libs="$(qt_package_alternatives <<<"$helper_libs")"
+        recommends="$recommends, $helper_libs, $QML_COMMON, qt6-wayland"
+        # It was a package of its own (to 0.9.2): this one takes its place.
+        takes_over="lunaris-approval-helper"
+    fi
     if [[ "$qt" == yes ]]; then
         # A dependency on Qt's private ABI pins the package to the exact Qt
         # version of the build distro; the alternatives below would then
@@ -164,6 +191,11 @@ build() {
         echo "Depends: $shlibs$extra_deps"
         if [[ -n "$recommends" ]]; then echo "Recommends: $recommends"; fi
         if [[ -n "$suggests" ]]; then echo "Suggests: $suggests"; fi
+        if [[ -n "$takes_over" ]]; then
+            echo "Conflicts: $takes_over"
+            echo "Replaces: $takes_over"
+            echo "Provides: $takes_over (= $VERSION)"
+        fi
         echo "Description: $description"
     } > "$root/DEBIAN/control"
 
@@ -179,8 +211,8 @@ build() {
     rm -rf "$work"
 }
 
-# Which packages (default: all three); e.g. ONLY="agent" without Qt installed.
-ONLY="${ONLY:-agent approval-helper client}"
+# Which packages (default: both); e.g. ONLY="agent" HELPER=0 without Qt installed.
+ONLY="${ONLY:-agent client}"
 
 # The agent: Wayland capture through the portal needs xdg-desktop-portal and
 # PipeWire, hardware encoding the VA-API drivers: only where there is a
@@ -188,8 +220,8 @@ ONLY="${ONLY:-agent approval-helper client}"
 if [[ " $ONLY " == *" agent "* ]]; then
 build agent "$TARGET/release/lunaris-agent" no "" \
     ", xdg-desktop-portal, pipewire, mesa-va-drivers, $INTEL_VA" \
-    "lunaris-approval-helper" \
-    "Lunaris remote desktop agent (command line and services, no GUI)
+    "" \
+    "Lunaris remote desktop agent (command line, services and tray)
  Shares this computer with a Lunaris server and is managed from its web
  page. On a desktop it runs as the systemd user service lunaris-agent:
  unattended KMS capture through the lunaris-capture service (Wayland
@@ -197,15 +229,12 @@ build agent "$TARGET/release/lunaris-agent" no "" \
  encoding (VAAPI, NVENC, Quick Sync) and remote keyboard/mouse through
  uinput. On a headless server it runs as the system service
  lunaris-agent-system (RDP, VNC and Sunshine sources, direct access).
- Join a server with lunaris-agent --enroll (see lunaris-agent --help)."
-fi
-
-if [[ " $ONLY " == *" approval-helper "* ]]; then
-build approval-helper "$TARGET/release/lunaris-approval-helper" yes ", lunaris-agent (>= $VERSION)" "" "" \
-    "Lunaris agent: tray that accepts connections
- Optional companion of lunaris-agent on a desktop: started at login, it
- asks the person at the computer to accept or decline a connection made
- without the access password. Without it only the password lets anyone in."
+ Join a server with lunaris-agent --enroll (see lunaris-agent --help).
+ .
+ With it comes lunaris-approval-helper, the tray of the person at the
+ computer: started at a desktop login, it asks before anyone connects
+ without the access password and shows the chat. Only it uses Qt, which
+ is recommended, not required: a server needs none of it."
 fi
 
 if [[ " $ONLY " == *" client "* ]]; then

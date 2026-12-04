@@ -7,7 +7,7 @@
 # CI builds from a local tarball of the checkout with the same name as `source`.
 
 pkgbase=lunaris
-pkgname=(lunaris-agent lunaris-approval-helper lunaris-client)
+pkgname=(lunaris-agent lunaris-client)
 pkgver=0.9.2
 pkgrel=1
 pkgdesc="Low-latency remote desktop"
@@ -40,23 +40,22 @@ build() {
 }
 
 package_lunaris-agent() {
-  pkgdesc="Lunaris remote desktop agent (command line and services, no GUI)"
+  pkgdesc="Lunaris remote desktop agent (command line, services and tray)"
   depends=("${_common_depends[@]}" libpipewire libx11 libxtst libxfixes libxext)
   optdepends=('xdg-desktop-portal: screen capture on Wayland'
               'pipewire: screen capture on Wayland'
               'libva-mesa-driver: VAAPI encoding on AMD'
               'intel-media-driver: VAAPI/Quick Sync encoding on Intel'
-              'lunaris-approval-helper: accept connections on this screen')
+              'qt6-declarative: lunaris-approval-helper (the tray: connection requests, chat)'
+              'qt6-wayland: lunaris-approval-helper in a native Wayland window')
+  # The approval helper was a package of its own (to 0.9.2). Only it uses
+  # Qt, so Qt is optional: a server installs none of it.
+  conflicts=(lunaris-approval-helper)
+  replaces=(lunaris-approval-helper)
+  provides=("lunaris-approval-helper=$pkgver")
   install=lunaris-agent.install
   cd "$pkgbase-$pkgver"
   bash scripts/packaging/linux/stage.sh agent target/release/lunaris-agent "$pkgdir" "$srcdir/ffmpeg"
-}
-
-package_lunaris-approval-helper() {
-  pkgdesc="Lunaris agent: tray that accepts connections"
-  depends=(gcc-libs glibc "${_qt_depends[@]}" lunaris-agent)
-  optdepends=('qt6-wayland: native Wayland window')
-  cd "$pkgbase-$pkgver"
   bash scripts/packaging/linux/stage.sh approval-helper target/release/lunaris-approval-helper "$pkgdir"
 }
 

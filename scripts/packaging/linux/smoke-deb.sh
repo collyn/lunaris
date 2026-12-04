@@ -7,6 +7,8 @@
 #
 # Fails when
 #   - apt cannot install the packages with their Depends alone (no Recommends),
+#   - the agent's package alone brings Qt with it (a server must get none), or
+#     its helper does not start with what the package recommends,
 #   - a binary misses a shared library or a symbol (ldd -r), or
 #   - a program exits early (the agent runs headless with a new config; the
 #     approval helper with an agent to answer for) or prints one of the messages Qt emits when a QML
@@ -34,6 +36,20 @@ export DEBIAN_FRONTEND=noninteractive
 for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=5 update -qq && break; sleep 20; done
 # apt reads a local package as the _apt user: give it a copy it can reach.
 STAGE="$(mktemp -d)"; chmod 755 "$STAGE"; cp "${DEBS[@]}" "$STAGE/"
+# The agent first, alone, as a server gets it: no Qt may come with it.
+AGENT_DEB=("$STAGE"/lunaris-agent_*.deb)
+if [[ ${#AGENT_DEB[@]} -gt 0 ]]; then
+    if ! apt-get install -y --no-install-recommends "${AGENT_DEB[@]}" >"$STAGE/apt.log" 2>&1; then
+        tail -40 "$STAGE/apt.log"
+        echo "smoke: FAILED: lunaris-agent does not install on $PRETTY_NAME" >&2
+        exit 1
+    fi
+    if dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' 'libqt6*' 2>/dev/null | grep -q '^ii '; then
+        echo "smoke: FAILED: lunaris-agent alone installed Qt (it is for servers too)" >&2
+        exit 1
+    fi
+    echo "smoke: OK: lunaris-agent installs without Qt"
+fi
 if ! apt-get install -y --no-install-recommends "$STAGE"/*.deb >"$STAGE/apt.log" 2>&1; then
     tail -40 "$STAGE/apt.log"
     echo "smoke: FAILED: the packages do not install on $PRETTY_NAME" >&2
@@ -42,9 +58,27 @@ fi
 dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' 'libqt6core6*' 'libqt6gui6*' 'libqt6widgets6*' 'lunaris-*' 2>/dev/null \
     | sed -n 's/^ii //p'
 
+# The helper in the agent's package runs with what that package recommends
+# for it (Qt): of each "a | b" the first one this release has.
+NAMES=()
+for deb in "${DEBS[@]}"; do NAMES+=("$(dpkg-deb -f "$deb" Package)"); done
+if [[ -x /usr/bin/lunaris-approval-helper && ${#AGENT_DEB[@]} -gt 0 ]]; then
+    wanted=()
+    while IFS= read -r choice; do
+        for alt in ${choice//|/ }; do
+            if apt-cache policy "$alt" 2>/dev/null | grep -q 'Candidate: [^(]'; then wanted+=("$alt"); break; fi
+        done
+    done < <(dpkg-deb -f "${AGENT_DEB[0]}" Recommends | tr ',' '\n' | sed -E 's/\([^)]*\)//g' | grep -Ei 'qt6|qml6')
+    if ! apt-get install -y --no-install-recommends "${wanted[@]}" >"$STAGE/apt.log" 2>&1; then
+        tail -40 "$STAGE/apt.log"
+        echo "smoke: FAILED: what lunaris-agent recommends for its helper does not install on $PRETTY_NAME" >&2
+        exit 1
+    fi
+    NAMES+=(lunaris-approval-helper)
+fi
+
 FAILED=0
-for deb in "${DEBS[@]}"; do
-    name="$(dpkg-deb -f "$deb" Package)"
+for name in "${NAMES[@]}"; do
     bin="/usr/bin/$name"
 
     missing="$(ldd -r "$bin" 2>&1 | grep -E 'not found|undefined symbol' || true)"

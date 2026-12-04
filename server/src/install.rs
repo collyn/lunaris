@@ -595,10 +595,9 @@ pub struct ScriptValues {
 }
 
 /// The release files the scripts install, by their placeholder.
-fn release_files(version: &str) -> [(&'static str, String); 6] {
+fn release_files(version: &str) -> [(&'static str, String); 5] {
     [
         ("@@SHA256_AGENT_DEB@@", format!("lunaris-agent_{version}_amd64.deb")),
-        ("@@SHA256_HELPER_DEB@@", format!("lunaris-approval-helper_{version}_amd64.deb")),
         ("@@SHA256_APPIMAGE@@", "lunaris-agent-linux-x86_64.AppImage".to_string()),
         ("@@SHA256_INSTALLER@@", "lunaris-agent-installer-windows.exe".to_string()),
         ("@@SHA256_MAC_X86_64@@", format!("Lunaris-{version}-macos-x86_64.zip")),
@@ -1431,7 +1430,7 @@ mod tests {
         let sh = render(SH_TEMPLATE, &values, Some(sums.as_bytes()));
         assert!(sh.contains(&format!("RELEASE_KEY='{}'", sums::release_key_spki_b64())));
         assert!(sh.contains(&format!("PINNED_AGENT_DEB='{}'", "11".repeat(32))));
-        assert!(sh.contains("PINNED_HELPER_DEB=''"));
+        assert!(!sh.contains("HELPER_DEB"));
         assert!(sh.contains("PINNED_APPIMAGE=''"));
         let mac = render(MACOS_TEMPLATE, &values, Some(sums.as_bytes()));
         assert!(mac.contains(&format!("PINNED_MAC_ARM64='{}'", "33".repeat(32))));

@@ -234,7 +234,7 @@ signature with OpenSSL 3).
 curl -fsSL https://<server>/install/agent.sh | sudo LUNARIS_INSTALL_TOKEN='lit_…' bash -s -- [--name NAME]
 
 # by hand, from the release files:
-sudo apt install ./lunaris-agent_<ver>_amd64.deb ./lunaris-approval-helper_<ver>_amd64.deb
+sudo apt install ./lunaris-agent_<ver>_amd64.deb
 LUNARIS_INSTALL_TOKEN='lit_…' lunaris-agent --enroll --server https://<server>   # as the desktop user, not root
 ```
 
@@ -310,7 +310,8 @@ server session" off are only possible with `lunaris-agent set` on the
 computer itself. File transfer reaches the home folder by default, also for
 the Windows service (the logged-on user's profile, not the whole disk).
 
-**Approval helper** (`lunaris-approval-helper`, optional, needs Qt): a tray
+**Approval helper** (`lunaris-approval-helper`, in the agent's package; the
+only part that needs Qt, which a headless install leaves out): a tray
 program for the person at the computer. When someone connects without the
 access password (approval modes `click` and `password-click`), it asks
 "accept this connection?". Without it only the password lets anyone in. It

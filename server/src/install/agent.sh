@@ -21,13 +21,15 @@
 #   - desktop: the systemd user service lunaris-agent of the desktop user
 #     (shares that user's screen), plus the lunaris-capture service (root:
 #     unattended capture on Wayland without the portal prompt) and, with apt,
-#     the approval helper (a tray that asks before anyone connects without
-#     the password);
+#     the approval helper that is in the agent's package (a tray that asks
+#     before anyone connects without the password, and the chat), with the
+#     Qt libraries it needs;
 #   - headless (a VPS, a server; chosen when the user has no graphical
 #     session and no login screen starts at boot, or with --headless): the
 #     system service lunaris-agent-system (user lunaris-agent, data in
 #     /var/lib/lunaris-agent; computers of other types reached through it,
-#     direct access; no screen).
+#     direct access; no screen). Nothing of the desktop is installed: no
+#     Qt for the helper (which never starts there), no portal, no PipeWire.
 #
 # Options:
 #   --token TOKEN   install token from the server's web page (or the
@@ -36,7 +38,7 @@
 #   --user USER     desktop user the agent runs for (default: the one who ran sudo)
 #   --headless      the system service, without a desktop session
 #   --desktop       the desktop user's service, even without a graphical session now
-#   --no-helper     do not install the approval helper (desktop, apt)
+#   --no-helper     do not start the approval helper at login, and install no Qt for it (desktop, apt)
 #   --appimage      use the AppImage even where apt is available
 #   --update        update the agent installed here (no token needed)
 set -euo pipefail
@@ -49,7 +51,6 @@ RELEASE_KEY='@@RELEASE_KEY@@'
 # The SHA-256 of the release files, written in by the server after it
 # checked the release's signed SHA256SUMS (empty: checked here instead).
 PINNED_AGENT_DEB='@@SHA256_AGENT_DEB@@'
-PINNED_HELPER_DEB='@@SHA256_HELPER_DEB@@'
 PINNED_APPIMAGE='@@SHA256_APPIMAGE@@'
 RELEASE_BASE="https://github.com/collyn/lunaris/releases/download/v${VERSION}"
 INSTALL_DIR=/opt/lunaris-agent
@@ -323,12 +324,10 @@ UNIT
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
 if [ "$UPDATE" -eq 1 ]; then
     if command -v dpkg-query >/dev/null && installed lunaris-agent; then
+        # The approval helper is in the agent's package (it was one of its
+        # own to 0.9.2, which this one replaces).
         debs=("lunaris-agent_${VERSION}_amd64.deb")
         pins=("$PINNED_AGENT_DEB")
-        if installed lunaris-approval-helper; then
-            debs+=("lunaris-approval-helper_${VERSION}_amd64.deb")
-            pins+=("$PINNED_HELPER_DEB")
-        fi
         files=()
         for i in "${!debs[@]}"; do
             download "${debs[$i]}" "$tmp/${debs[$i]}"
@@ -337,7 +336,20 @@ if [ "$UPDATE" -eq 1 ]; then
             files+=("$tmp/${debs[$i]}")
         done
         info "Installing ${debs[*]}"
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
+        # A desktop gets what the helper needs (Qt) with it; a headless
+        # computer, and one whose helper was turned off, nothing more.
+        # (Turned off: the package has the helper already, and its login
+        # entry was removed.)
+        helper_off=0
+        if [ "$HELPER" -eq 0 ]; then helper_off=1; fi
+        if dpkg -L lunaris-agent 2>/dev/null | grep -qx /usr/bin/lunaris-approval-helper \
+            && [ ! -e /etc/xdg/autostart/lunaris-approval-helper.desktop ]; then helper_off=1; fi
+        if [ "$helper_off" -eq 0 ] && has_desktop && ! systemctl -q is-enabled lunaris-agent-system.service 2>/dev/null; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "${files[@]}" \
+                || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
+        else
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
+        fi
     elif [ -e "$INSTALL_DIR/lunaris-agent.AppImage" ] || [ -x "$APP_DIR/AppRun" ]; then
         appimage="lunaris-agent-linux-x86_64.AppImage"
         download "$appimage" "$tmp/$appimage"
@@ -370,23 +382,16 @@ if [ "$FORCE_APPIMAGE" -eq 0 ] && command -v apt-get >/dev/null && command -v dp
         chmod 644 "$tmp/$deb"
         files+=("$tmp/$deb")
     done
-    # The helper is optional: without it the agent still works (password only).
-    if [ "$MODE" = desktop ] && [ "$HELPER" -eq 1 ]; then
-        deb="lunaris-approval-helper_${VERSION}_amd64.deb"
-        info "Downloading $deb"
-        if curl -fL --proto '=https' --tlsv1.2 --retry 3 --progress-bar -o "$tmp/$deb" "$RELEASE_BASE/$deb"; then
-            check_file "$deb" "$tmp/$deb" "$PINNED_HELPER_DEB"
-            chmod 644 "$tmp/$deb"
-            debs+=("$deb")
-            files+=("$tmp/$deb")
-        else
-            echo "warning: $deb is not in release $VERSION: installing the agent without it (connections are let in by password only)" >&2
-        fi
-    fi
     info "Installing ${debs[*]}"
-    # A headless computer gets none of the desktop's Recommends (portal, PipeWire).
+    # A headless computer gets none of the desktop's Recommends (portal,
+    # PipeWire, Qt for the approval helper in the package, which only a
+    # desktop login starts).
     if [ "$MODE" = headless ]; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
+    elif [ "$HELPER" -eq 0 ]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${files[@]}"
+        # A removed configuration file stays removed on updates.
+        rm -f /etc/xdg/autostart/lunaris-approval-helper.desktop
     else
         DEBIAN_FRONTEND=noninteractive apt-get install -y "${files[@]}"
     fi
