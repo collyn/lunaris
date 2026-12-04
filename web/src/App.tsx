@@ -22,6 +22,7 @@ import { AdminTurnServers } from './components/AdminTurnServers';
 import { AdminInstallAgents } from './components/AdminInstallAgents';
 import { AdminAuditLog } from './components/AdminAuditLog';
 import { InviteDialog } from './components/InviteDialog';
+import { AppLinkDialog } from './components/AppLinkDialog';
 import { readUiMode, saveUiMode, type UiMode } from './uiMode';
 import { AccountSecurity } from './components/AccountSecurity';
 import { isCompleteTotp, isPlausibleRecoveryCode, normalizeRecoveryInput, normalizeTotpInput, parseLoginAnswer, type LoginAnswer } from './mfa';
@@ -1036,6 +1037,9 @@ function App() {
   const [menuCard, setMenuCard] = useState<string | null>(null);
   // The invite links dialog of a computer.
   const [inviteHost, setInviteHost] = useState<Host | null>(null);
+  // The lunaris:// link that was just opened: followed until the desktop app
+  // takes it, or it is clear that none did (AppLinkDialog).
+  const [appLink, setAppLink] = useState<{ ticket: string; name: string; retry?: () => void } | null>(null);
   // Wake-on-LAN asked from a card: what happened, by host id.
   const [wakeNotes, setWakeNotes] = useState<Record<string, { text: string; error: boolean }>>({});
   const wakeHost = async (host: Host) => {
@@ -1650,6 +1654,7 @@ function App() {
     if (sourceId) params.set('source_id', sourceId);
     // Only for a link to this server's own HTTPS (its self-signed certificate).
     if (linkCertRef.current && protocol.ws === 'wss:') params.set('cert_sha256', linkCertRef.current);
+    setAppLink({ ticket, name, retry: () => { openInDesktopApp(target); } });
     window.location.href = `lunaris://connect?${params.toString()}`;
   };
 
@@ -2225,6 +2230,7 @@ function App() {
                                           alert(t("Could not prepare the link for the desktop app. Try again."));
                                           return;
                                         }
+                                        setAppLink({ ticket, name: hostToUse.name });
                                         window.location.href = `lunaris://connect?${new URLSearchParams({
                                           ...(linkCertRef.current && wsProtocol === 'wss:' ? { cert_sha256: linkCertRef.current } : {}),
                                           host_id: hostToUse.id,
@@ -2945,6 +2951,17 @@ function App() {
             </div>
           </div>
         )}
+      {appLink && token && (
+        <AppLinkDialog
+          key={appLink.ticket}
+          ticket={appLink.ticket}
+          hostName={appLink.name}
+          token={token}
+          apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
+          onRetry={appLink.retry}
+          onClose={() => setAppLink(null)}
+        />
+      )}
       {inviteHost && token && (
         <InviteDialog
           hostId={inviteHost.id}

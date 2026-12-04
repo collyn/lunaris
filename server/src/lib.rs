@@ -462,6 +462,7 @@ pub(crate) async fn run_server(
         // token (link_tickets.rs).
         .route("/api/links/ticket", post(link_tickets::create_ticket))
         .route("/api/links/redeem", post(link_tickets::redeem_ticket))
+        .route("/api/links/status", post(link_tickets::ticket_status))
         .route("/api/agent/token", get(agent_token_handler))
         .route("/api/server/ports", get(ports_handler))
         .route(

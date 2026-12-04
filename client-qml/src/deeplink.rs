@@ -312,6 +312,13 @@ fn parse_redeem(status_ok: bool, status: u16, body: &serde_json::Value) -> Resul
     }
 }
 
+/// What the app sends for a ticket: the ticket, and its own version and
+/// system, which the web page that made the link shows (an old app is told
+/// to update; link_tickets.rs of the server).
+fn redeem_body(ticket: &str) -> serde_json::Value {
+    serde_json::json!({ "ticket": ticket, "client_version": env!("CARGO_PKG_VERSION"), "client_os": std::env::consts::OS })
+}
+
 /// Trades a link's ticket for its session token (blocking; call it off the
 /// UI thread). The error is for the log and never holds the ticket or token.
 fn redeem(server: &str, ticket: &str) -> Result<Redeemed, String> {
@@ -323,7 +330,7 @@ fn redeem(server: &str, ticket: &str) -> Result<Redeemed, String> {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
             let host = if host.contains(':') { format!("[{host}]") } else { host };
             let (status, body) = rt
-                .block_on(crate::server_cert::post_json(&host, port, "/api/links/redeem", &pin, &serde_json::json!({ "ticket": ticket }), REDEEM_TIMEOUT))
+                .block_on(crate::server_cert::post_json(&host, port, "/api/links/redeem", &pin, &redeem_body(&ticket), REDEEM_TIMEOUT))
                 .map_err(|e| format!("cannot reach the server: {e}"))?;
             parse_redeem((200..300).contains(&status), status, &body)
         })
@@ -345,7 +352,7 @@ fn redeem(server: &str, ticket: &str) -> Result<Redeemed, String> {
                 .map_err(|e| e.to_string())?;
             let resp = client
                 .post(&url)
-                .json(&serde_json::json!({ "ticket": ticket }))
+                .json(&redeem_body(&ticket))
                 .send()
                 .await
                 .map_err(|e| format!("cannot reach the server: {}", e.without_url()))?;

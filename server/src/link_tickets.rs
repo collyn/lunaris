@@ -5,6 +5,12 @@
 //! that computer (`auth::create_host_jwt`) and lasts one sitting.
 //!
 //! A ticket lasts a minute and works once; only its SHA-256 is stored.
+//!
+//! The web page that made a ticket can ask what became of it
+//! (`/api/links/status`): still waiting (no desktop app took the link: it
+//! may not be installed), or opened, and by which version of the app (an
+//! old one is told to update). What opened a ticket is remembered for a few
+//! minutes, in memory only.
 
 use std::sync::Arc;
 
@@ -45,6 +51,102 @@ pub struct TicketRequest {
 #[derive(Deserialize)]
 pub struct RedeemRequest {
     pub ticket: String,
+    /// The desktop app's version and system (apps from 0.9.3 say them).
+    #[serde(default)]
+    pub client_version: Option<String>,
+    #[serde(default)]
+    pub client_os: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StatusRequest {
+    pub ticket: String,
+}
+
+/// A ticket the desktop app opened: whose it was, and what the app said of
+/// itself.
+struct Opened {
+    user_id: String,
+    at: std::time::Instant,
+    client_version: Option<String>,
+    client_os: Option<String>,
+}
+
+/// How long an opened ticket is remembered for `/api/links/status`.
+const OPENED_KEEP: std::time::Duration = std::time::Duration::from_secs(300);
+/// Opened tickets remembered at once (the oldest go first).
+const OPENED_MAX: usize = 2000;
+
+/// Opened tickets by their SHA-256.
+static OPENED: std::sync::Mutex<Option<std::collections::HashMap<String, Opened>>> = std::sync::Mutex::new(None);
+
+/// What a desktop app says of itself, as far as it is kept: a short version
+/// ("0.9.3") or system name ("linux"), nothing else.
+fn app_word(value: Option<&str>) -> Option<String> {
+    let v = value?.trim();
+    let ok = !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'));
+    ok.then(|| v.to_string())
+}
+
+fn remember_opened(ticket: &str, user_id: &str, client_version: Option<&str>, client_os: Option<&str>) {
+    let now = std::time::Instant::now();
+    let mut guard = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(Default::default);
+    map.retain(|_, o| now.duration_since(o.at) < OPENED_KEEP);
+    if map.len() >= OPENED_MAX {
+        if let Some(oldest) = map.iter().min_by_key(|(_, o)| o.at).map(|(k, _)| k.clone()) {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(
+        security::sha256_hex(ticket),
+        Opened { user_id: user_id.to_string(), at: now, client_version: app_word(client_version), client_os: app_word(client_os) },
+    );
+}
+
+/// POST /api/links/status `{ticket}` → `{state, client_version?, client_os?,
+/// latest_version}` for the signed-in user's own ticket. `state` is
+/// "waiting" (no desktop app has taken the link yet), "opened" (one did:
+/// `client_version` is what it said, absent from apps before 0.9.3) or
+/// "expired". `latest_version` is this server's version, which the desktop
+/// app is released with.
+pub async fn ticket_status(
+    user: AuthenticatedUser,
+    State(state): State<Arc<SignalingState>>,
+    Json(req): Json<StatusRequest>,
+) -> Response {
+    let ticket = req.ticket.trim();
+    if ticket.len() > MAX_TICKET_LEN || !ticket.starts_with(TICKET_PREFIX) {
+        return error(StatusCode::BAD_REQUEST, "Not a link ticket");
+    }
+    let hash = security::sha256_hex(ticket);
+    let mut body = serde_json::json!({ "state": "expired", "latest_version": env!("CARGO_PKG_VERSION") });
+    {
+        let guard = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(o) = guard.as_ref().and_then(|m| m.get(&hash)).filter(|o| o.user_id == user.user_id && o.at.elapsed() < OPENED_KEEP) {
+            body["state"] = "opened".into();
+            if let Some(v) = &o.client_version {
+                body["client_version"] = v.clone().into();
+            }
+            if let Some(os) = &o.client_os {
+                body["client_os"] = os.clone().into();
+            }
+            return (StatusCode::OK, Json(body)).into_response();
+        }
+    }
+    let waiting: Result<Option<i64>, _> =
+        sqlx::query_scalar("SELECT 1 FROM link_tickets WHERE ticket_hash = ? AND user_id = ? AND expires_at > ?")
+            .bind(&hash)
+            .bind(&user.user_id)
+            .bind(now_secs())
+            .fetch_optional(&state.db)
+            .await;
+    match waiting {
+        Ok(Some(_)) => body["state"] = "waiting".into(),
+        Ok(None) => {}
+        Err(e) => return db_error(e),
+    }
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -206,6 +308,9 @@ pub async fn redeem_ticket(
         return error(StatusCode::UNAUTHORIZED, EXPIRED);
     };
     attempt.succeed();
+    // A desktop app took the link: the web page that made it is told so,
+    // whatever comes of the sign-in below.
+    remember_opened(ticket, &r.user_id, req.client_version.as_deref(), req.client_os.as_deref());
 
     // The account as login checks it: it must still exist and be active,
     // and nothing may have ended its sessions (new password, two-factor
@@ -305,10 +410,51 @@ mod tests {
             State(state.clone()),
             ConnectInfo(addrs),
             axum::http::HeaderMap::new(),
-            Json(RedeemRequest { ticket: ticket.into() }),
+            Json(RedeemRequest { ticket: ticket.into(), client_version: None, client_os: None }),
         )
         .await;
         body(r).await
+    }
+
+    async fn status(state: &Arc<SignalingState>, uid: &str, ticket: &str) -> serde_json::Value {
+        body(ticket_status(user(uid), State(state.clone()), Json(StatusRequest { ticket: ticket.into() })).await).await.1
+    }
+
+    #[tokio::test]
+    async fn the_page_learns_what_became_of_its_ticket() {
+        let state = state().await;
+        let (_, made) = ask(&state, "u1", "h1").await;
+        let ticket = made["ticket"].as_str().unwrap().to_string();
+        // No desktop app took the link yet (it may not be installed).
+        let s = status(&state, "u1", &ticket).await;
+        assert_eq!(s["state"], "waiting");
+        assert_eq!(s["latest_version"], env!("CARGO_PKG_VERSION"));
+        // Someone else's ticket says nothing.
+        assert_eq!(status(&state, "u2", &ticket).await["state"], "expired");
+
+        let addrs = ConnAddrs { local: None, remote: "192.0.2.9:5000".parse().unwrap() };
+        let req = RedeemRequest { ticket: ticket.clone(), client_version: Some("0.9.2".into()), client_os: Some("linux".into()) };
+        let r = redeem_ticket(State(state.clone()), ConnectInfo(addrs), axum::http::HeaderMap::new(), Json(req)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let s = status(&state, "u1", &ticket).await;
+        assert_eq!((s["state"].as_str(), s["client_version"].as_str(), s["client_os"].as_str()), (Some("opened"), Some("0.9.2"), Some("linux")));
+        assert_eq!(status(&state, "u2", &ticket).await["state"], "expired");
+
+        // An app from before it said its version; and one that says nonsense.
+        let (_, made) = ask(&state, "u1", "h1").await;
+        let old = made["ticket"].as_str().unwrap().to_string();
+        assert_eq!(redeem(&state, &old).await.0, StatusCode::OK);
+        let s = status(&state, "u1", &old).await;
+        assert_eq!(s["state"], "opened");
+        assert!(s.get("client_version").is_none());
+        assert_eq!(app_word(Some("<script>")), None);
+        assert_eq!(app_word(Some(&"1".repeat(40))), None);
+        assert_eq!(app_word(Some(" 1.0.0-rc.1 ")).as_deref(), Some("1.0.0-rc.1"));
+
+        // Never made, or not a ticket.
+        assert_eq!(status(&state, "u1", &format!("{TICKET_PREFIX}{}", "0".repeat(64))).await["state"], "expired");
+        let r = ticket_status(user("u1"), State(state.clone()), Json(StatusRequest { ticket: "nope".into() })).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     }
 
     async fn redeem(state: &Arc<SignalingState>, ticket: &str) -> (StatusCode, serde_json::Value) {
