@@ -1022,6 +1022,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     bitrate: number;
     ping: number;
     decodeLatency: number;
+    /** Milliseconds a picture waited in the browser's jitter buffer (the last interval's average). */
+    bufferDelay: number;
     decoder: string;
     jitter: number;
     connectionType: string;
@@ -1034,6 +1036,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     bitrate: 0,
     ping: 0,
     decodeLatency: 0,
+    bufferDelay: 0,
     decoder: '',
     jitter: 0,
     connectionType: 'Direct'
@@ -2231,6 +2234,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         let currentRtt = 0;
         let videoDecodeLatency = 0;
         let videoDecoder = '';
+        let videoBufferDelay = -1;
         let videoFps = 0;
         let videoDecodedFps = 0;
         let videoBitrate = 0;
@@ -2299,6 +2303,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               }
               lastJbDelay = Number(jbDelay);
               lastJbEmitted = Number(jbEmitted);
+              videoBufferDelay = avgDelay * 1000;
 
               if (avgDelay > 0.120) { // 120ms threshold (prevent false resets on normal 30-40ms stream buffering)
                 const now = performance.now();
@@ -2358,6 +2363,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           // shows and back when it shows another.
           ping: shownPingMs(currentRtt, sourceLatencyRef.current),
           decodeLatency: videoDecodeLatency,
+          bufferDelay: videoBufferDelay >= 0 ? videoBufferDelay : prev.bufferDelay,
           decoder: videoDecoder || prev.decoder,
           fps: videoFps || prev.fps,
           decodedFps: videoDecodedFps || prev.decodedFps,
@@ -5878,6 +5884,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <div>Codec <span className="stat-value">{resolvedActiveCodec.toUpperCase()}</span></div>
             <div>Encode <span className="stat-value">{encodeStatText(activeEncoderStatus.encoder, activeEncoderStatus.hwType, activeEncoderStatus.gpuInfo)}</span></div>
             <div>Decode <span className="stat-value">{decodeStatText(stats.decoder, stats.decodeLatency)}</span></div>
+            <div>Buffer <span className="stat-value">{stats.bufferDelay.toFixed(1)} ms</span></div>
             <div>Network <span className="stat-value" style={{ color: /^(LAN|Tailscale|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
               {stats.connectionType}
             </span></div>
