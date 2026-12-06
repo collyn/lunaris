@@ -5,7 +5,6 @@ singleton StreamOptions 1.0 StreamOptions.qml
 StreamSettings 1.0 StreamSettings.qml
 SimpleSessionBar 1.0 SimpleSessionBar.qml
 ChatPanel 1.0 ChatPanel.qml
-LunarisComboBox 1.0 LunarisComboBox.qml
 SessionSettings 1.0 SessionSettings.qml
 Icon 1.0 Icon.qml
 IconButton 1.0 IconButton.qml

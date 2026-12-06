@@ -10,11 +10,12 @@ import { compareVersions } from './agentUpdate';
 const DOWNLOAD = 'https://github.com/collyn/lunaris/releases/download';
 
 /** The system this browser runs on, as far as the desktop app goes. */
-export type AppSystem = 'windows' | 'linux' | 'other';
+export type AppSystem = 'windows' | 'linux' | 'macos' | 'other';
 
 export const appSystem = (userAgent: string): AppSystem => {
   if (/Android|iPhone|iPad|iPod|CrOS/i.test(userAgent)) return 'other';
   if (/Windows/i.test(userAgent)) return 'windows';
+  if (/Macintosh|Mac OS X/i.test(userAgent)) return 'macos';
   if (/Linux|X11/i.test(userAgent)) return 'linux';
   return 'other';
 };
@@ -50,6 +51,13 @@ export function appInstallSteps(system: AppSystem, version: string): AppInstallS
         },
       ];
     }
+    case 'macos':
+      // A browser does not say which processor the Mac has: both are offered.
+      return [
+        { text: 'A Mac with Apple silicon (M1 and later): download, unzip, and move Lunaris Client to Applications:', download: `${base}/Lunaris-Client-${v}-macos-arm64.zip` },
+        { text: 'A Mac with an Intel processor:', download: `${base}/Lunaris-Client-${v}-macos-x86_64.zip` },
+        { text: 'Open Lunaris Client once: macOS asks to confirm it the first time (System Settings, Privacy & Security, Open Anyway). Then try again here.' },
+      ];
     case 'other':
       return [];
   }

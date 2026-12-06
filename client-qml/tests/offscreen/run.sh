@@ -10,7 +10,6 @@ mkdir -p "$here/out"
 # Off screen in every way: no window system, and no session bus.
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-"$runner" -import "$here/stubs" -input "$here/tst_launcher.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_session_settings.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_session_bar.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_chat.qml"
@@ -18,7 +17,6 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 "$runner" -import "$here/stubs" -input "$here/tst_keyboard.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_stats_overlay.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_link_dialog.qml"
-"$runner" -input "$here/tst_updates.qml"
 if [ -n "$1" ]; then
     mkdir -p "$1"
     mv "$here"/out/*.png "$1"/

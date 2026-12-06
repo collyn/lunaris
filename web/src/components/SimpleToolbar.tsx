@@ -324,7 +324,7 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                 </button>
                 {p.gameMouse && (
                   <button type="button" role="menuitemcheckbox" aria-checked={p.gameMouse.on} className="stream-submenu-item" disabled={!p.gameMouse.available}
-                    title={p.gameMouse.why} onClick={p.gameMouse.toggle}>
+                    title={p.gameMouse.why} onClick={() => { if (!p.gameMouse!.on) close(); p.gameMouse!.toggle(); }}>
                     <span className="stream-submenu-label">{t('Game mouse')}<small>{p.gameMouse.why ?? t('For games with an anti-cheat')}</small></span>
                     <span className={`stream-submenu-switch ${p.gameMouse.on ? 'on' : ''}`} />
                   </button>

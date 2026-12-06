@@ -9,7 +9,6 @@
     <file>StreamSettings.qml</file>
     <file>SimpleSessionBar.qml</file>
     <file>ChatPanel.qml</file>
-    <file>LunarisComboBox.qml</file>
     <file>SessionSettings.qml</file>
     <file>ThemedCombo.qml</file>
     <file>Icon.qml</file>

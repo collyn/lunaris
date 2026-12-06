@@ -107,7 +107,7 @@ export function AppLinkDialog({ ticket, hostName, token, apiBase, onRetry, onClo
             </>
           )}
           {steps.length === 0 && (
-            <p className="invite-intro">{t('The Lunaris app is for Windows and Linux computers. On this device, open the computer in the browser instead.')}</p>
+            <p className="invite-intro">{t('The Lunaris app is for Windows, Linux and macOS computers. On this device, open the computer in the browser instead.')}</p>
           )}
           {steps.map((step, i) => (
             <div key={i} className="server-update-step">

@@ -4928,7 +4928,14 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               on: gameMouseActive,
               available: gameMouse === 'usbip',
               why: gameMouse === 'usbip' ? undefined : gameMouse === 'none' ? t('Needs usbip-win2') : t('Needs a newer agent'),
-              toggle: () => setGameMouseOn(!gameMouseOn),
+              // The game mouse moves only a locked pointer: turning it on
+              // is for playing, so the pointer is locked at once (as in
+              // the desktop app).
+              toggle: () => {
+                const on = !gameMouseOn;
+                setGameMouseOn(on);
+                if (on && gameMouse === 'usbip' && !isPointerLocked) togglePointerLock();
+              },
             } : undefined}
             stats={{ on: showStats, toggle: () => { const v = !showStats; setShowStats(v); localStorage.setItem('lunaris_show_stats', String(v)); } }}
             pinned={{ on: isHeaderPinned, toggle: () => { const v = !isHeaderPinned; setIsHeaderPinned(v); localStorage.setItem('lunaris_header_pinned', String(v)); } }}

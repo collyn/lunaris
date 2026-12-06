@@ -1156,7 +1156,16 @@ impl qobject::StreamBridge {
     }
 
     pub fn current_host_id(&self) -> cxx_qt_lib::QString {
-        let id = ACTIVE_CONFIG.lock().unwrap().as_ref().map(|c| c.host_id.clone()).unwrap_or_default();
+        // Started from the command line, the configuration becomes the
+        // active one only when the stream starts: the arguments name the
+        // computer before that (main.qml asks as it enters the stream).
+        let id = ACTIVE_CONFIG
+            .lock()
+            .unwrap()
+            .as_ref()
+            .or_else(|| APP_ARGS.get())
+            .map(|c| c.host_id.clone())
+            .unwrap_or_default();
         cxx_qt_lib::QString::from(&id)
     }
 
@@ -3878,6 +3887,11 @@ async fn run_webrtc_client_task(
         });
     } else {
         outbox_tx.send(request_with_codec(&request_codec))?;
+        // Asked all the same, for what the session bar shows of the host
+        // (its screens, whether it has a game mouse).
+        outbox_tx.send(ClientMessage::Signaling(SignalingMessage::GetCapabilities {
+            target_id: host_id.clone(),
+        }))?;
     }
 
     // Read incoming WS messages
