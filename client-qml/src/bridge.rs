@@ -2388,6 +2388,11 @@ async fn handle_remote_track(
                 let mut h264_wait_for_idr = true;
                 let mut h264_dropping_fragment = false;
                 let mut h264_fragment_is_idr = false;
+                // The slices of the picture being received (Annex B), its RTP
+                // timestamp, and whether one of them is of a key frame.
+                let mut h264_au = Vec::<u8>::new();
+                let mut h264_au_ts: u32 = 0;
+                let mut h264_au_idr = false;
                 let mut h265_seen_config = false;
                 let mut h265_config_annexb = Vec::<u8>::new();
                 let mut h265_wait_for_irap = true;
@@ -2437,6 +2442,7 @@ async fn handle_remote_track(
                         pending_packets_decoder.store(0, std::sync::atomic::Ordering::SeqCst);
                         packet_buffer.clear();
                         annex_b_buf.clear();
+                        h264_au.clear();
                         av1_assembler.reset();
                         h264_wait_for_idr = true;
                         h264_dropping_fragment = false;
@@ -2537,6 +2543,7 @@ async fn handle_remote_track(
                         
                         // Clear corrupted frame buffer and request keyframe
                         annex_b_buf.clear();
+                        h264_au.clear();
                         av1_assembler.reset();
                         h264_wait_for_idr = true;
                         h264_dropping_fragment = false;
@@ -2651,6 +2658,41 @@ async fn handle_remote_track(
                         
                         match codec_type {
                             super::decoder::CodecType::H264 => {
+                                // A picture may come as several slices (libx264
+                                // makes one per thread), each its own NAL unit:
+                                // the decoder gets them together, as one access
+                                // unit. Given one slice at a time it showed the
+                                // first and left the rest of the picture green.
+                                // The picture ends with the RTP marker, or, from
+                                // a sender that does not set it, when the
+                                // timestamp changes.
+                                macro_rules! decode_h264_picture {
+                                    () => {
+                                        if !h264_au.is_empty() {
+                                            let with_config;
+                                            let picture = if h264_au_idr
+                                                && !h264_config_annexb.is_empty()
+                                                && !h264_au.starts_with(&h264_config_annexb)
+                                            {
+                                                with_config = [h264_config_annexb.as_slice(), h264_au.as_slice()].concat();
+                                                with_config.as_slice()
+                                            } else {
+                                                h264_au.as_slice()
+                                            };
+                                            if let Err(e) = process_and_deliver(picture, &mut decoder, &mut decode_count, &mut total_decode_time_ms, &mut frame_count, &has_decoded, &sink_inner) {
+                                                eprintln!("Decoder error: {:?}. Requesting keyframe...", e);
+                                                h264_wait_for_idr = true;
+                                                let _ = pli_tx.send(());
+                                            } else {
+                                                h264_wait_for_idr = false;
+                                            }
+                                            h264_au.clear();
+                                        }
+                                    };
+                                }
+                                if pkt.header.timestamp != h264_au_ts {
+                                    decode_h264_picture!();
+                                }
                                 let nal_type = payload[0] & 0x1F;
                                 if nal_type >= 1 && nal_type <= 23 {
                                     // Single NAL unit
@@ -2688,24 +2730,13 @@ async fn handle_remote_track(
                                             continue;
                                         }
 
-                                        let h264_decode_buf;
-                                        let h264_payload = if is_idr
-                                            && !h264_config_annexb.is_empty()
-                                            && !annex_b_buf.starts_with(&h264_config_annexb)
-                                        {
-                                            h264_decode_buf = [h264_config_annexb.as_slice(), annex_b_buf.as_slice()].concat();
-                                            h264_decode_buf.as_slice()
-                                        } else {
-                                            annex_b_buf.as_slice()
-                                        };
-
-                                        if let Err(e) = process_and_deliver(h264_payload, &mut decoder, &mut decode_count, &mut total_decode_time_ms, &mut frame_count, &has_decoded, &sink_inner) {
-                                            eprintln!("Decoder error: {:?}. Requesting keyframe...", e);
-                                            h264_wait_for_idr = true;
-                                            let _ = pli_tx.send(());
-                                        } else {
-                                            h264_wait_for_idr = false;
+                                        // One slice of the picture: kept until the picture is whole (below).
+                                        if h264_au.is_empty() {
+                                            h264_au_ts = pkt.header.timestamp;
+                                            h264_au_idr = false;
                                         }
+                                        h264_au_idr |= is_idr;
+                                        h264_au.extend_from_slice(&annex_b_buf);
                                         annex_b_buf.clear();
                                     }
                                 } else if nal_type == 24 {
@@ -2754,24 +2785,13 @@ async fn handle_remote_track(
                                                     continue;
                                                 }
 
-                                                let h264_decode_buf;
-                                                let h264_payload = if is_idr
-                                                    && !h264_config_annexb.is_empty()
-                                                    && !annex_b_buf.starts_with(&h264_config_annexb)
-                                                {
-                                                    h264_decode_buf = [h264_config_annexb.as_slice(), annex_b_buf.as_slice()].concat();
-                                                    h264_decode_buf.as_slice()
-                                                } else {
-                                                    annex_b_buf.as_slice()
-                                                };
-
-                                                if let Err(e) = process_and_deliver(h264_payload, &mut decoder, &mut decode_count, &mut total_decode_time_ms, &mut frame_count, &has_decoded, &sink_inner) {
-                                                    eprintln!("Decoder error: {:?}. Requesting keyframe...", e);
-                                                    h264_wait_for_idr = true;
-                                                    let _ = pli_tx.send(());
-                                                } else {
-                                                    h264_wait_for_idr = false;
+                                                // One slice of the picture: kept until the picture is whole (below).
+                                                if h264_au.is_empty() {
+                                                    h264_au_ts = pkt.header.timestamp;
+                                                    h264_au_idr = false;
                                                 }
+                                                h264_au_idr |= is_idr;
+                                                h264_au.extend_from_slice(&annex_b_buf);
                                                 annex_b_buf.clear();
                                             }
                                         }
@@ -2824,26 +2844,18 @@ async fn handle_remote_track(
 
                                     if end_bit {
                                         h264_dropping_fragment = false;
-                                        let h264_decode_buf;
-                                        let h264_payload = if h264_fragment_is_idr
-                                            && !h264_config_annexb.is_empty()
-                                            && !annex_b_buf.starts_with(&h264_config_annexb)
-                                        {
-                                            h264_decode_buf = [h264_config_annexb.as_slice(), annex_b_buf.as_slice()].concat();
-                                            h264_decode_buf.as_slice()
-                                        } else {
-                                            annex_b_buf.as_slice()
-                                        };
-
-                                        if let Err(e) = process_and_deliver(h264_payload, &mut decoder, &mut decode_count, &mut total_decode_time_ms, &mut frame_count, &has_decoded, &sink_inner) {
-                                            eprintln!("Decoder error: {:?}. Requesting keyframe...", e);
-                                            h264_wait_for_idr = true;
-                                            let _ = pli_tx.send(());
-                                        } else {
-                                            h264_wait_for_idr = false;
+                                        // One slice of the picture: kept until the picture is whole (below).
+                                        if h264_au.is_empty() {
+                                            h264_au_ts = pkt.header.timestamp;
+                                            h264_au_idr = false;
                                         }
+                                        h264_au_idr |= h264_fragment_is_idr;
+                                        h264_au.extend_from_slice(&annex_b_buf);
                                         annex_b_buf.clear();
                                     }
+                                }
+                                if pkt.header.marker {
+                                    decode_h264_picture!();
                                 }
                             }
                             super::decoder::CodecType::H265 => {
