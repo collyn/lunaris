@@ -1,11 +1,13 @@
 import QtQuick
 
-// The session bar of the Simple mode: fewer, labelled buttons. The same bar
-// as the web client's (web/src/components/SimpleToolbar.tsx, its sizes and
-// colours from web/src/App.css ".simple-*" and ".stream-submenu*"): keep the
-// two in step. It sits at the top, down the left or right edge (icons
-// only), or behind a round button that can be dragged anywhere and opens
-// the whole menu as a list (web/src/streamBar.ts).
+// The session bar: a few labelled buttons, each group of controls behind a
+// click (Special keys, Mouse, Picture, More). The one bar of a session: every
+// stream setting is in its menus. It grew from the web client's Simple bar
+// (web/src/components/SimpleToolbar.tsx, its sizes and colours from
+// web/src/App.css ".simple-*" and ".stream-submenu*"). It sits at the top,
+// down the left or right edge (icons only), or behind a round button that
+// can be dragged anywhere and opens the whole menu as a list
+// (web/src/streamBar.ts).
 //
 // Fills the stream area; only its own shapes take the mouse.
 Item {
@@ -23,8 +25,11 @@ Item {
     property real spotY: 0
     // "Keep this bar shown": no hiding by itself.
     property bool pinned: false
+    // The stream's settings (StreamSettings.qml): read here, changed by
+    // `qualityPicked` and `settingPicked`.
+    property var settings: null
     // "auto" | "smooth" | "sharp" | "custom"
-    property string quality: "auto"
+    readonly property string quality: settings ? settings.quality : "auto"
     property string hostOs: "unknown"
     property bool fullScreen: false
     property bool soundOn: true
@@ -49,8 +54,8 @@ Item {
     // Qt key codes, in the order pressed.
     signal keysRequested(var keys)
     signal qualityPicked(string preset)
-    // Resolution, frame rate, codec: the Advanced bar has them.
-    signal detailsRequested()
+    // One stream setting, by its name in StreamSettings.qml.
+    signal settingPicked(string name, var value)
     signal fullscreenToggled()
     signal soundToggled()
     signal lockToggled()
@@ -62,7 +67,6 @@ Item {
     signal placePicked(string place)
     signal spotMoved(real x, real y)
     signal sessionSettingsRequested()
-    signal advancedRequested()
     signal endRequested()
     // Hidden by the user ("Hide this bar").
     signal collapsed()
@@ -70,8 +74,13 @@ Item {
     // ---- state ----
     // Slid in (top, left, right). The round button is always there.
     property bool shown: false
-    // "" | "keys" | "quality" | "more"
+    // "" | "keys" | "mouse" | "picture" | "more"
     property string menu: ""
+    // The setting whose choices the open menu lists instead of its lines
+    // ("" for the lines): "quality", "resolution", "fps", "bitrate", "codec",
+    // "chroma", "renderBackend", "mouseQueue", "inputProtocol".
+    property string sub: ""
+    onMenuChanged: sub = ""
     // The round button's list.
     property bool panelOpen: false
     readonly property bool floating: place === "float"
@@ -133,12 +142,69 @@ Item {
              : q === "smooth" ? I18n.t("Keeps motion fluid on a slower network. For games and video.")
              : I18n.t("Crisp text and true colours, a heavier stream. For office work and design.");
     }
+    // ---- the settings with a list of choices ----
+    function subTitle(name) {
+        return name === "quality" ? I18n.t("Picture quality") : name === "resolution" ? I18n.t("Resolution")
+             : name === "fps" ? I18n.t("Frame rate") : name === "bitrate" ? I18n.t("Bitrate")
+             : name === "codec" ? I18n.t("Codec") : name === "chroma" ? I18n.t("Chroma")
+             : name === "renderBackend" ? I18n.t("Decoder") : name === "mouseQueue" ? I18n.t("Mouse queue limit")
+             : I18n.t("Input protocol");
+    }
+    // [{ value, label, small }]
+    function choices(name) {
+        if (!settings) return [];
+        if (name === "quality")
+            return StreamOptions.qualityPresets.map(function (q) {
+                return { value: q, label: q === "auto" ? I18n.t("Automatic (recommended)") : qualityName(q), small: qualityHelp(q) };
+            });
+        if (name === "resolution")
+            return StreamOptions.resolutions.map(function (r) { return { value: r.value, label: r.label, small: r.value.replace("x", " × ") }; });
+        if (name === "fps")
+            return settings.fpsPresets.map(function (f) { return { value: f, label: f + " FPS", small: "" }; });
+        if (name === "bitrate")
+            return StreamOptions.bitrates.map(function (b) { return { value: b, label: StreamOptions.bitrateLabel(b), small: "" }; });
+        if (name === "codec")
+            return StreamOptions.codecs.map(function (c) { return { value: c.value, label: c.label, small: "" }; });
+        if (name === "chroma")
+            return StreamOptions.chromas.map(function (c) {
+                return { value: c.value, label: c.label,
+                         small: c.value === "444" ? I18n.t("4:4:4 keeps coloured text sharp. H.264 only, encoded on NVIDIA or the CPU and decoded on the CPU here.") : "" };
+            });
+        if (name === "renderBackend")
+            return [{ value: "auto_gpu", label: I18n.t("Auto (GPU)"), small: "" },
+                    { value: "native_gpu", label: I18n.t("Prefer native GPU"), small: "" },
+                    { value: "software", label: I18n.t("Software"), small: "" }];
+        if (name === "mouseQueue")
+            return StreamOptions.mouseQueues.map(function (q) { return { value: q, label: q + " B", small: "" }; });
+        if (name === "inputProtocol")
+            return [{ value: "webrtc", label: "WebRTC (SCTP)", small: "" }, { value: "webtransport", label: "WebTransport", small: "" }];
+        return [];
+    }
+    function currentOf(name) {
+        if (!settings) return "";
+        return name === "quality" ? quality : settings[name];
+    }
+    // The current choice, for the setting's line.
+    function valueLabel(name) {
+        if (name === "quality") return qualityName(quality);
+        var list = choices(name), now = currentOf(name);
+        for (var i = 0; i < list.length; i++)
+            if (list[i].value === now) return list[i].label;
+        return "";
+    }
+    function pick(name, value) {
+        if (name === "quality") qualityPicked(value);
+        else settingPicked(name, value);
+        // Back to the menu's lines, which show what is chosen now.
+        sub = "";
+    }
+
     function placeName(pl) {
         return pl === "top" ? I18n.t("Top") : pl === "left" ? I18n.t("Left")
              : pl === "right" ? I18n.t("Right") : I18n.t("Round button");
     }
 
-    // The key combinations offered (LunarisMenuBar.qml has the same list).
+    // The key combinations offered.
     // A Windows computer takes Ctrl+Alt+Del only from its own keyboard.
     readonly property var combos: {
         var list = [
@@ -204,6 +270,13 @@ Item {
         property bool caret: false
         property bool active: false
         property bool danger: false
+        // One of the window's buttons (full screen, close), drawn
+        // as a window's title bar has them: a thin glyph on a wide button,
+        // the close one red under the pointer. In the list they are lines
+        // like the others.
+        property bool caption: false
+        property bool closing: false
+        readonly property bool captionLook: caption && !bar.floating
         // A count in its corner (new chat lines), 0 for none.
         property int badge: 0
         signal clicked()
@@ -212,14 +285,16 @@ Item {
         readonly property bool showCaret: caret && !bar.vertical && (bar.floating || !iconOnly)
         readonly property real pad: bar.floating ? 9.6 : bar.compact ? 8 : 10.4
         readonly property color ink: danger ? "#ffffff"
+            : captionLook ? (closing && area.containsMouse ? "#ffffff" : Theme.live.textStrong)
             : (active || area.containsMouse) ? Theme.live.accentFg
             : (iconOnly && !bar.floating) ? Theme.live.ink(0.7) : Theme.live.textStrong
 
         width: bar.floating ? bar.listWidth : bar.vertical ? 36
-             : iconOnly ? 32 : row.implicitWidth + 2 * pad
+             : captionLook ? 40 : iconOnly ? 32 : row.implicitWidth + 2 * pad
         height: bar.floating || bar.vertical ? 36 : 32
-        radius: 8
+        radius: captionLook ? 6 : 8
         color: danger ? (area.containsMouse ? "#b91c1c" : Theme.live.danger)
+             : captionLook ? (area.containsMouse ? (closing ? "#e81123" : Theme.live.ink(0.1)) : "transparent")
              : active ? Theme.live.accentA(0.15)
              : area.containsMouse ? Theme.live.ink(0.06) : "transparent"
         Behavior on color { ColorAnimation { duration: 150 } }
@@ -308,13 +383,20 @@ Item {
         Rectangle { x: 6; y: 4; width: parent.width - 12; height: 1; color: Theme.live.ink(0.1) }
     }
 
-    // A line of a menu: a label, a smaller line under it, and a switch.
+    // A line of a menu: a label, a smaller line under it, and at its right
+    // a switch, the current choice with an arrow (it opens the choices), or
+    // a check mark (the choice taken).
     component MenuRow: Rectangle {
         id: line
         property string label: ""
         property string small: ""
         property bool hasSwitch: false
         property bool on: false
+        property bool hasArrow: false
+        property string value: ""
+        property bool checked: false
+        // "‹ Title": back to the menu's lines.
+        property bool back: false
         signal clicked()
 
         height: Math.max(labels.implicitHeight, 18) + 16
@@ -329,10 +411,17 @@ Item {
         Column {
             id: labels
             anchors.verticalCenter: parent.verticalCenter
-            x: 10
-            width: parent.width - 20 - (line.hasSwitch ? 42 : 0)
+            x: line.back ? 30 : 10
+            width: parent.width - x - 10 - (line.hasSwitch ? 42 : line.hasArrow ? trail.width + 8 : line.checked ? 26 : 0)
             spacing: 2
-            Text { width: parent.width; text: line.label; color: Theme.live.textStrong; font.pixelSize: 14; wrapMode: Text.Wrap }
+            Text {
+                width: parent.width
+                text: line.label
+                color: line.back ? Theme.live.textMuted : Theme.live.textStrong
+                font.pixelSize: line.back ? 12 : 14
+                font.weight: line.checked ? Font.DemiBold : Font.Normal
+                wrapMode: Text.Wrap
+            }
             Text { width: parent.width; visible: line.small !== ""; text: line.small; color: Theme.live.textMuted; font.pixelSize: 12; wrapMode: Text.Wrap }
         }
         Rectangle {
@@ -355,12 +444,77 @@ Item {
                 Behavior on x { NumberAnimation { duration: 150 } }
             }
         }
+        Icon {
+            visible: line.back
+            anchors.verticalCenter: parent.verticalCenter
+            x: 10
+            size: 12
+            strokeWidth: 3
+            color: Theme.live.textMuted
+            path: "M15 6l-6 6 6 6"
+        }
+        Row {
+            id: trail
+            visible: line.hasArrow
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            spacing: 4
+            Text { anchors.verticalCenter: parent.verticalCenter; text: line.value; color: Theme.live.textMuted; font.pixelSize: 13 }
+            Icon { anchors.verticalCenter: parent.verticalCenter; size: 12; strokeWidth: 3; color: Theme.live.ink(0.45); path: "M9 6l6 6-6 6" }
+        }
+        Icon {
+            visible: line.checked
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            size: 14
+            strokeWidth: 3
+            color: Theme.live.accentFg
+            path: "M5 12l5 5 9-10"
+        }
         MouseArea {
             id: lineArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: line.enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
             onClicked: line.clicked()
+        }
+    }
+
+    // A setting's line: its name, the current choice, and the way to the choices.
+    component SettingLine: MenuRow {
+        property string name: ""
+        objectName: "setting-" + name
+        label: bar.subTitle(name)
+        hasArrow: true
+        value: bar.valueLabel(name)
+        onClicked: bar.sub = name
+    }
+
+    // The choices of the setting `bar.sub`, in place of the menu's lines.
+    Component {
+        id: choiceList
+        Column {
+            spacing: 2
+            MenuRow {
+                objectName: "choiceBack"
+                width: parent.width
+                back: true
+                label: bar.subTitle(bar.sub)
+                onClicked: bar.sub = ""
+            }
+            Repeater {
+                model: bar.choices(bar.sub)
+                MenuRow {
+                    objectName: "choice-" + modelData.value
+                    width: parent.width
+                    label: modelData.label
+                    small: modelData.small
+                    checked: bar.currentOf(bar.sub) === modelData.value
+                    onClicked: bar.pick(bar.sub, modelData.value)
+                }
+            }
         }
     }
 
@@ -382,77 +536,70 @@ Item {
     }
 
     Component {
-        id: qualityMenu
+        id: mouseMenu
         Column {
-            spacing: 6
-            MenuTitle { text: I18n.t("Picture quality") }
-            Repeater {
-                model: ["auto", "smooth", "sharp"]
-                Rectangle {
-                    id: option
-                    readonly property bool on: bar.quality === modelData
-                    width: parent.width
-                    height: optionText.implicitHeight + 20
-                    radius: 10
-                    color: on ? Theme.live.accentA(0.12) : optionArea.containsMouse ? Theme.live.ink(0.05) : "transparent"
-                    border.width: 1
-                    border.color: on ? Theme.live.accentFg : Theme.live.ink(0.12)
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.name: bar.qualityName(modelData)
-                    Accessible.checked: on
-                    Rectangle {
-                        x: 10
-                        y: 12
-                        width: 16
-                        height: 16
-                        radius: 8
-                        color: "transparent"
-                        border.width: option.on ? 5 : 2
-                        border.color: option.on ? Theme.live.accentFg : Theme.live.ink(0.45)
-                    }
-                    Column {
-                        id: optionText
-                        x: 36
-                        y: 10
-                        width: parent.width - 46
-                        spacing: 2
-                        Text {
-                            width: parent.width
-                            text: modelData === "auto" ? I18n.t("Automatic (recommended)") : bar.qualityName(modelData)
-                            color: Theme.live.textStrong
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                            wrapMode: Text.Wrap
-                        }
-                        Text { width: parent.width; text: bar.qualityHelp(modelData); color: Theme.live.textMuted; font.pixelSize: 12; wrapMode: Text.Wrap }
-                    }
-                    MouseArea {
-                        id: optionArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: { bar.qualityPicked(modelData); bar.closeMenus(); }
-                    }
-                }
-            }
-            Text {
+            spacing: 2
+            Loader { width: parent.width; active: bar.sub !== ""; visible: active; sourceComponent: choiceList }
+            Column {
                 width: parent.width
-                leftPadding: 4
-                rightPadding: 4
-                topPadding: 8
-                bottomPadding: 6
-                text: I18n.t("Detailed settings (resolution, frame rate, codec…)")
-                color: Theme.live.accentFg
-                font.pixelSize: 13
-                font.underline: detailsArea.containsMouse
-                wrapMode: Text.Wrap
-                MouseArea {
-                    id: detailsArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { bar.closeMenus(); bar.detailsRequested(); }
+                visible: bar.sub === ""
+                spacing: 2
+                MenuRow {
+                    width: parent.width
+                    objectName: "lockRow"
+                    label: I18n.t("Lock the pointer")
+                    small: I18n.t("For games: hold Esc to release it")
+                    hasSwitch: true
+                    on: bar.pointerLocked
+                    onClicked: { bar.closeMenus(); bar.lockToggled(); }
                 }
+                MenuRow {
+                    width: parent.width
+                    visible: bar.gameMouseOffered
+                    objectName: "gameMouseRow"
+                    label: I18n.t("Game mouse")
+                    small: bar.gameMouseWhy !== "" ? bar.gameMouseWhy : I18n.t("For games with an anti-cheat")
+                    hasSwitch: true
+                    on: bar.gameMouseOn
+                    // On: the pointer is locked in the picture, the menu is in the way.
+                    onClicked: { bar.gameMouseToggled(); if (bar.pointerLocked) bar.closeMenus(); }
+                }
+                MenuRow { width: parent.width; label: I18n.t("Local cursor"); hasSwitch: true; on: bar.localCursorOn; onClicked: bar.localCursorToggled() }
+                MenuSeparator { width: parent.width }
+                SettingLine { width: parent.width; name: "mouseQueue" }
+                SettingLine { width: parent.width; name: "inputProtocol" }
+            }
+        }
+    }
+
+    Component {
+        id: pictureMenu
+        Column {
+            spacing: 2
+            Loader { width: parent.width; active: bar.sub !== ""; visible: active; sourceComponent: choiceList }
+            Column {
+                width: parent.width
+                visible: bar.sub === ""
+                spacing: 2
+                SettingLine { width: parent.width; name: "quality" }
+                MenuSeparator { width: parent.width }
+                SettingLine { width: parent.width; name: "resolution" }
+                SettingLine { width: parent.width; name: "fps" }
+                SettingLine { width: parent.width; name: "bitrate" }
+                SettingLine { width: parent.width; name: "codec" }
+                SettingLine { width: parent.width; name: "chroma" }
+                SettingLine { width: parent.width; name: "renderBackend" }
+                MenuSeparator { width: parent.width }
+                MenuRow {
+                    width: parent.width
+                    visible: bar.vsyncOffered
+                    label: I18n.t("V-Sync")
+                    small: I18n.t("Off: the lowest latency")
+                    hasSwitch: true
+                    on: bar.vsyncOn
+                    onClicked: bar.vsyncToggled()
+                }
+                MenuRow { width: parent.width; label: I18n.t("Connection details"); hasSwitch: true; on: bar.statsOn; onClicked: bar.statsToggled() }
             }
         }
     }
@@ -462,35 +609,6 @@ Item {
         Column {
             spacing: 2
             MenuRow { width: parent.width; label: I18n.t("Sound"); hasSwitch: true; on: bar.soundOn; onClicked: bar.soundToggled() }
-            MenuRow {
-                width: parent.width
-                label: I18n.t("Lock the pointer")
-                small: I18n.t("For games: hold Esc to release it")
-                hasSwitch: true
-                on: bar.pointerLocked
-                onClicked: { bar.closeMenus(); bar.lockToggled(); }
-            }
-            MenuRow { width: parent.width; label: I18n.t("Local cursor"); hasSwitch: true; on: bar.localCursorOn; onClicked: bar.localCursorToggled() }
-            MenuRow {
-                width: parent.width
-                visible: bar.gameMouseOffered
-                objectName: "gameMouseRow"
-                label: I18n.t("Game mouse")
-                small: bar.gameMouseWhy
-                hasSwitch: true
-                on: bar.gameMouseOn
-                onClicked: bar.gameMouseToggled()
-            }
-            MenuRow {
-                width: parent.width
-                visible: bar.vsyncOffered
-                label: I18n.t("V-Sync")
-                small: I18n.t("Off: the lowest latency")
-                hasSwitch: true
-                on: bar.vsyncOn
-                onClicked: bar.vsyncToggled()
-            }
-            MenuRow { width: parent.width; label: I18n.t("Connection details"); hasSwitch: true; on: bar.statsOn; onClicked: bar.statsToggled() }
             MenuRow {
                 width: parent.width
                 visible: !bar.floating
@@ -564,13 +682,6 @@ Item {
                 visible: !bar.floating
                 label: I18n.t("Hide this bar")
                 onClicked: { bar.close(); bar.collapsed(); }
-            }
-            MenuSeparator { width: parent.width }
-            MenuRow {
-                width: parent.width
-                label: I18n.t("Switch to Advanced")
-                small: I18n.t("Every control in the bar")
-                onClicked: { bar.closeMenus(); bar.advancedRequested(); }
             }
         }
     }
@@ -672,26 +783,27 @@ Item {
             InlineMenu { menuId: "keys"; content: keysMenu }
 
             BarButton {
-                id: qualityButton
-                objectName: "simpleQualityButton"
-                glyph: "M18 20V10 M12 20V4 M6 20v-6"
-                label: I18n.t("Quality: %1").arg(bar.qualityName(bar.quality))
+                id: mouseButton
+                objectName: "simpleMouseButton"
+                glyph: "M12 3a5 5 0 0 1 5 5v8a5 5 0 0 1-10 0V8a5 5 0 0 1 5-5z M12 7v3"
+                glyphStroke: 2.2
+                label: I18n.t("Mouse")
                 caret: true
-                active: bar.menu === "quality"
-                onClicked: bar.toggleMenu("quality", qualityButton)
+                active: bar.menu === "mouse" || bar.gameMouseOn || bar.pointerLocked
+                onClicked: bar.toggleMenu("mouse", mouseButton)
             }
-            InlineMenu { menuId: "quality"; content: qualityMenu }
+            InlineMenu { menuId: "mouse"; content: mouseMenu }
 
             BarButton {
-                objectName: "simpleFullscreenButton"
-                iconOnly: true
-                glyphSize: 15
-                glyph: bar.fullScreen ? "M9 4h9a2 2 0 0 1 2 2v9 M4 9h11v11H4z"
-                                      : "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"
-                label: bar.fullScreen ? I18n.t("Exit full screen") : I18n.t("Full screen")
-                active: bar.fullScreen
-                onClicked: { bar.closeMenus(); bar.fullscreenToggled(); }
+                id: pictureButton
+                objectName: "simplePictureButton"
+                glyph: "M18 20V10 M12 20V4 M6 20v-6"
+                label: I18n.t("Picture")
+                caret: true
+                active: bar.menu === "picture"
+                onClicked: bar.toggleMenu("picture", pictureButton)
             }
+            InlineMenu { menuId: "picture"; content: pictureMenu }
 
             BarButton {
                 id: moreButton
@@ -707,6 +819,17 @@ Item {
             InlineMenu { menuId: "more"; content: moreMenu }
 
             Separator {}
+            // The window's buttons, as a title bar has them.
+            BarButton {
+                objectName: "simpleFullscreenButton"
+                caption: true
+                iconOnly: true
+                glyphSize: 14
+                glyphStroke: 1.6
+                glyph: bar.fullScreen ? "M8 8V5h11v11h-3 M5 8h11v11H5z" : "M5 5h14v14H5z"
+                label: bar.fullScreen ? I18n.t("Exit full screen") : I18n.t("Full screen")
+                onClicked: { bar.closeMenus(); bar.fullscreenToggled(); }
+            }
             Item {
                 // The list: End in the middle, a little apart.
                 width: endButton.width
@@ -715,13 +838,15 @@ Item {
                     id: endButton
                     objectName: "simpleEndButton"
                     y: bar.floating ? 4 : 0
-                    glyph: "M18 6L6 18 M6 6l12 12"
-                    glyphStroke: 2.8
+                    caption: true
+                    closing: true
+                    iconOnly: !bar.floating
+                    danger: bar.floating
                     glyphSize: 14
-                    label: I18n.t("End")
-                    danger: true
+                    glyphStroke: bar.floating ? 2.8 : 1.6
+                    glyph: "M6 6l12 12 M18 6L6 18"
+                    label: I18n.t("End the session")
                     onClicked: bar.endRequested()
-                    Accessible.name: I18n.t("End the session")
                 }
             }
         }
@@ -791,8 +916,8 @@ Item {
     Rectangle {
         id: popup
         visible: !bar.floating && bar.menu !== ""
-        readonly property real wanted: bar.menu === "quality" ? 320 : bar.menu === "more" ? 270 : 240
-        readonly property real pad: bar.menu === "quality" ? 10 : 6
+        readonly property real wanted: bar.menu === "keys" ? 240 : bar.sub === "quality" || bar.sub === "chroma" ? 320 : 290
+        readonly property real pad: 6
         width: wanted
         height: Math.min(popupLoader.height + 2 * pad, bar.height - 24)
         x: {
@@ -819,8 +944,8 @@ Item {
                 id: popupLoader
                 width: popup.width - 2 * popup.pad
                 active: popup.visible
-                sourceComponent: bar.menu === "keys" ? keysMenu : bar.menu === "quality" ? qualityMenu
-                               : bar.menu === "more" ? moreMenu : null
+                sourceComponent: bar.menu === "keys" ? keysMenu : bar.menu === "mouse" ? mouseMenu
+                               : bar.menu === "picture" ? pictureMenu : bar.menu === "more" ? moreMenu : null
             }
         }
     }

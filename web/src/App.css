@@ -5857,8 +5857,22 @@ select option:disabled { color: var(--text-subtle); }
   border-radius: 999px; background: var(--danger); color: #fff; font-size: 0.65rem; font-weight: 700; line-height: 16px; text-align: center;
 }
 .simple-icon { width: 32px; height: 32px; flex-shrink: 0; }
-.simple-end { background: var(--danger); color: #fff; font-weight: 600; }
-.simple-end:hover { background: #b91c1c; color: #fff; }
+/* The window's buttons (full screen, close), as a title bar has them: a thin
+   glyph on a wide button, the close one red under the pointer. In the round
+   button's list they are lines, the close one red. */
+.simple-caption { width: 40px; border-radius: 6px; color: var(--text-strong); }
+.simple-caption:hover { background: rgb(var(--ink-rgb) / 0.1); color: var(--text-strong); }
+.simple-caption.simple-end:hover { background: #e81123; color: #fff; }
+.simple-panel .simple-end { background: var(--danger); color: #fff; font-weight: 600; }
+.simple-panel .simple-end:hover { background: #b91c1c; color: #fff; }
+/* A setting's line (the choice taken, an arrow) and its choices in place. */
+.simple-settings { min-width: 290px; }
+.simple-setting-value { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--text-muted); font-size: 0.8rem; white-space: nowrap; }
+.simple-chevron { opacity: 0.7; flex-shrink: 0; }
+.simple-back { justify-content: flex-start; }
+.simple-back-title { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 0.78rem; }
+.simple-choices { display: flex; flex-direction: column; gap: 2px; }
+.simple-chosen .stream-submenu-label { font-weight: 600; }
 .simple-menu { min-width: 240px; }
 .simple-more { left: auto; right: 0; transform: none; min-width: 270px; }
 .simple-menu-title { padding: 4px 10px 6px; font-size: 0.78rem; color: var(--text-muted); }
@@ -5894,7 +5908,6 @@ select option:disabled { color: var(--text-subtle); }
   .simple-bar.place-top .simple-bar-link { display: none; }
   .simple-bar.place-top .simple-btn span:not(.chat-badge) { display: none; }
   .simple-bar.place-top .simple-btn { padding: 0 0.5rem; }
-  .simple-bar.place-top .simple-btn.simple-end span:not(.chat-badge) { display: inline; }
 }
 .simple-icon-label { display: none; }
 

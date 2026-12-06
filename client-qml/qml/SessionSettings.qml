@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // This device's settings for the stream, opened from the session menu
-// (LunarisMenuBar's gear): sound, clipboard and files, controllers (with
+// (the session bar's "Session settings…"): sound, clipboard and files, controllers (with
 // the tester), system shortcuts, the picture (display mode, statistics,
 // decoder). They apply right away and are kept in ViewPrefs (main.qml saves
 // them); the decoder is the menu bar's, which restarts the stream.

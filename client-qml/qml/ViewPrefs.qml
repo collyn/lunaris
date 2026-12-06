@@ -30,11 +30,11 @@ QtObject {
     // to photon at 60 Hz); in full screen it may tear. Linux only (main.qml
     // vsyncSwitchable): elsewhere the picture always waits for the screen.
     property bool vsync: false
-    // The session bar (the web client's streamBar.ts): "simple" (fewer,
-    // labelled buttons; the default) or "advanced" (every control), where the
-    // Simple one sits ("top" | "left" | "right" | "float": a round button),
-    // where that button is (fractions of the stream area), and whether the
-    // bar stays shown.
+    // The session bar (SimpleSessionBar.qml): where it sits ("top" | "left" |
+    // "right" | "float": a round button), where that button is (fractions
+    // of the stream area), and whether the bar stays shown. `barStyle` is
+    // what versions with a second, "advanced" bar kept: read and written
+    // back unchanged, used by nothing.
     property string barStyle: "simple"
     property string barPlace: "top"
     property real barSpotX: 0

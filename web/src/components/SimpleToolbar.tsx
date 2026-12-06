@@ -1,19 +1,34 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { t } from '../i18n';
 import { QUALITY_PRESETS, type QualityPreset } from '../quality';
-import { CONNECTION_PATHS, type ConnectionPath } from '../iceServers';
 import { BAR_PLACES, DRAG_SLOP_PX, menuSide, spotFromDrop, spotToPixels, type BarPlace, type FloatSpot } from '../streamBar';
 import { BrandMark } from './BrandMark';
 
-// The stream bar of the Simple mode (uiMode.ts): fewer, labelled buttons.
-// Everything the Advanced bar offers is still here: the rarer controls are
-// in "More", and the stream settings dialog has every detail. The icons are
-// the Advanced bar's own (StreamPlayer.tsx). It sits at the top, down the
-// left or right edge (icons only), or behind a round button that can be
-// dragged anywhere and opens the whole menu as a list (streamBar.ts).
+// The session bar: a few labelled buttons, each group of controls behind a
+// click (Special keys, Screen, Mouse, Picture, More). The one bar of a
+// session: every stream setting is a line of a menu that names the choice
+// taken, and a click lists the choices in place. The desktop app has the
+// same bar (client-qml/qml/SimpleSessionBar.qml): keep the two in step. It
+// sits at the top, down the left or right edge (icons only), or behind a
+// round button that can be dragged anywhere and opens the whole menu as a
+// list (streamBar.ts).
 
 export type DisplayChoice = { id: string; name: string; is_primary: boolean };
 export type KeyCombo = { id: string; label: string };
+export type SettingChoice = { value: string; label: string; small?: string; disabled?: boolean };
+/** A stream setting with a list of choices: a line of the Picture or the
+ *  Mouse menu. */
+export type BarSetting = {
+  id: string;
+  title: string;
+  /** The choice taken (a choice's `value`). */
+  current: string;
+  /** What the line says when it is not a choice's label. */
+  shown?: string;
+  choices: SettingChoice[];
+  pick: (value: string) => void;
+};
+const shownValue = (st: BarSetting) => st.shown ?? st.choices.find((c) => c.value === st.current)?.label ?? st.current;
 
 export interface SimpleToolbarProps {
   hostName: string;
@@ -30,9 +45,12 @@ export interface SimpleToolbarProps {
   onDisplay: (id: string) => void;
   quality: QualityPreset | 'custom';
   onQuality: (p: QualityPreset) => void;
+  /** The stream settings dialog (sound, clipboard, controllers, network…). */
   onDetails: () => void;
-  /** Which way the picture travels (Stream settings → Network); a change connects again. */
-  path?: { value: ConnectionPath; set: (p: ConnectionPath) => void };
+  /** The Picture menu's settings (resolution, frame rate, bitrate, codec…). */
+  picture: BarSetting[];
+  /** The Mouse menu's settings (queue limit, input protocol). */
+  mouse: BarSetting[];
   fullscreen: { can: boolean; on: boolean; toggle: () => void };
   sound: { on: boolean; toggle: () => void };
   pointerLock: { on: boolean; toggle: () => void };
@@ -49,8 +67,6 @@ export interface SimpleToolbarProps {
   /** Where the round button is (place "float"). */
   spot: FloatSpot;
   onSpot: (spot: FloatSpot) => void;
-  /** Switches to the Advanced bar (none: this page has one mode). */
-  onAdvanced?: () => void;
   onEnd: () => void;
 }
 
@@ -73,7 +89,13 @@ const Caret = () => (
   </svg>
 );
 
-type MenuId = 'keys' | 'display' | 'quality' | 'more' | null;
+const Chevron = ({ back }: { back?: boolean }) => (
+  <svg className="simple-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points={back ? '15 6 9 12 15 18' : '9 6 15 12 9 18'} />
+  </svg>
+);
+
+type MenuId = 'keys' | 'display' | 'mouse' | 'picture' | 'more' | null;
 
 const placeName = (pl: BarPlace) =>
   pl === 'top' ? t('Top') : pl === 'left' ? t('Left') : pl === 'right' ? t('Right') : t('Round button');
@@ -93,7 +115,10 @@ const FAB = 44;
 const FAB_MARGIN = 12;
 
 export function SimpleToolbar(p: SimpleToolbarProps) {
-  const [menu, setMenu] = useState<MenuId>(null);
+  const [menu, setMenuState] = useState<MenuId>(null);
+  // The setting whose choices the open menu lists in place of its lines.
+  const [sub, setSub] = useState<string | null>(null);
+  const setMenu = (next: MenuId | ((cur: MenuId) => MenuId)) => { setSub(null); setMenuState(next); };
   const [panelOpen, setPanelOpen] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
   const floating = p.place === 'float';
@@ -163,6 +188,48 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
       document.removeEventListener('keydown', onKey, true);
     };
   }, [menu, panelOpen]);
+
+  const qualitySetting: BarSetting = {
+    id: 'quality',
+    title: t('Picture quality'),
+    current: p.quality,
+    shown: qualityName(p.quality),
+    choices: QUALITY_PRESETS.map((q) => ({ value: q, label: q === 'auto' ? t('Automatic (recommended)') : qualityName(q), small: qualityHelp(q) })),
+    pick: (q) => p.onQuality(q as QualityPreset),
+  };
+  // A setting's line: its name and the choice taken; a click lists the choices.
+  const settingLine = (st: BarSetting) => (
+    <button key={st.id} type="button" role="menuitem" aria-haspopup="menu" className="stream-submenu-item simple-setting" data-setting={st.id} onClick={() => setSub(st.id)}>
+      <span className="stream-submenu-label">{st.title}</span>
+      <span className="simple-setting-value">{shownValue(st)}<Chevron /></span>
+    </button>
+  );
+  // The choices of the setting opened, or null for the menu's lines. A
+  // choice goes back to the lines, which name it; the menu stays open.
+  const choiceList = (list: BarSetting[]) => {
+    const st = list.find((x) => x.id === sub);
+    if (!st) return null;
+    return (
+      <>
+        <button type="button" className="stream-submenu-item simple-back" onClick={() => setSub(null)} aria-label={t('Back')}>
+          <span className="simple-back-title"><Chevron back />{st.title}</span>
+        </button>
+        <div role="radiogroup" aria-label={st.title} className="simple-choices">
+          {st.choices.map((c) => {
+            const on = c.value === st.current;
+            return (
+              <button key={c.value} type="button" role="radio" aria-checked={on} disabled={c.disabled} className={`stream-submenu-item${on ? ' simple-chosen' : ''}`}
+                data-choice={c.value} onClick={() => { st.pick(c.value); setSub(null); }}>
+                <span className="stream-submenu-label">{c.label}{c.small && <small>{c.small}</small>}</span>
+                {on && <span className="simple-check" aria-hidden="true">✓</span>}
+              </button>
+            );
+          })}
+        </div>
+      </>
+    );
+  };
+  const pictureSettings = [qualitySetting, ...p.picture];
 
   const word = linkWord(p.ping);
   const displayIndex = Math.max(0, p.displays.findIndex((d) => d.id === p.activeDisplay || (p.activeDisplay === 'default' && d.is_primary)));
@@ -240,66 +307,65 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
       )}
 
       <div className="stream-menu-wrap">
-        <button type="button" className={`simple-btn${menu === 'quality' ? ' active' : ''}`} onClick={() => toggle('quality')} aria-haspopup="dialog" aria-expanded={menu === 'quality'} aria-label={t('Quality: %1', qualityName(p.quality))} title={t('Quality: %1', qualityName(p.quality))}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-            <line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" />
+        <button type="button" className={`simple-btn${menu === 'mouse' || p.pointerLock.on || p.gameMouse?.on ? ' active' : ''}`} onClick={() => toggle('mouse')} aria-haspopup="menu" aria-expanded={menu === 'mouse'} aria-label={t('Mouse')} title={t('Mouse')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="7" y="3" width="10" height="18" rx="5" /><path d="M12 7v3" />
           </svg>
-          <span>{t('Quality: %1', qualityName(p.quality))}</span>
+          <span>{t('Mouse')}</span>
           <Caret />
         </button>
-        {menu === 'quality' && (
-          <div className="stream-submenu simple-menu simple-quality" role="dialog" aria-label={t('Picture quality')}>
-            <div className="simple-menu-title">{t('Picture quality')}</div>
-            <div role="radiogroup" aria-label={t('Picture quality')} className="simple-quality-list">
-              {QUALITY_PRESETS.map((q) => (
-                <button key={q} type="button" role="radio" aria-checked={p.quality === q} className={`simple-quality-option${p.quality === q ? ' on' : ''}`}
-                  onClick={() => { p.onQuality(q); close(); }}>
-                  <span className="simple-radio" aria-hidden="true" />
-                  <span className="stream-submenu-label">
-                    <span className="simple-quality-name">{q === 'auto' ? t('Automatic (recommended)') : qualityName(q)}</span>
-                    <small>{qualityHelp(q)}</small>
-                  </span>
-                </button>
-              ))}
-            </div>
-            {p.path && (
+        {menu === 'mouse' && (
+          <div className="stream-submenu simple-menu simple-settings" role="menu" aria-label={t('Mouse')}>
+            {choiceList(p.mouse) ?? (
               <>
-                <div className="simple-menu-title">{t('Connection path')}</div>
-                <div role="radiogroup" aria-label={t('Connection path')} className="simple-quality-list">
-                  {CONNECTION_PATHS.map((c) => (
-                    <button key={c.value} type="button" role="radio" aria-checked={p.path!.value === c.value} className={`simple-quality-option${p.path!.value === c.value ? ' on' : ''}`}
-                      onClick={() => { p.path!.set(c.value); close(); }}>
-                      <span className="simple-radio" aria-hidden="true" />
-                      <span className="stream-submenu-label">
-                        <span className="simple-quality-name">{t(c.label)}</span>
-                        <small>{t(c.hint)}</small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                <button type="button" role="menuitemcheckbox" aria-checked={p.pointerLock.on} className="stream-submenu-item" onClick={() => { close(); p.pointerLock.toggle(); }}>
+                  <span className="stream-submenu-label">{t('Lock the pointer')}<small>{t('For games: hold Esc to release it')}</small></span>
+                  <span className={`stream-submenu-switch ${p.pointerLock.on ? 'on' : ''}`} />
+                </button>
+                {p.gameMouse && (
+                  <button type="button" role="menuitemcheckbox" aria-checked={p.gameMouse.on} className="stream-submenu-item" disabled={!p.gameMouse.available}
+                    title={p.gameMouse.why} onClick={p.gameMouse.toggle}>
+                    <span className="stream-submenu-label">{t('Game mouse')}<small>{p.gameMouse.why ?? t('For games with an anti-cheat')}</small></span>
+                    <span className={`stream-submenu-switch ${p.gameMouse.on ? 'on' : ''}`} />
+                  </button>
+                )}
+                <button type="button" role="menuitemcheckbox" aria-checked={p.localCursor.on} className="stream-submenu-item" onClick={p.localCursor.toggle}>
+                  <span className="stream-submenu-label">{t('Local cursor')}</span>
+                  <span className={`stream-submenu-switch ${p.localCursor.on ? 'on' : ''}`} />
+                </button>
+                {p.mouse.length > 0 && <div className="simple-menu-sep" role="separator" />}
+                {p.mouse.map(settingLine)}
               </>
             )}
-            <button type="button" className="simple-link" onClick={() => { close(); p.onDetails(); }}>{t('Detailed settings (resolution, frame rate, codec…)')}</button>
           </div>
         )}
       </div>
 
-      {p.fullscreen.can && (
-        <button type="button" className={`stream-action-btn simple-icon${p.fullscreen.on ? ' active' : ''}`} onClick={p.fullscreen.toggle}
-          title={p.fullscreen.on ? t('Exit full screen') : t('Full screen')} aria-label={p.fullscreen.on ? t('Exit full screen') : t('Full screen')}>
-          {p.fullscreen.on ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-              <rect x="4" y="4" width="16" height="16" rx="2" />
-              <rect x="9" y="9" width="11" height="11" rx="2" fill="var(--bg-primary)" style={{ opacity: 0.8 }} />
-            </svg>
-          ) : (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            </svg>
-          )}
-          <span className="simple-icon-label">{p.fullscreen.on ? t('Exit full screen') : t('Full screen')}</span>
+      <div className="stream-menu-wrap">
+        <button type="button" className={`simple-btn${menu === 'picture' ? ' active' : ''}`} onClick={() => toggle('picture')} aria-haspopup="menu" aria-expanded={menu === 'picture'} aria-label={t('Picture')} title={t('Picture')}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+            <line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" />
+          </svg>
+          <span>{t('Picture')}</span>
+          <Caret />
         </button>
-      )}
+        {menu === 'picture' && (
+          <div className="stream-submenu simple-menu simple-settings" role="menu" aria-label={t('Picture')}>
+            {choiceList(pictureSettings) ?? (
+              <>
+                {settingLine(qualitySetting)}
+                <div className="simple-menu-sep" role="separator" />
+                {p.picture.map(settingLine)}
+                <div className="simple-menu-sep" role="separator" />
+                <button type="button" role="menuitemcheckbox" aria-checked={p.stats.on} className="stream-submenu-item" onClick={p.stats.toggle}>
+                  <span className="stream-submenu-label">{t('Connection details')}</span>
+                  <span className={`stream-submenu-switch ${p.stats.on ? 'on' : ''}`} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="stream-menu-wrap">
         <button type="button" className={`stream-action-btn simple-icon${menu === 'more' ? ' active' : ''}`} onClick={() => toggle('more')}
@@ -326,25 +392,6 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
             <button type="button" role="menuitemcheckbox" aria-checked={p.sound.on} className="stream-submenu-item" onClick={p.sound.toggle}>
               <span className="stream-submenu-label">{t('Sound')}</span>
               <span className={`stream-submenu-switch ${p.sound.on ? 'on' : ''}`} />
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={p.pointerLock.on} className="stream-submenu-item" onClick={() => { close(); p.pointerLock.toggle(); }}>
-              <span className="stream-submenu-label">{t('Lock the pointer')}<small>{t('For games: hold Esc to release it')}</small></span>
-              <span className={`stream-submenu-switch ${p.pointerLock.on ? 'on' : ''}`} />
-            </button>
-            <button type="button" role="menuitemcheckbox" aria-checked={p.localCursor.on} className="stream-submenu-item" onClick={p.localCursor.toggle}>
-              <span className="stream-submenu-label">{t('Local cursor')}</span>
-              <span className={`stream-submenu-switch ${p.localCursor.on ? 'on' : ''}`} />
-            </button>
-            {p.gameMouse && (
-              <button type="button" role="menuitemcheckbox" aria-checked={p.gameMouse.on} className="stream-submenu-item" disabled={!p.gameMouse.available}
-                title={p.gameMouse.why} onClick={p.gameMouse.toggle}>
-                <span className="stream-submenu-label">{t('Game mouse')}{p.gameMouse.why && <small>{p.gameMouse.why}</small>}</span>
-                <span className={`stream-submenu-switch ${p.gameMouse.on ? 'on' : ''}`} />
-              </button>
-            )}
-            <button type="button" role="menuitemcheckbox" aria-checked={p.stats.on} className="stream-submenu-item" onClick={p.stats.toggle}>
-              <span className="stream-submenu-label">{t('Connection details')}</span>
-              <span className={`stream-submenu-switch ${p.stats.on ? 'on' : ''}`} />
             </button>
             {!floating && (
               <button type="button" role="menuitemcheckbox" aria-checked={p.pinned.on} className="stream-submenu-item" onClick={p.pinned.toggle}>
@@ -382,22 +429,24 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                 <span className="stream-submenu-label">{t('Hide this bar')}</span>
               </button>
             )}
-            {p.onAdvanced && (
-              <>
-                <div className="simple-menu-sep" role="separator" />
-                <button type="button" role="menuitem" className="stream-submenu-item" onClick={() => { close(); p.onAdvanced?.(); }}>
-                  <span className="stream-submenu-label">{t('Switch to Advanced')}<small>{t('Every control in the bar')}</small></span>
-                </button>
-              </>
-            )}
           </div>
         )}
       </div>
 
       <span className="stream-menu-separator" />
-      <button type="button" className="simple-btn simple-end" onClick={p.onEnd} aria-label={t('End the session')}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg>
-        <span>{t('End')}</span>
+      {/* The window's buttons, as a title bar has them. */}
+      {p.fullscreen.can && (
+        <button type="button" className="stream-action-btn simple-icon simple-caption" onClick={p.fullscreen.toggle}
+          title={p.fullscreen.on ? t('Exit full screen') : t('Full screen')} aria-label={p.fullscreen.on ? t('Exit full screen') : t('Full screen')} aria-pressed={p.fullscreen.on}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+            {p.fullscreen.on ? <path d="M8 8V5h11v11h-3M5 8h11v11H5z" /> : <path d="M5 5h14v14H5z" />}
+          </svg>
+          <span className="simple-icon-label">{p.fullscreen.on ? t('Exit full screen') : t('Full screen')}</span>
+        </button>
+      )}
+      <button type="button" className="stream-action-btn simple-icon simple-caption simple-end" onClick={p.onEnd} title={t('End the session')} aria-label={t('End the session')}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        <span className="simple-icon-label">{t('End the session')}</span>
       </button>
     </>
   );

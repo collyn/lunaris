@@ -6,7 +6,7 @@
     <file>ViewPrefs.qml</file>
     <file>StreamOptions.qml</file>
     <file>main.qml</file>
-    <file>LunarisMenuBar.qml</file>
+    <file>StreamSettings.qml</file>
     <file>SimpleSessionBar.qml</file>
     <file>ChatPanel.qml</file>
     <file>LunarisComboBox.qml</file>

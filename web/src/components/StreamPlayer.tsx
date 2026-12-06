@@ -184,8 +184,6 @@ interface StreamPlayerProps {
   guest?: boolean;
   /** An administrator: may restart the computer (server/src/host_restart.rs). */
   isAdmin?: boolean;
-  /** Always the Simple bar, with no way to the Advanced one (guests). */
-  simple?: boolean;
   /** A guest who may only watch: no keys to send. */
   viewOnly?: boolean;
 }
@@ -241,7 +239,6 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   windowsHost,
   guest,
   isAdmin,
-  simple,
   viewOnly,
 }) => {
   // The files of what is shown can be offered (a computer of another type
@@ -370,22 +367,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // Settings States: this computer's own (streamPrefs.ts), else this
   // browser's defaults. Changes made in the session are kept for this computer.
   const prefsKey = sourceId ? sourcePrefsKey(hostId, sourceId) : hostPrefsKey(hostId);
-  // The session bar: Simple unless this browser chose the Advanced one, and
-  // where it sits (streamBar.ts).
+  // The session bar (SimpleToolbar.tsx) and where it sits (streamBar.ts).
   const [bar, setBarState] = useState<StreamBar>(() => readStreamBar(localStorage));
   const setBar = (change: Partial<StreamBar>) => setBarState((cur) => {
     const next = { ...cur, ...change };
     saveStreamBar(localStorage, next);
     return next;
   });
-  const barSimple = !!simple || bar.style === 'simple';
-  // The Advanced bar has one place: the top.
-  const barPlace = barSimple ? bar.place : 'top';
+  const barPlace = bar.place;
   const [initialPrefs] = useState(() => {
     const prefs = prefsFor(localStorage, prefsKey);
-    // Simple mode, nothing chosen yet: start at Automatic (quality.ts), from
+    // Nothing chosen yet: start at Automatic (quality.ts), from
     // this screen (the remote one is not known yet).
-    if (barSimple && qualityUntouched(localStorage, prefsKey)) {
+    if (qualityUntouched(localStorage, prefsKey)) {
       const dpr = window.devicePixelRatio || 1;
       const auto = qualitySettings('auto', {
         hostWidth: 0,
@@ -993,25 +987,6 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [, setIsWebTransportConnected] = useState<boolean>(false);
   const headerTimeoutRef = useRef<any | null>(null);
   const headerBarRef = useRef<HTMLDivElement | null>(null);
-  // A <select> is as wide as its longest option, and Firefox's options are wide
-  // (long display names, "WebTransport"...). Size each toolbar select to the
-  // text it currently shows instead, so they look the same in every browser.
-  useLayoutEffect(() => {
-    const bar = headerBarRef.current;
-    if (!bar) return;
-    const ctx = document.createElement('canvas').getContext('2d');
-    if (!ctx) return;
-    bar.querySelectorAll<HTMLSelectElement>('select.stream-select').forEach((sel) => {
-      const cs = getComputedStyle(sel);
-      ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-      const text = sel.selectedOptions[0]?.text ?? '';
-      const extra = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
-        + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
-      const width = `${Math.ceil(ctx.measureText(text).width + extra) + 2}px`;
-      if (sel.style.width !== width) sel.style.width = width;
-    });
-  });
-
   // Stats State
   const [stats, setStats] = useState<{
     iceState: string;
@@ -3403,23 +3378,6 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     return () => window.clearInterval(timer);
   }, [status, gameMouseActive, gameMouse, sourceId]);
 
-  // The pointer menu in the stream bar closes on a click elsewhere or Esc.
-  const [pointerMenuOpen, setPointerMenuOpen] = useState(false);
-  const pointerMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!pointerMenuOpen) return;
-    const onDown = (e: PointerEvent) => {
-      if (!pointerMenuRef.current?.contains(e.target as Node)) setPointerMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPointerMenuOpen(false); };
-    document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('keydown', onKey, true);
-    };
-  }, [pointerMenuOpen]);
-  useEffect(() => { if (!isHeaderVisible) setPointerMenuOpen(false); }, [isHeaderVisible]);
 
   const togglePointerLock = () => {
     if (!videoRef.current) return;
@@ -4893,7 +4851,6 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }
         }}
       >
-        {barSimple ? (
           <SimpleToolbar
             hostName={hostName}
             ping={stats.ping}
@@ -4911,7 +4868,58 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             quality={currentQuality()}
             onQuality={applyQuality}
             onDetails={() => setShowSettingsModal(true)}
-            path={viewOnly ? undefined : { value: connectionPathPref, set: viewerSettings.setConnectionPath }}
+            picture={[
+              {
+                id: 'res', title: t('Resolution'), current: String(activeResolution),
+                choices: [{ value: NATIVE_RESOLUTION, label: t('Native') }, ...RESOLUTIONS.map((r) => ({ value: r.value, label: r.label, small: r.value.replace('x', ' × ') }))],
+                pick: (v) => updateSetting('res', v),
+              },
+              {
+                id: 'fps', title: t('Frame rate'), current: String(activeFps), shown: `${activeFps} FPS`,
+                choices: [240, 144, 120, 90, 75, 60, 30].map((f) => ({ value: String(f), label: `${f} FPS` })),
+                pick: (v) => updateSetting('fps', v),
+              },
+              {
+                id: 'bitrate', title: t('Bitrate'), current: String(activeBitrate), shown: `${+(activeBitrate / 1000).toFixed(1)} Mbps`,
+                choices: BITRATES.map((b) => ({ value: String(b), label: bitrateLabel(b) })),
+                pick: (v) => updateSetting('bitrate', v),
+              },
+              {
+                id: 'codec', title: t('Codec'), current: activeCodec,
+                choices: [
+                  { value: 'auto', label: `Auto (${resolvedActiveCodec.toUpperCase()})` },
+                  { value: 'h264', label: 'H.264', disabled: !supportedCodecs.h264 },
+                  { value: 'h265', label: 'H.265', disabled: !supportedCodecs.h265 },
+                  { value: 'av1', label: 'AV1', disabled: !supportedCodecs.av1 },
+                ],
+                pick: (v) => updateSetting('codec', v),
+              },
+              {
+                id: 'chroma', title: t('Chroma'), current: activeChroma,
+                choices: CHROMAS.map((c) => ({ value: c.value, label: c.label, small: c.value === '444' ? t('4:4:4 keeps coloured text sharp. H.264 only; the remote computer needs an NVIDIA GPU (on Linux also the CPU can do it). Otherwise it sends 4:2:0.') : undefined })),
+                pick: (v) => updateSetting('chroma', v),
+              },
+              ...(viewOnly ? [] : [{
+                id: 'path', title: t('Connection path'), current: connectionPathPref,
+                choices: CONNECTION_PATHS.map((c) => ({ value: c.value, label: t(c.label), small: t(c.hint) })),
+                pick: (v: string) => viewerSettings.setConnectionPath(v as ConnectionPath),
+              }]),
+            ]}
+            mouse={viewOnly ? [] : [
+              {
+                id: 'mouseQueueLimit', title: t('Mouse queue limit'), current: String(mouseQueueLimit),
+                choices: [0, 64, 256, 1024, 4096, 16384].map((q) => ({ value: String(q), label: q === 16384 ? '16 KB' : `${q} B` })),
+                pick: (v) => updateSetting('mouseQueueLimit', v),
+              },
+              {
+                id: 'inputProtocol', title: t('Input protocol'), current: activeInputProtocol,
+                choices: [
+                  { value: 'webrtc', label: 'WebRTC' },
+                  { value: 'webtransport', label: 'WebTransport', disabled: typeof (window as any).WebTransport === 'undefined' },
+                ],
+                pick: (v) => updateSetting('inputProtocol', v),
+              },
+            ]}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
@@ -4930,401 +4938,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             onPlace={(place) => { setBar({ place }); setIsHeaderVisible(true); }}
             spot={bar.spot}
             onSpot={(spot) => setBar({ spot })}
-            onAdvanced={simple ? undefined : () => { setBar({ style: 'advanced' }); setIsHeaderVisible(true); }}
             onEnd={leaveSession}
           />
-        ) : (<>
-        <button onClick={leaveSession} className="stream-action-btn" title={t('Leave the session')} style={{ marginRight: '0.25rem' }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <polyline points="15 18 9 12 15 6" />
-          </svg>
-        </button>
-
-        {/* Resolution Dropdown */}
-        <select
-          value={activeResolution}
-          onChange={(e) => updateSetting('res', e.target.value)}
-          className="stream-select"
-          title={t('Resolution')}
-        >
-          <option value={NATIVE_RESOLUTION}>{t('Native')}</option>
-          {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-        </select>
-
-        {/* FPS Dropdown */}
-        <select
-          value={activeFps}
-          onChange={(e) => updateSetting('fps', e.target.value)}
-          className="stream-select"
-          title={t('Frame rate')}
-        >
-          <option value={240}>240 FPS</option>
-          <option value={144}>144 FPS</option>
-          <option value={120}>120 FPS</option>
-          <option value={90}>90 FPS</option>
-          <option value={75}>75 FPS</option>
-          <option value={60}>60 FPS</option>
-          <option value={30}>30 FPS</option>
-        </select>
-
-        {/* Bitrate Dropdown */}
-        <select
-          value={activeBitrate}
-          onChange={(e) => updateSetting('bitrate', e.target.value)}
-          className="stream-select"
-          title={t('Bitrate')}
-        >
-          {BITRATES.map(b => <option key={b} value={b}>{bitrateLabel(b)}</option>)}
-          {!BITRATES.includes(activeBitrate) && (
-            <option value={activeBitrate}>{(activeBitrate / 1000).toFixed(1)} Mbps</option>
-          )}
-        </select>
-
-        {/* Codec Dropdown */}
-        <select
-          value={activeCodec}
-          onChange={(e) => updateSetting('codec', e.target.value)}
-          className="stream-select"
-          title={`Video Codec${activeCodec === 'auto' ? ` (Auto → ${resolvedActiveCodec.toUpperCase()})` : ''}`}
-        >
-          <option value="auto">Auto ({resolvedActiveCodec.toUpperCase()})</option>
-          <option value="h264" disabled={!supportedCodecs.h264}>H264</option>
-          <option value="h265" disabled={!supportedCodecs.h265}>H265</option>
-          <option value="av1" disabled={!supportedCodecs.av1}>AV1</option>
-        </select>
-
-        {/* Chroma Dropdown (4:4:4 is H.264 only, like the desktop app) */}
-        <select
-          value={activeChroma}
-          onChange={(e) => updateSetting('chroma', e.target.value)}
-          className="stream-select"
-          title="Chroma (4:4:4: sharp coloured text, H.264 only)"
-        >
-          {CHROMAS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-        </select>
-
-        {/* Mouse Queue Limit Dropdown */}
-        <select
-          value={mouseQueueLimit}
-          onChange={(e) => updateSetting('mouseQueueLimit', e.target.value)}
-          className="stream-select"
-          title={t('Mouse queue limit')}
-        >
-          <option value={0}>0 B</option>
-          <option value={64}>64 B</option>
-          <option value={256}>256 B</option>
-          <option value={1024}>1024 B</option>
-          <option value={4096}>4096 B</option>
-          <option value={16384}>16 KB</option>
-        </select>
-
-        {/* Connection path (Stream settings → Network) */}
-        <select
-          value={connectionPathPref}
-          onChange={(e) => viewerSettings.setConnectionPath(e.target.value as ConnectionPath)}
-          className="stream-select"
-          title={t('Connection path')}
-        >
-          {CONNECTION_PATHS.map(c => <option key={c.value} value={c.value}>{t(c.label)}</option>)}
-        </select>
-
-        {/* Input Protocol Dropdown */}
-        <select
-          value={activeInputProtocol}
-          onChange={(e) => updateSetting('inputProtocol', e.target.value)}
-          className="stream-select"
-          title={t('Input protocol')}
-        >
-          <option value="webrtc">WebRTC</option>
-          <option value="webtransport" disabled={typeof (window as any).WebTransport === 'undefined'}>
-            WebTransport
-          </option>
-        </select>
-
-        {/* Display Dropdown */}
-        <select
-          value={activeDisplay}
-          onChange={(e) => updateSetting('display', e.target.value)}
-          className="stream-select"
-          title={t('Screen')}
-        >
-          <option value="default">Display</option>
-          {availableDisplays.map(d => (
-            <option key={d.id} value={d.id} title={`${d.name} (${d.width}x${d.height})`}>
-              {d.name}{d.is_primary ? ' ★' : ''}
-            </option>
-          ))}
-        </select>
-
-        {/* Key combinations the browser or this computer takes before the
-            page sees them (Alt+Tab, Ctrl+W...): pressed on the remote computer. */}
-        <select
-          value=""
-          onChange={(e) => {
-            const combo = KEY_COMBOS.find((c) => c.id === e.target.value);
-            if (combo) for (const [vk, isDown] of comboStrokes(combo.keys)) sendRawKeyEvent(vk, isDown, 0);
-            e.currentTarget.blur();
-          }}
-          className="stream-select"
-          title={t('Send a key combination')}
-          aria-label={t('Send a key combination')}
-        >
-          <option value="">{t('Send keys')}</option>
-          {combosFor(agentHostOs).map((combo) => (
-            <option key={combo.id} value={combo.id}>{combo.id === 'win' ? t('Windows key (Super)') : combo.label}</option>
-          ))}
-        </select>
-
-        {/* Restart the computer or its agent, then connect again (restartWait.ts). */}
-        {!sourceId && !guest && isAdmin && (
-          <select
-            value=""
-            onChange={(e) => {
-              const what = e.target.value as RestartWhat | '';
-              e.currentTarget.blur();
-              if (what) void askRestart(what);
-            }}
-            className="stream-select"
-            title={t('Restart the computer or its agent')}
-            aria-label={t('Restart the computer or its agent')}
-            disabled={restartWaiting}
-          >
-            <option value="">{t('Power')}</option>
-            <option value="computer">{t('Restart the computer')}</option>
-            <option value="agent">{t('Restart only the agent')}</option>
-          </select>
-        )}
-        {restartNote && <span className="stream-restart-note" role="status">{restartNote}</span>}
-
-        {/* Separator */}
-        <div className="stream-menu-separator"></div>
-
-        {/* Pointer Lock Action */}
-        <button 
-          onClick={togglePointerLock}
-          className={`stream-action-btn ${isPointerLocked ? 'active' : ''}`}
-          title={isPointerLocked ? t('Release the pointer (hold Esc)') : "Lock Pointer"}
-        >
-          {isPointerLocked ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-            </svg>
-          ) : (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 9.9-1" />
-            </svg>
-          )}
-        </button>
-
-        {/* Pointer menu: the local cursor and, with a Windows computer, the game mouse */}
-        <div className="stream-menu-wrap" ref={pointerMenuRef}>
-          <button
-            onClick={() => setPointerMenuOpen((o) => !o)}
-            className={`stream-action-btn stream-menu-trigger ${!hideLocalCursor || gameMouseActive ? 'active' : ''} ${pointerMenuOpen ? 'open' : ''}`}
-            title={t('Pointer')}
-            aria-label={t('Pointer')}
-            aria-haspopup="menu"
-            aria-expanded={pointerMenuOpen}
-          >
-            {gameMouseActive ? (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <rect x="6" y="2" width="12" height="20" rx="6" />
-                <line x1="12" y1="6" x2="12" y2="10" />
-              </svg>
-            ) : hideLocalCursor ? (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" opacity="0.4">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-                <line x1="1" y1="1" x2="23" y2="23" />
-              </svg>
-            ) : (
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            )}
-            <svg className="stream-menu-caret" width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4">
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
-          {pointerMenuOpen && (
-            <div className="stream-submenu" role="menu">
-              <button
-                role="menuitemcheckbox"
-                aria-checked={!hideLocalCursor}
-                className="stream-submenu-item"
-                onClick={() => {
-                  const newValue = !hideLocalCursor;
-                  setHideLocalCursor(newValue);
-                  localStorage.setItem('lunaris_stream_hide_cursor', String(newValue));
-                }}
-              >
-                <span className="stream-submenu-label">{t('Local cursor')}</span>
-                <span className={`stream-submenu-switch ${!hideLocalCursor ? 'on' : ''}`} />
-              </button>
-              {windowsHost && !sourceId && (
-                <button
-                  role="menuitemcheckbox"
-                  aria-checked={gameMouseActive}
-                  className="stream-submenu-item"
-                  disabled={gameMouse !== 'usbip'}
-                  title={gameMouse === 'usbip' ? undefined : gameMouse === 'none'
-                    ? t('Needs usbip-win2 on the remote computer: install it there and restart its agent.')
-                    : t('Needs agent 0.7.8 or newer on the remote computer.')}
-                  onClick={() => setGameMouseOn(!gameMouseOn)}
-                >
-                  <span className="stream-submenu-label">
-                    {t('Game mouse')}
-                    {gameMouse !== 'usbip' && <small>{gameMouse === 'none' ? t('Needs usbip-win2') : t('Needs a newer agent')}</small>}
-                  </span>
-                  <span className={`stream-submenu-switch ${gameMouseActive ? 'on' : ''}`} />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Stats Action */}
-        <button 
-          onClick={() => {
-            const newValue = !showStats;
-            setShowStats(newValue);
-            localStorage.setItem('lunaris_show_stats', String(newValue));
-          }}
-          className={`stream-action-btn ${showStats ? 'active' : ''}`}
-          title={showStats ? "Hide Stats" : "Show Stats"}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <line x1="18" y1="20" x2="18" y2="10" />
-            <line x1="12" y1="20" x2="12" y2="4" />
-            <line x1="6" y1="20" x2="6" y2="14" />
-          </svg>
-        </button>
-
-        {/* Pin Header Action */}
-        <button 
-          onClick={() => {
-            const newValue = !isHeaderPinned;
-            setIsHeaderPinned(newValue);
-            localStorage.setItem('lunaris_header_pinned', String(newValue));
-          }}
-          className={`stream-action-btn ${isHeaderPinned ? 'active' : ''}`}
-          title={isHeaderPinned ? "Unlock menu (auto-hide)" : "Lock menu (always visible)"}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <line x1="12" y1="17" x2="12" y2="22" />
-            <path d="M5 12h14" />
-            <path d="M19 5H5v3l3 4h8l3-4z" />
-          </svg>
-        </button>
-
-        {/* Mute/Unmute Action */}
-        <button 
-          onClick={() => {
-            const newValue = !isMuted;
-            setIsMuted(newValue);
-            localStorage.setItem('lunaris_stream_muted', String(newValue));
-          }}
-          className={`stream-action-btn ${!isMuted ? 'active' : ''}`}
-          title={isMuted ? t('Sound off') : t('Sound on')} aria-label={isMuted ? t('Sound off') : t('Sound on')}
-        >
-          {isMuted ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <path d="M11 5L6 9H2v6h4l5 4V5z" fill="none" />
-              <line x1="22" y1="9" x2="16" y2="15" />
-              <line x1="16" y1="9" x2="22" y2="15" />
-            </svg>
-          ) : (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <path d="M11 5L6 9H2v6h4l5 4V5z" fill="none" />
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07" />
-            </svg>
-          )}
-        </button>
-
-        {/* Fullscreen/Maximize Action */}
-        {canFullscreen() && <button 
-          onClick={toggleFullscreen}
-          className={`stream-action-btn ${isFullscreen ? 'active' : ''}`}
-          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
-        >
-          {isFullscreen ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <rect x="4" y="4" width="16" height="16" rx="2" />
-              <rect x="9" y="9" width="11" height="11" rx="2" fill="var(--bg-primary)" style={{ opacity: 0.8 }} />
-            </svg>
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            </svg>
-          )}
-        </button>}
-
-        {/* Chat with the computer and everyone watching it; files go through it */}
-        {chatOffered && (
-          <button
-            onClick={() => (chatOpen ? setChatOpen(false) : openChat())}
-            className={`stream-action-btn${chatOpen ? ' active' : ''}`}
-            style={{ position: 'relative' }}
-            title={t('Chat and files (or drop files on the stream)')}
-            aria-label={chatUnread ? t('Chat and files, %1 new', chatUnread) : t('Chat and files')}
-            aria-pressed={chatOpen}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z" />
-            </svg>
-            {chatUnread > 0 && <span className="chat-badge" aria-hidden="true">{chatUnread > 9 ? '9+' : chatUnread}</span>}
-          </button>
-        )}
-
-        {/* Send files to the remote computer (a source has no chat) */}
-        <button
-          style={filesOffered && !chatOffered ? undefined : { display: 'none' }}
-          onClick={() => fileTransfer ? setFileManager({}) : showShareToast(t('File transfer is turned off in Settings'))}
-          className="stream-action-btn"
-          title={t('Files on the remote computer (or drop files on the stream)')}
-          aria-label={t('Files on the remote computer')}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4" />
-          </svg>
-        </button>
-
-        {/* Settings Desktop Action */}
-        <button 
-          onClick={() => {
-            setShowSettingsModal(prev => !prev);
-          }}
-          className={`stream-action-btn ${showSettingsModal ? 'active' : ''}`}
-          title={t('Stream settings')}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
-
-        {/* Collapse Header Action */}
-        <button 
-          onClick={() => {
-            setIsHeaderVisible(false);
-            if (headerTimeoutRef.current) {
-              clearTimeout(headerTimeoutRef.current);
-            }
-          }}
-          className="stream-action-btn"
-          title={t('Collapse the bar')}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <polyline points="18 15 12 9 6 15" />
-          </svg>
-        </button>
-        <button type="button" className="stream-mode-btn" onClick={() => setBar({ style: 'simple' })} title={t('Fewer, labelled buttons')}>
-          {t('Simple')}
-        </button>
-        </>)}
       </div>
 
       {/* Main Stream Area */}

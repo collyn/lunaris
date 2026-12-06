@@ -178,7 +178,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/keyboard_grab.cpp");
     println!("cargo:rerun-if-changed=src/video_helper.h");
     println!("cargo:rerun-if-changed=qml/main.qml");
-    println!("cargo:rerun-if-changed=qml/LunarisMenuBar.qml");
     println!("cargo:rerun-if-changed=qml/resources.qrc");
     // Every QML file is compiled into the resources.
     println!("cargo:rerun-if-changed=qml");

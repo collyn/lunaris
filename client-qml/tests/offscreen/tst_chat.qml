@@ -184,12 +184,5 @@ Item {
             compare(chat.dirName("/a.txt"), "/");
             compare(chat.dirName("C:\\a.txt"), "C:\\");
         }
-
-        function test_the_advanced_bar_has_the_button_too() {
-            bar.advancedRequested();
-            wait(400);
-            click("chatButton");
-            verify(chat.visible);
-        }
     }
 }

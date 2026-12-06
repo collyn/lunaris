@@ -1,6 +1,6 @@
-// The session bar: which one (Simple or Advanced) and where it sits. Its own
-// choice, apart from the page's Simple / Advanced mode (uiMode.ts): the
-// Simple bar is the default for everyone. Pure (tests: tests/streamBar.test.ts).
+// The session bar (SimpleToolbar.tsx): where it sits. `style` is what
+// versions with a second, "advanced" bar kept: read and written back
+// unchanged, used by nothing. Pure (tests: tests/streamBar.test.ts).
 
 import type { KeyValue } from './streamPrefs.ts';
 

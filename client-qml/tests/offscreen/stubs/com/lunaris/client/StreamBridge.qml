@@ -37,7 +37,7 @@ StubBridge {
     // The stream settings asked for, newest last: { res, fps, codec, bitrate, queueLimit, renderBackend, inputProtocol }.
     property var configs: []
     function updateStreamConfigWithBackend(res, fps, codec, bitrate, queueLimit, disableCuda, renderBackend, inputProtocol) {
-        stub.configs = stub.configs.concat([{ res: res, fps: fps, codec: codec, bitrate: bitrate, queueLimit: queueLimit, renderBackend: renderBackend, inputProtocol: inputProtocol }]);
+        stub.configs = stub.configs.concat([{ res: res, fps: fps, codec: codec, bitrate: bitrate, queueLimit: queueLimit, disableCuda: disableCuda, renderBackend: renderBackend, inputProtocol: inputProtocol }]);
     }
     function pollStats() {}
     function pollCursor() {}

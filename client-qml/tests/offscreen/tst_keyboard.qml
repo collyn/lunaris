@@ -270,19 +270,20 @@ Item {
 
         function test_the_menu_sends_what_it_names() {
             app.isStreamMode = true;
-            var menu = findChild(app, "sendKeysMenu");
-            verify(menu !== null);
-            menu.send([Qt.Key_Alt, Qt.Key_Tab]);
+            var bar = findChild(app, "simpleBar");
+            verify(bar !== null);
+            bar.keysRequested([Qt.Key_Alt, Qt.Key_Tab]);
             compare(bridge.keyEvents, [[Qt.Key_Alt, true], [Qt.Key_Tab, true], [Qt.Key_Tab, false], [Qt.Key_Alt, false]]);
         }
 
         function test_ctrl_alt_del_is_not_offered_for_a_windows_computer() {
-            var item = findChild(app, "sendCtrlAltDel");
-            verify(item !== null);
+            var bar = findChild(app, "simpleBar");
+            verify(bar !== null);
+            var offered = function () { return bar.combos.some(function (c) { return c.label === "Ctrl+Alt+Del"; }); };
             bridge.hostOsUpdated("linux");
-            verify(item.offered);
+            verify(offered());
             bridge.hostOsUpdated("Windows");
-            verify(!item.offered);
+            verify(!offered());
         }
 
         function test_the_setting_is_saved_and_read() {

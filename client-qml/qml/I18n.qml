@@ -522,6 +522,7 @@ QtObject {
         "Game controllers": "Tay cầm chơi game",
         "Game mouse": "Chuột cho game",
         "Needs usbip-win2": "Cần cài usbip-win2",
+        "For games with an anti-cheat": "Cho game có chống gian lận",
         "Needs usbip-win2 on the remote computer: install it there and restart its agent.": "Cần cài usbip-win2 trên máy được điều khiển, rồi khởi động lại agent của máy đó.",
         "Game mouse on. Hold Esc to let the pointer go.": "Đã bật chuột cho game. Giữ Esc để thả chuột.",
         "Game mouse off.": "Đã tắt chuột cho game.",

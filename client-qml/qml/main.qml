@@ -457,16 +457,11 @@ ApplicationWindow {
     readonly property bool vsyncSwitchable: Qt.platform.os === "linux"
     readonly property bool streamVsync: !isStreamMode || ViewPrefs.vsync
     onStreamVsyncChanged: bridge.setStreamVsync(streamVsync)
-    // The session bar: the Simple one (SimpleSessionBar.qml, the default) or
-    // the Advanced one (LunarisMenuBar.qml), as on the web client.
-    readonly property bool barIsSimple: ViewPrefs.barStyle === "simple"
-    readonly property bool barShown: barIsSimple ? simpleBar.shown : menuBar.active
+    // The session bar (SimpleSessionBar.qml).
+    readonly property bool barShown: simpleBar.shown
     // A bar across the top is in the way of what sits under it.
-    readonly property bool barAtTop: barIsSimple ? (simpleBar.shown && ViewPrefs.barPlace === "top") : menuBar.active
-    function openBar() {
-        if (barIsSimple) simpleBar.open();
-        else menuBar.open();
-    }
+    readonly property bool barAtTop: simpleBar.shown && ViewPrefs.barPlace === "top"
+    function openBar() { simpleBar.open(); }
     function barCollapsed() {
         window.ignoreMenuHover = true;
         hoverCooldownTimer.restart();
@@ -651,7 +646,7 @@ ApplicationWindow {
         }
 
         onSettingsLoaded: (res, fps, codec, bitrate, queueLimit, hostName, disableCuda, inputProtocol, renderBackend) => {
-            menuBar.initializeSettings(res, fps, codec, bitrate, queueLimit, hostName, disableCuda, inputProtocol, renderBackend);
+            streamSettings.initialize(res, fps, codec, bitrate, queueLimit, hostName, disableCuda, inputProtocol, renderBackend);
             window.renderBackend = String(renderBackend || (disableCuda ? "software" : "auto_gpu")).toLowerCase();
             window.useCuda = window.renderBackend !== "software";
             window.activeInputProtocol = String(inputProtocol).toLowerCase();
@@ -1093,8 +1088,8 @@ ApplicationWindow {
         color: triggerMouseArea.containsMouse ? Theme.live.surfaceA(0.8) : Qt.rgba(0, 0, 0, 0.05)
         border.color: triggerMouseArea.containsMouse ? Theme.live.accentA(0.35) : Theme.live.ink(0.04)
         border.width: 1
-        // The Simple bar at a side has its own tab, the round button needs none.
-        visible: !window.barShown && !window.isPointerLocked && (!window.barIsSimple || ViewPrefs.barPlace === "top")
+        // The bar at a side has its own tab, the round button needs none.
+        visible: !window.barShown && !window.isPointerLocked && ViewPrefs.barPlace === "top"
         
         opacity: triggerMouseArea.containsMouse ? 1.0 : 0.25
         
@@ -1140,72 +1135,12 @@ ApplicationWindow {
         }
     }
 
-    // Overlay Menu Bar
-    LunarisMenuBar {
-        id: menuBar
-        objectName: "menuBar"
-        visible: !window.barIsSimple
-        chatOpen: chatPanel.opened
-        chatUnread: chatPanel.unread
-        onChatToggled: chatPanel.toggle()
-        onSimpleRequested: {
-            menuBar.close();
-            ViewPrefs.barStyle = "simple";
-            simpleBar.open();
-        }
-        anchors.horizontalCenter: parent.horizontalCenter
-        isPointerLocked: window.isPointerLocked
-        showStats: window.showStats
-        hideLocalCursor: window.hideLocalCursor
-        hostOs: window.agentHostOs
-        vsyncSwitchable: window.vsyncSwitchable
-        gameMouseOffered: window.gameMouseOffered
-        gameMouseOn: window.gameMouseActive
-        gameMouseWhy: window.gameMouseWhy
-        onGameMouseToggled: window.setGameMouse(!window.gameMouseActive)
-
-        onSessionSettingsRequested: {
-            if (sessionSettings.opened) sessionSettings.close();
-            else sessionSettings.open();
-        }
-
-        onSendKeysRequested: (keys) => {
-            window.sendKeyCombo(keys);
-            rootContainer.forceActiveFocus();
-        }
-
-        onSendFilesRequested: {
-            if (!ViewPrefs.fileTransfer) {
-                shareToast.text = I18n.t("File transfer is turned off in the session settings");
-                shareToast.opacity = 1;
-                shareToastTimer.restart();
-                return;
-            }
-            fileManager.openCurrent();
-        }
-
-        onFullscreenToggled: {
-            if (window.visibility === Window.FullScreen) {
-                window.visibility = Window.Windowed;
-            } else {
-                window.visibility = Window.FullScreen;
-            }
-        }
-
-        onLockToggled: {
-            window.isPointerLocked = !window.isPointerLocked;
-        }
-
-        onStatsToggled: {
-            window.showStats = !window.showStats;
-        }
-
-        onCursorHideToggled: {
-            window.hideLocalCursor = !window.hideLocalCursor;
-        }
-
-        onSettingsChanged: (res, fps, codec, bitrate, queueLimit, disableCuda, renderBackend, inputProtocol) => {
-            window.renderBackend = String(renderBackend || (disableCuda ? "software" : "auto_gpu")).toLowerCase();
+    // The stream's settings, which the session bar's menus show and change.
+    StreamSettings {
+        id: streamSettings
+        refreshHz: bridge.screenRefreshRate()
+        onChanged: (res, fps, codec, bitrate, queueLimit, disableCuda, renderBackend, inputProtocol) => {
+            window.renderBackend = renderBackend;
             window.useCuda = window.renderBackend !== "software";
             window.activeInputProtocol = String(inputProtocol).toLowerCase();
             bridge.updateStreamConfigWithBackend(res, fps, codec, bitrate, queueLimit, disableCuda, window.renderBackend, inputProtocol);
@@ -1215,47 +1150,22 @@ ApplicationWindow {
                 window.streamHeight = parseInt(parts[1]);
             }
         }
-
-        onCollapsed: {
-            window.ignoreMenuHover = true;
-            hoverCooldownTimer.restart();
-            rootContainer.forceActiveFocus();
-        }
-
-        onMinimizeTriggered: {
-            window.visibility = Window.Minimized;
-        }
-
-        onWindowToggleTriggered: {
-            if (window.visibility === Window.FullScreen) {
-                window.visibility = Window.Windowed;
-            } else {
-                window.visibility = Window.FullScreen;
-            }
-        }
-
-        onExitTriggered: {
-            // One stream per window: leaving it closes the client.
-            bridge.stopStream();
-            window.exitRequested = true;
-            Qt.quit();
-        }
     }
 
-    // The Simple session bar (the default; the same as the web client's).
+    // The session bar.
     SimpleSessionBar {
         id: simpleBar
         objectName: "simpleBar"
         anchors.fill: parent
         z: 960
-        visible: window.isStreamMode && window.barIsSimple
-        hostName: menuBar.hostName
+        visible: window.isStreamMode
+        hostName: streamSettings.hostName
         pingMs: window.pingMs
         place: ViewPrefs.barPlace
         spotX: ViewPrefs.barSpotX
         spotY: ViewPrefs.barSpotY
         pinned: ViewPrefs.barPinned
-        quality: menuBar.quality
+        settings: streamSettings
         hostOs: window.agentHostOs
         fullScreen: window.visibility === Window.FullScreen
         soundOn: ViewPrefs.audioEnabled
@@ -1271,12 +1181,19 @@ ApplicationWindow {
         chatUnread: chatPanel.unread
 
         onChatToggled: chatPanel.toggle()
-        onFilesRequested: menuBar.sendFilesRequested()
-        onKeysRequested: (keys) => menuBar.sendKeysRequested(keys)
-        onQualityPicked: (preset) => menuBar.applyQuality(preset)
-        // Resolution, frame rate and codec are the Advanced bar's controls.
-        onDetailsRequested: { ViewPrefs.barStyle = "advanced"; menuBar.open(); }
-        onAdvancedRequested: { ViewPrefs.barStyle = "advanced"; menuBar.open(); }
+        onFilesRequested: {
+            if (!ViewPrefs.fileTransfer) {
+                window.showToast(I18n.t("File transfer is turned off in the session settings"));
+                return;
+            }
+            fileManager.openCurrent();
+        }
+        onKeysRequested: (keys) => {
+            window.sendKeyCombo(keys);
+            rootContainer.forceActiveFocus();
+        }
+        onQualityPicked: (preset) => streamSettings.applyQuality(preset)
+        onSettingPicked: (name, value) => streamSettings.set(name, value)
         onFullscreenToggled: window.toggleFullScreen()
         onSoundToggled: ViewPrefs.audioEnabled = !ViewPrefs.audioEnabled
         onLockToggled: window.isPointerLocked = !window.isPointerLocked
@@ -1351,7 +1268,7 @@ ApplicationWindow {
         objectName: "chatPanel"
         z: 955
         enabled: window.isStreamMode
-        hostName: menuBar.hostName
+        hostName: streamSettings.hostName
         filesAllowed: ViewPrefs.fileTransfer
         onBrowseRequested: fileManager.openCurrent()
         onClosed: if (window.isStreamMode) rootContainer.forceActiveFocus()
@@ -1369,7 +1286,7 @@ ApplicationWindow {
         gameMouseOn: window.gameMouseActive
         onGameMouseToggled: (on) => window.setGameMouse(on)
         onStatsToggled: (on) => window.showStats = on
-        onRenderBackendPicked: (backend) => menuBar.setRenderBackend(backend)
+        onRenderBackendPicked: (backend) => streamSettings.set("renderBackend", backend)
         onClosed: if (window.isStreamMode) rootContainer.forceActiveFocus()
     }
 

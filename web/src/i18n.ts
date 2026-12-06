@@ -136,6 +136,8 @@ const vi: Record<string, string> = {
   'Decoding': 'Giải mã',
   'Input': 'Điều khiển',
   'Picture': 'Hình ảnh',
+  'Mouse': 'Chuột',
+  'For games with an anti-cheat': 'Cho game có chống gian lận',
   'Resolution': 'Độ phân giải',
   'Size of the picture the remote computer sends.': 'Kích thước hình ảnh máy kia gửi về.',
   'Frame rate': 'Tốc độ khung hình',

@@ -91,7 +91,6 @@ export default function GuestPage() {
         token={pass.token}
         sourceFiles={false}
         appId={0}
-        simple
         viewOnly={pass.view_only}
         guest
         onBack={() => {

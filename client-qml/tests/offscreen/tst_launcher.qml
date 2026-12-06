@@ -150,7 +150,7 @@ Item {
             bridge.deeplinkReceived("lunaris://connect");
             verify(app.isStreamMode);
             var stops = bridge.stopped;
-            findChild(app, "menuBar").exitTriggered();
+            findChild(app, "simpleBar").endRequested();
             verify(!app.isStreamMode);
             compare(bridge.stopped, stops + 1);
             verify(launcher.visible);

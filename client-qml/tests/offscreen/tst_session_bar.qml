@@ -2,11 +2,10 @@ import QtQuick
 import QtTest
 import "../../qml"
 
-// main.qml itself, off screen, with the stand-ins of stubs/: the Simple
-// session bar (SimpleSessionBar.qml, the web client's SimpleToolbar.tsx) at
-// the top, down an edge and as a round button; its menus; what its buttons
-// do; the switch to the Advanced bar and back; what is kept (store
-// "view_prefs"). Pictures to out/ (compare with the web client's bar).
+// main.qml itself, off screen, with the stand-ins of stubs/: the session bar
+// (SimpleSessionBar.qml) at the top, down an edge and as a round button; its
+// menus (Special keys, Mouse, Picture, More) and the choices of a setting;
+// what its buttons do; what is kept (store "view_prefs"). Pictures to out/.
 Item {
     id: root
     width: 200
@@ -50,6 +49,17 @@ Item {
 
         function saved() { return JSON.parse(bridge.stores.view_prefs); }
         function shot(name) { grabImage(app.contentItem.parent || app.contentItem).save(root.outDir + "/session-bar-" + name + ".png"); }
+        // A choice of the setting whose list is open. (The lines of a list
+        // are made by a Repeater inside a Flickable: found from the list.)
+        function choice(value) {
+            var c = findChild(findChild(app, "choiceBack").parent, "choice-" + value);
+            verify(c !== null, "choice " + value);
+            return c;
+        }
+        function pressChoice(value) {
+            mouseClick(choice(value));
+            wait(250);
+        }
         function press(name) {
             var b = findChild(app, name);
             verify(b !== null, name);
@@ -64,9 +74,12 @@ Item {
             press("simpleMoreButton");
             compare(bar.menu, "more");
             shot("top-more");
-            press("simpleQualityButton");
-            compare(bar.menu, "quality");
-            shot("top-quality");
+            press("simplePictureButton");
+            compare(bar.menu, "picture");
+            shot("top-picture");
+            press("simpleMouseButton");
+            compare(bar.menu, "mouse");
+            shot("top-mouse");
             press("simpleKeysButton");
             shot("top-keys");
             // A click elsewhere closes the menu.
@@ -97,8 +110,8 @@ Item {
             shot("left-more");
             bar.placePicked("right");
             wait(400);
-            press("simpleQualityButton");
-            shot("right-quality");
+            press("simplePictureButton");
+            shot("right-picture");
             bar.placePicked("float");
             compare(saved().barPlace, "float");
             wait(400);
@@ -108,6 +121,96 @@ Item {
             shot("float-open");
             press("simpleMoreButton");
             shot("float-more");
+            press("simplePictureButton");
+            press("setting-fps");
+            shot("float-picture-fps");
+        }
+
+        // Every stream setting is a line of a menu; a click lists its
+        // choices in place, and the choice taken goes to the stream.
+        function test_picture_settings() {
+            var last = function () { return bridge.configs[bridge.configs.length - 1]; };
+            press("simplePictureButton");
+            compare(findChild(app, "setting-resolution").value, "1080p (FHD)");
+            compare(findChild(app, "setting-fps").value, "60 FPS");
+            compare(findChild(app, "setting-bitrate").value, "20 Mbps");
+            compare(findChild(app, "setting-quality").value, "Automatic");
+            press("setting-resolution");
+            compare(bar.sub, "resolution");
+            verify(choice("1920x1080").checked);
+            shot("top-picture-resolution");
+            pressChoice("1280x720");
+            compare(last().res, "1280x720");
+            compare(app.streamWidth, 1280);
+            compare(bar.sub, "");
+            compare(bar.menu, "picture", "the menu stays open for the next setting");
+            compare(findChild(app, "setting-resolution").value, "720p (HD)");
+            compare(bar.quality, "custom");
+            compare(findChild(app, "setting-quality").value, "Custom");
+            press("setting-fps");
+            pressChoice("120");
+            compare(last().fps, 120);
+            press("setting-bitrate");
+            pressChoice("50000");
+            compare(last().bitrate, 50000);
+            press("setting-codec");
+            pressChoice("h264");
+            compare(last().codec, "h264");
+            press("setting-chroma");
+            pressChoice("444");
+            compare(last().codec, "h264_444");
+            press("setting-renderBackend");
+            pressChoice("software");
+            compare(last().renderBackend, "software");
+            compare(last().disableCuda, true);
+            compare(app.renderBackend, "software");
+            // Back without choosing changes nothing.
+            var sent = bridge.configs.length;
+            press("setting-codec");
+            press("choiceBack");
+            compare(bar.sub, "");
+            press("setting-codec");
+            pressChoice("h264");
+            compare(bridge.configs.length, sent, "the choice already taken is not sent again");
+            // A quality from the same menu.
+            press("setting-quality");
+            shot("top-picture-quality");
+            pressChoice("smooth");
+            compare(bar.quality, "smooth");
+            wait(200);
+            shot("top-picture-after");
+        }
+
+        function test_mouse_settings() {
+            var last = function () { return bridge.configs[bridge.configs.length - 1]; };
+            press("simpleMouseButton");
+            compare(findChild(app, "setting-mouseQueue").value, "256 B");
+            press("setting-mouseQueue");
+            pressChoice("1024");
+            compare(last().queueLimit, 1024);
+            press("setting-inputProtocol");
+            pressChoice("webtransport");
+            compare(last().inputProtocol, "webtransport");
+            compare(app.activeInputProtocol, "webtransport");
+            // The lock closes the menu: the pointer is in the picture now.
+            press("lockRow");
+            verify(app.isPointerLocked);
+            compare(bar.menu, "");
+            app.isPointerLocked = false;
+        }
+
+        // What an older version kept for the Advanced bar: the one bar is shown.
+        function test_a_kept_advanced_bar_shows_the_bar() {
+            app.destroy();
+            ViewPrefs.fromJson(JSON.stringify({ barStyle: "advanced", barPlace: "top", barPinned: true }));
+            app = Qt.createComponent("../../qml/main.qml").createObject(null);
+            app.width = 1400;
+            app.height = 760;
+            bridge = findChild(app, "bridge");
+            bridge.deeplinkReceived("lunaris://connect");
+            bar = findChild(app, "simpleBar");
+            verify(bar.visible);
+            tryCompare(bar, "shown", true);
         }
 
         function test_quality_sets_frame_rate_and_bitrate() {
@@ -148,8 +251,6 @@ Item {
         // with a Windows computer; a computer without usbip-win2 says why
         // instead of switching; turning it on locks the pointer at once.
         function test_game_mouse() {
-            var button = findChild(app, "gameMouseButton");
-            verify(button !== null, "the Advanced bar's button");
             verify(!app.gameMouseOffered, "not before the computer is known to be a Windows one");
             verify(!bar.gameMouseOffered);
 
@@ -159,13 +260,13 @@ Item {
             bridge.gameMouseUpdated("none");
             verify(app.gameMouseOffered);
             compare(app.gameMouseWhy, "Needs usbip-win2");
-            press("simpleMoreButton");
+            press("simpleMouseButton");
             var row = findChild(app, "gameMouseRow");
-            verify(row !== null && row.visible, "its line in the More menu");
+            verify(row !== null && row.visible, "its line in the Mouse menu");
             compare(row.small, "Needs usbip-win2");
             shot("game-mouse-not-installed");
             var sentBefore = bridge.gameMice.length;
-            bar.gameMouseToggled();
+            press("gameMouseRow");
             verify(!app.gameMouseOn);
             verify(!app.isPointerLocked);
             compare(bridge.gameMice.length, sentBefore);
@@ -175,7 +276,7 @@ Item {
             // the pointer is locked without a click on the picture.
             bridge.gameMouseUpdated("usbip");
             compare(app.gameMouseWhy, "");
-            bar.gameMouseToggled();
+            press("gameMouseRow");
             verify(app.gameMouseOn);
             verify(app.gameMouseActive);
             verify(app.isPointerLocked);
@@ -183,22 +284,13 @@ Item {
             compare(saved().gameMouseHosts, ["stub-host"]);
             wait(300);
             shot("game-mouse-on");
-
-            // The Advanced bar has its button, lit while it is on.
             app.isPointerLocked = false;
-            bar.advancedRequested();
-            wait(400);
-            verify(button.visible);
-            shot("game-mouse-advanced-on");
-            mouseClick(button);
+            bar.gameMouseToggled();
             verify(!app.gameMouseOn);
             compare(bridge.gameMice[bridge.gameMice.length - 1], false);
             compare(saved().gameMouseHosts, []);
-            wait(300);
-            shot("game-mouse-advanced-off");
-            mouseClick(button);
+            bar.gameMouseToggled();
             verify(app.gameMouseOn);
-            verify(app.isPointerLocked);
 
             // A computer that loses usbip-win2 (seen at the next session):
             // the choice is kept, nothing is active.
@@ -211,21 +303,6 @@ Item {
             verify(app.gameMouseActive);
             app.isPointerLocked = false;
             app.setGameMouse(false);
-        }
-
-        function test_advanced_and_back() {
-            var advanced = findChild(app, "menuBar");
-            verify(!advanced.visible);
-            bar.advancedRequested();
-            compare(saved().barStyle, "advanced");
-            verify(advanced.visible);
-            verify(!bar.visible);
-            wait(400);
-            shot("advanced");
-            press("simpleBarButton");
-            compare(saved().barStyle, "simple");
-            verify(bar.visible);
-            verify(bar.shown);
         }
 
         function test_hide_and_bring_back() {

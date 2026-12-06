@@ -48,14 +48,14 @@ Item {
         function saved() { return JSON.parse(bridge.stores.view_prefs); }
 
         function openPanel() {
-            child("sessionSettingsButton").clicked();
+            child("simpleBar").sessionSettingsRequested();
             tryVerify(function () { return panel.opened; });
         }
 
         function test_the_gear_opens_and_closes_it() {
             verify(!panel.opened);
             openPanel();
-            child("sessionSettingsButton").clicked();
+            child("simpleBar").sessionSettingsRequested();
             tryVerify(function () { return !panel.opened; });
         }
 
