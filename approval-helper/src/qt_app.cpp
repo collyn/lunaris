@@ -24,6 +24,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -41,6 +42,7 @@ bool lunaris_helper_chat_available();
 char *lunaris_helper_chat_take();
 void lunaris_helper_string_free(char *s);
 void lunaris_helper_chat_send(const char *text, const char *file_path);
+char *lunaris_helper_viewers();
 }
 
 namespace {
@@ -268,13 +270,13 @@ void create_widgets_application() {
     }
 }
 
-#ifndef Q_OS_MACOS
 // The one-colour mark (as in the macOS menu bar), on square icons in one
 // colour: Windows and Linux trays have no template images, so the tray
 // shows the white or the black one to suit the taskbar or panel. The
 // tray-mono-<side>.png files are tray-mono.svg drawn <side> pixels wide
-// (rsvg-convert -w <side>).
-QIcon tray_mono_icon(bool white) {
+// (rsvg-convert -w <side>). `watched`: with a green dot in the corner,
+// shown while someone is connected to this computer.
+QIcon tray_mono_icon(bool white, bool watched) {
     QIcon icon;
     for (int side : {16, 20, 24, 32, 40, 48, 64}) {
         const QImage mark = QImage(QStringLiteral(":/icons/tray-mono-%1.png").arg(side))
@@ -287,6 +289,21 @@ QIcon tray_mono_icon(bool white) {
         // Keep the mark's shape (alpha), in one colour.
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
         painter.fillRect(square.rect(), white ? Qt::white : Qt::black);
+        if (watched) {
+            // The dot, bottom right, with a gap around it so that it reads
+            // on the mark at 16 pixels too.
+            const qreal d = side * 0.46;
+            const qreal gap = qMax<qreal>(1.0, side / 14.0);
+            const QRectF dot(side - d, side - d, d, d);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setCompositionMode(QPainter::CompositionMode_Clear);
+            painter.setBrush(Qt::black);
+            painter.drawEllipse(dot.adjusted(-gap, -gap, gap, gap));
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            painter.setBrush(QColor(0x22, 0xc5, 0x5e));
+            painter.drawEllipse(dot);
+        }
         painter.end();
         icon.addPixmap(QPixmap::fromImage(square));
     }
@@ -321,18 +338,61 @@ bool tray_is_dark() {
 }
 
 // Shows the icon that suits the taskbar or panel now (they can change
-// theme while the helper runs).
-void update_tray_icon() {
+// theme while the helper runs), with the green dot while someone is
+// connected (`watched`).
+void update_tray_icon(bool watched) {
     static int shown = -1;
     const bool dark = tray_is_dark();
-    if (shown == static_cast<int>(dark))
+    const int wanted = (dark ? 1 : 0) | (watched ? 2 : 0);
+    if (shown == wanted)
         return;
-    shown = dark;
-    static const QIcon white = tray_mono_icon(true);
-    static const QIcon black = tray_mono_icon(false);
-    g_tray->setIcon(dark ? white : black);
-}
+    shown = wanted;
+#ifdef Q_OS_MACOS
+    // Nobody connected: the template image, which macOS draws black or
+    // white itself. A template has no colours, so the dot needs an
+    // ordinary icon.
+    if (!watched) {
+        QIcon trayIcon(QStringLiteral(":/icons/tray-mono.png"));
+        trayIcon.setIsMask(true);
+        g_tray->setIcon(trayIcon);
+        return;
+    }
 #endif
+    static const QIcon icons[4] = {tray_mono_icon(false, false), tray_mono_icon(true, false),
+                                   tray_mono_icon(false, true), tray_mono_icon(true, true)};
+    g_tray->setIcon(icons[wanted]);
+}
+
+// Who is connected to this computer now, one name per session (an empty
+// name: not known); empty while nobody is.
+QStringList viewers_now(bool *anyone) {
+    char *raw = lunaris_helper_viewers();
+    *anyone = raw != nullptr;
+    if (!raw)
+        return {};
+    const QStringList names = QString::fromUtf8(raw).split(QLatin1Char('\n'));
+    lunaris_helper_string_free(raw);
+    return names;
+}
+
+// "alice", "alice, bob", "alice and 2 others": who is connected, short.
+QString viewers_text(const QStringList &names) {
+    QStringList known;
+    for (const QString &name : names) {
+        if (!name.isEmpty() && !known.contains(name))
+            known.append(name);
+    }
+    const int unknown = names.size() - names.filter(QRegularExpression(QStringLiteral(".+"))).size();
+    if (known.isEmpty()) {
+        return names.size() == 1 ? text("Someone", "Có người")
+                                 : text("%1 people", "%1 người").arg(names.size());
+    }
+    QString shown = known.mid(0, 3).join(QStringLiteral(", "));
+    const int more = (known.size() - qMin<int>(known.size(), 3)) + unknown;
+    if (more > 0)
+        shown += text(" and %1 more", " và %1 người nữa").arg(more);
+    return shown;
+}
 
 void create_tray() {
     if (g_tray || !g_app)
@@ -340,6 +400,10 @@ void create_tray() {
     // A QMenu and QSystemTrayIcon of Qt Widgets: the Qt.labs.platform menu
     // showed nothing on right-click (Windows, and Linux trays).
     auto *menu = new QMenu();
+    // Who is connected now: shown while someone is.
+    QAction *watching = menu->addAction(QString());
+    watching->setEnabled(false);
+    watching->setVisible(false);
     QAction *status = menu->addAction(text("You are asked before anyone connects without the password",
                                            "Bạn sẽ được hỏi trước khi ai đó kết nối mà không có mật khẩu"));
     status->setEnabled(false);
@@ -359,16 +423,21 @@ void create_tray() {
     QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
-#ifdef Q_OS_MACOS
-    // The menu bar: the one-colour mark (as on the web page), a template
-    // image that macOS draws black or white to suit the menu bar.
-    QIcon trayIcon(QStringLiteral(":/icons/tray-mono.png"));
-    trayIcon.setIsMask(true);
-    g_tray = new QSystemTrayIcon(trayIcon);
-#else
+    // The one-colour mark (as on the web page); on the macOS menu bar a
+    // template image that macOS draws black or white to suit it.
     g_tray = new QSystemTrayIcon();
-    update_tray_icon();
-#endif
+    update_tray_icon(false);
+    // For tests: the four icons (black or white, with and without the dot)
+    // as pictures in the folder LUNARIS_TRAY_ICON_DUMP names.
+    const QString dump = qEnvironmentVariable("LUNARIS_TRAY_ICON_DUMP");
+    if (!dump.isEmpty()) {
+        for (int i = 0; i < 4; ++i) {
+            tray_mono_icon(i & 1, i & 2).pixmap(64, 64).save(
+                QStringLiteral("%1/tray-%2%3.png").arg(dump, (i & 1) ? "white" : "black", (i & 2) ? "-connected" : ""));
+            tray_mono_icon(i & 1, i & 2).pixmap(16, 16).save(
+                QStringLiteral("%1/tray-%2%3-16.png").arg(dump, (i & 1) ? "white" : "black", (i & 2) ? "-connected" : ""));
+        }
+    }
     g_tray->setToolTip(QStringLiteral("Lunaris Agent"));
     g_tray->setContextMenu(menu);
 #ifndef Q_OS_MACOS
@@ -384,16 +453,43 @@ void create_tray() {
 #endif
 
     // Shown while an agent lets this helper answer; what it offers follows.
-    auto refresh = [open, restart, chat] {
+    auto refresh = [open, restart, chat, watching] {
         const bool connected = lunaris_helper_connected();
         chat->setEnabled(connected && lunaris_helper_chat_available());
         open->setEnabled(connected && !web_url().isEmpty());
         restart->setEnabled(connected);
-#ifndef Q_OS_MACOS
-        update_tray_icon();
-#endif
+        // Who is connected to this computer: the green dot, the tooltip and
+        // the menu's first line while someone is; a notification when
+        // someone comes and when the last one leaves.
+        bool watched = false;
+        const QStringList names = viewers_now(&watched);
+        watched = watched && connected;
+        update_tray_icon(watched);
         if (g_tray->isVisible() != connected)
             g_tray->setVisible(connected);
+        static QStringList last;
+        static bool was_watched = false;
+        if (watched != was_watched || names != last) {
+            const QString who = watched ? viewers_text(names) : QString();
+            watching->setVisible(watched);
+            watching->setText(text("Connected now: %1", "Đang kết nối: %1").arg(who));
+            g_tray->setToolTip(watched ? text("Lunaris Agent: %1 connected to this computer", "Lunaris Agent: %1 đang kết nối vào máy này").arg(who)
+                                       : QStringLiteral("Lunaris Agent"));
+            if (watched && names.size() > last.size()) {
+                // The one who came is the last of the list.
+                const QString came = viewers_text({names.last()});
+                tray_show_message(text("Someone is connected to this computer", "Có người đang kết nối vào máy này"),
+                                  names.size() > 1
+                                      ? text("%1 connected. Connected now: %2", "%1 vừa kết nối. Đang kết nối: %2").arg(came, who)
+                                      : text("%1 can see this screen now", "%1 đang xem màn hình này").arg(came),
+                                  6000);
+            } else if (!watched && was_watched && connected) {
+                tray_show_message(QStringLiteral("Lunaris"),
+                                  text("Nobody is connected to this computer any more", "Không còn ai kết nối vào máy này"), 4000);
+            }
+            last = watched ? names : QStringList();
+            was_watched = watched;
+        }
     };
     auto *timer = new QTimer(g_tray);
     QObject::connect(timer, &QTimer::timeout, refresh);

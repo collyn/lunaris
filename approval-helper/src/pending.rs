@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question};
+use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question, Viewers};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The questions waiting for an answer, oldest first.
@@ -21,12 +21,19 @@ static CHAT: Mutex<Vec<ChatEntry>> = Mutex::new(Vec::new());
 /// Lines kept while the window does not take them.
 const CHAT_KEEP: usize = 500;
 
-/// The agent said what the tray offers. One that passes on the chat is
-/// told that this helper shows it.
+/// Who is connected to this computer, as the agent last said (None: it did
+/// not say, or nobody is).
+static VIEWERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// The agent said what the tray offers. One that passes on the chat, or
+/// says who is connected, is told that this helper shows it.
 pub fn on_info(info: AgentInfo) {
-    if info.chat {
-        if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if info.chat {
             let _ = remote.send(HelperRequest::ChatReady);
+        }
+        if info.viewers {
+            let _ = remote.send(HelperRequest::ViewersReady);
         }
     }
     *INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
@@ -36,6 +43,17 @@ pub fn on_info(info: AgentInfo) {
 /// connected.
 pub fn chat_available() -> bool {
     INFO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|i| i.chat)
+}
+
+/// The agent said who is connected now.
+pub fn on_viewers(viewers: Viewers) {
+    *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(viewers.names).filter(|names| !names.is_empty());
+}
+
+/// The names of who is connected now, one per session (an empty name: not
+/// known); None while nobody is.
+pub fn viewers() -> Option<Vec<String>> {
+    VIEWERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// A line of the chat from the agent.
@@ -115,6 +133,8 @@ pub fn answer(id: u64, accept: bool) {
 pub fn set_remote(remote: Option<UnboundedSender<HelperRequest>>) {
     if remote.is_none() {
         *INFO.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // Without an agent nobody is known to be connected.
+        *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = remote;
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -146,7 +166,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());
         // The tray: the agent's web page, and its Restart.
-        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false });
+        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false });
         assert_eq!(web_url().as_deref(), Some("https://srv:8090/"));
         // An agent from before the chat: nothing is said of it, nothing sent.
         assert!(!chat_available());
@@ -155,8 +175,16 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Restart));
         // An agent with the chat is told this helper shows it; its lines
         // wait for the window, and what the person writes goes back.
-        on_info(AgentInfo { web_url: None, chat: true });
+        on_info(AgentInfo { web_url: None, chat: true, viewers: true });
         assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
+        // ... and that it shows who is connected.
+        assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));
+        assert_eq!(viewers(), None);
+        on_viewers(Viewers { names: vec!["alice".into(), String::new()] });
+        assert_eq!(viewers(), Some(vec!["alice".to_string(), String::new()]));
+        on_viewers(Viewers::default());
+        assert_eq!(viewers(), None);
+        on_viewers(Viewers { names: vec!["bob".into()] });
         assert!(chat_available());
         assert_eq!(take_chat_json(), None);
         on_chat(ChatEntry { id: "m1".into(), text: "hi".into(), from: "alice".into(), sent_at: 3, ..Default::default() });
@@ -171,6 +199,7 @@ mod tests {
         assert!(listed().is_empty());
         assert_eq!(web_url(), None);
         assert!(!chat_available());
+        assert_eq!(viewers(), None, "nobody is known to be connected without an agent");
         answer(7, true);
         assert!(rx.recv().await.is_none());
     }

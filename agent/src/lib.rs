@@ -41,6 +41,7 @@ mod single;
 mod status;
 mod stream_priority;
 mod video;
+mod viewers;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;
@@ -1888,6 +1889,7 @@ pub(crate) fn clamp_bitrate_kbps(kbps: u32) -> u32 {
 /// Ends client `client`'s stream session, if it has one.
 async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<BridgeSession>>, client: &str) -> bool {
     let Some(session) = sessions.remove(client) else { return false };
+    crate::viewers::left(client);
     let _ = session.peer_connection.close().await;
     if sessions.is_empty() {
         // The encoder is let go when its last viewer leaves.
@@ -2022,6 +2024,7 @@ async fn run_session_logic(
                 source_id,
                 decode_codecs,
                 view_only,
+                requester,
                 ..
             } => {
                 let (width, height, fps, bitrate) = clamp_stream_request(width, height, fps, bitrate);
@@ -2177,6 +2180,8 @@ async fn run_session_logic(
                 // is stored, causing it to be silently dropped (=> no ICE candidate
                 // pairs => connection timeout after ~7s).
                 sessions.insert(client_id.clone(), session);
+                // The tray of the person here shows who watches.
+                crate::viewers::joined(&client_id, requester.as_deref());
                 if shows_source {
                     source_client = Some(client_id.clone());
                 }
@@ -2378,6 +2383,7 @@ async fn run_session_logic(
 
     for (client, session) in sessions.drain() {
         info!("Stopping the stream session of {} on agent exit...", client);
+        crate::viewers::left(&client);
         let _ = session.peer_connection.close().await;
     }
 }

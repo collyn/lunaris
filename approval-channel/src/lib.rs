@@ -155,6 +155,34 @@ pub struct AgentInfo {
     /// before the chat leave it out and take no chat lines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// The agent says who is connected to this computer ([`Viewers`]): a
+    /// helper that shows it says so with [`VIEWERS_READY_LINE`]. Older
+    /// agents leave it out and send no such lines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viewers: bool,
+}
+
+/// Who is connected to this computer right now (stream sessions), as the
+/// tray shows it: a name per session, in the order they came. A session
+/// whose name is not known has an empty one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewers {
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// The helper shows who is connected: the agent says so from now on.
+pub const VIEWERS_READY_LINE: &str = "@lunaris-viewers-ready";
+const VIEWERS_PREFIX: &str = "@lunaris-viewers ";
+
+/// The line of who is connected, agent to helper (without the newline).
+pub fn viewers_line(viewers: &Viewers) -> String {
+    format!("{VIEWERS_PREFIX}{}", serde_json::to_string(viewers).unwrap_or_default())
+}
+
+/// Who is connected in a line of [`viewers_line`]; None for anything else.
+pub fn parse_viewers_line(line: &str) -> Option<Viewers> {
+    serde_json::from_str(line.trim().strip_prefix(VIEWERS_PREFIX)?).ok()
 }
 
 /// A file named in a chat line: it is on this computer at `path`.
@@ -248,6 +276,9 @@ pub enum HelperRequest {
     ChatReady,
     /// The person here wrote in the chat; only after `ChatReady`.
     Chat(ChatSend),
+    /// This helper shows who is connected ([`VIEWERS_READY_LINE`]); only to
+    /// an agent whose [`AgentInfo::viewers`] is set.
+    ViewersReady,
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -267,6 +298,14 @@ pub trait Answerer: Send + Sync + 'static {
     fn chat_detach(&self, _token: u64) {}
     /// The person here wrote in the chat.
     fn chat_send(&self, _send: ChatSend) {}
+    /// A helper shows who is connected from now on: who is connected now,
+    /// then every change, goes to `sink` (which must not block). Returns
+    /// what [`Answerer::viewers_detach`] takes.
+    fn viewers_attach(&self, _sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
+        0
+    }
+    /// The helper of `viewers_attach`'s `token` went away.
+    fn viewers_detach(&self, _token: u64) {}
     /// A helper answers from now on: each question and withdrawal goes to
     /// `sink` (which must not block). Returns what [`Answerer::detach`]
     /// takes.
@@ -339,6 +378,8 @@ where
     }));
     let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<ChatEntry>();
     let chat_token = std::sync::Mutex::new(None::<u64>);
+    let (viewers_tx, mut viewers_rx) = mpsc::unbounded_channel::<Viewers>();
+    let viewers_token = std::sync::Mutex::new(None::<u64>);
     let mut reader = BufReader::new(reader);
     let read = async {
         loop {
@@ -364,6 +405,16 @@ where
                 answerer.chat_send(send);
                 continue;
             }
+            if line.trim() == VIEWERS_READY_LINE {
+                let mut token = viewers_token.lock().unwrap_or_else(|e| e.into_inner());
+                if token.is_none() {
+                    let tx = viewers_tx.clone();
+                    *token = Some(answerer.viewers_attach(Box::new(move |viewers| {
+                        let _ = tx.send(viewers);
+                    })));
+                }
+                continue;
+            }
             match parse_answer_line(&line) {
                 Ok(Some((id, accept))) => answerer.answer(id, accept),
                 Ok(None) => {}
@@ -379,6 +430,7 @@ where
                     None => break,
                 },
                 Some(entry) = chat_rx.recv() => chat_line(&entry),
+                Some(viewers) = viewers_rx.recv() => viewers_line(&viewers),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -393,6 +445,9 @@ where
     answerer.detach(generation);
     if let Some(token) = chat_token.lock().unwrap_or_else(|e| e.into_inner()).take() {
         answerer.chat_detach(token);
+    }
+    if let Some(token) = viewers_token.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        answerer.viewers_detach(token);
     }
     result
 }
@@ -410,6 +465,7 @@ pub async fn run_answerer<R, W>(
     on_event: impl Fn(Event),
     on_info: impl Fn(AgentInfo),
     on_chat: impl Fn(ChatEntry),
+    on_viewers: impl Fn(Viewers),
     requests: &mut mpsc::UnboundedReceiver<HelperRequest>,
 ) -> io::Result<()>
 where
@@ -438,6 +494,10 @@ where
                 on_chat(entry);
                 continue;
             }
+            if let Some(viewers) = parse_viewers_line(&line) {
+                on_viewers(viewers);
+                continue;
+            }
             match parse_event_line(&line) {
                 Some(event) => on_event(event),
                 None => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question")),
@@ -451,6 +511,7 @@ where
                 HelperRequest::Restart => RESTART_LINE.to_string(),
                 HelperRequest::ChatReady => CHAT_READY_LINE.to_string(),
                 HelperRequest::Chat(send) => chat_send_line(&send),
+                HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1113,6 +1174,7 @@ mod tests {
         restarts: AtomicU64,
         chat_sink: Mutex<Option<Box<dyn Fn(ChatEntry) + Send + Sync>>>,
         chat_sent: Mutex<Vec<ChatSend>>,
+        viewers_sink: Mutex<Option<Box<dyn Fn(Viewers) + Send + Sync>>>,
     }
 
     impl Questions {
@@ -1155,7 +1217,17 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true }
+        }
+        fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
+            // Who is connected now, at once.
+            sink(Viewers { names: vec!["alice".into()] });
+            *self.viewers_sink.lock().unwrap() = Some(sink);
+            9
+        }
+        fn viewers_detach(&self, token: u64) {
+            assert_eq!(token, 9);
+            *self.viewers_sink.lock().unwrap() = None;
         }
         fn restart(&self) {
             self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -1179,7 +1251,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1239,6 +1311,8 @@ mod tests {
         let i = infos.clone();
         let chats = Arc::new(Mutex::new(Vec::new()));
         let c = chats.clone();
+        let viewers = Arc::new(Mutex::new(Vec::new()));
+        let v = viewers.clone();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let helper = tokio::spawn(async move {
             run_answerer(
@@ -1250,6 +1324,7 @@ mod tests {
                 move |e| s.lock().unwrap().push(e),
                 move |info| i.lock().unwrap().push(info),
                 move |entry| c.lock().unwrap().push(entry),
+                move |who| v.lock().unwrap().push(who),
                 &mut arx,
             )
             .await
@@ -1268,7 +1343,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.
@@ -1305,12 +1380,27 @@ mod tests {
         }
         assert_eq!(*questions.chat_sent.lock().unwrap(), vec![send]);
 
+        // Who is connected: nothing before the helper says it shows it;
+        // then who is there now, and each change.
+        assert!(questions.viewers_sink.lock().unwrap().is_none());
+        assert!(viewers.lock().unwrap().is_empty());
+        atx.send(HelperRequest::ViewersReady).unwrap();
+        while viewers.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        (questions.viewers_sink.lock().unwrap().as_ref().unwrap())(Viewers::default());
+        while viewers.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*viewers.lock().unwrap(), vec![Viewers { names: vec!["alice".into()] }, Viewers::default()]);
+
         // The helper goes away (its answers' sender dropped): detached.
         drop(atx);
         helper.await.unwrap().unwrap();
         served.await.unwrap().unwrap();
         assert!(!questions.attended());
         assert!(questions.chat_sink.lock().unwrap().is_none());
+        assert!(questions.viewers_sink.lock().unwrap().is_none());
     }
 
     /// The chat's lines stay one line each, and an agent from before the
@@ -1327,8 +1417,18 @@ mod tests {
         assert_eq!(parse_chat_send_line(&chat_send_line(&send)), Some(send));
         assert_eq!(parse_chat_send_line(CHAT_READY_LINE), None);
         assert_eq!(parse_info_line(r#"@lunaris-agent-info {"web_url":"http://a/"}"#).map(|i| i.chat), Some(false));
-        assert_eq!(info_line(&AgentInfo { web_url: None, chat: false }), "@lunaris-agent-info {}");
-        assert_eq!(info_line(&AgentInfo { web_url: None, chat: true }), r#"@lunaris-agent-info {"chat":true}"#);
+        assert_eq!(info_line(&AgentInfo::default()), "@lunaris-agent-info {}");
+        assert_eq!(info_line(&AgentInfo { chat: true, ..Default::default() }), r#"@lunaris-agent-info {"chat":true}"#);
+        assert_eq!(
+            info_line(&AgentInfo { viewers: true, ..Default::default() }),
+            r#"@lunaris-agent-info {"viewers":true}"#
+        );
+        // Who is connected: its line, and what an older helper would not know.
+        let viewers = Viewers { names: vec!["alice".into(), String::new()] };
+        assert_eq!(viewers_line(&viewers), r#"@lunaris-viewers {"names":["alice",""]}"#);
+        assert_eq!(parse_viewers_line(&viewers_line(&viewers)), Some(viewers));
+        assert_eq!(parse_viewers_line("@lunaris-viewers {}"), Some(Viewers::default()));
+        assert_eq!(parse_viewers_line("@lunaris-chat {}"), None);
     }
 
     #[tokio::test]
@@ -1365,13 +1465,13 @@ mod tests {
     async fn helper_side_turned_away() {
         for (sent, kind) in [(&b""[..], io::ErrorKind::NotConnected), (&b"hello\n"[..], io::ErrorKind::InvalidData)] {
             let (_atx, mut arx) = mpsc::unbounded_channel();
-            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, &mut arx).await;
+            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
             assert_eq!(r.unwrap_err().kind(), kind);
         }
         // An agent that is ready, then sends something else.
         let (_atx, mut arx) = mpsc::unbounded_channel();
         let sent = format!("{READY_LINE}\nnonsense\n");
-        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
+        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 

@@ -304,9 +304,22 @@ Section "-Service and records"
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
-  IfSilent +3
-  StrCmp $HelperChosen 1 0 +2
+  StrCmp $HelperChosen 1 0 helper_done
+  IfSilent helper_silent
     Exec '"$WINDIR\explorer.exe" "$INSTDIR\lunaris-approval-helper.exe"'
+    Goto helper_done
+  helper_silent:
+    ; A silent install is the agent's update from the server: it runs as
+    ; the service, in nobody's session, and the helper that was running was
+    ; stopped above to replace its file. Without this the tray icon stayed
+    ; gone until the next logon. The helper is started again for the person
+    ; at the console, as that person and unelevated: a task of theirs that
+    ; runs only while they are logged on, run once and removed (the helper
+    ; stays). Nothing when nobody is logged on: the Run key starts it then.
+    System::Call 'Kernel32::SetEnvironmentVariable(t "LUNARIS_HELPER_EXE", t "$INSTDIR\lunaris-approval-helper.exe")i'
+    nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference = $\'Stop$\'; $$u = (Get-CimInstance Win32_ComputerSystem).UserName; if ($$u) { $$t = $\'LunarisApprovalHelperStart$\'; Register-ScheduledTask -TaskName $$t -Force -Action (New-ScheduledTaskAction -Execute $$env:LUNARIS_HELPER_EXE) -Principal (New-ScheduledTaskPrincipal -UserId $$u -LogonType Interactive -RunLevel Limited) | Out-Null; Start-ScheduledTask $$t; Start-Sleep -Seconds 2; Unregister-ScheduledTask $$t -Confirm:$$false }"'
+    Pop $0
+  helper_done:
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN

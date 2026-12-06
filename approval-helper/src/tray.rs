@@ -48,7 +48,19 @@ pub extern "C" fn lunaris_helper_chat_take() -> *mut std::os::raw::c_char {
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
-/// Frees a string of [`lunaris_helper_chat_take`].
+/// Who is connected to this computer now: their names, one per line (an
+/// empty line: a name that is not known), as a string (UTF-8,
+/// zero-terminated) to give back to [`lunaris_helper_string_free`]; null
+/// while nobody is.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_viewers() -> *mut std::os::raw::c_char {
+    crate::pending::viewers()
+        .map(|names| names.iter().map(|n| n.replace(['\n', '\0'], " ")).collect::<Vec<_>>().join("\n"))
+        .and_then(|text| std::ffi::CString::new(text).ok())
+        .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// Frees a string of [`lunaris_helper_chat_take`] or [`lunaris_helper_viewers`].
 ///
 /// # Safety
 /// `s` must be null or a pointer that function returned, freed once.
