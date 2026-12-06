@@ -114,10 +114,129 @@ pub fn map_native_scan_to_vk(native_scan_code: u32) -> u16 {
             Some(vk) => vk as u16,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        // Qt gives no scan code on macOS: the bridge passes the key's
+        // virtual key code plus 1 (video_helper.cpp, `lunaris_native_key_position`).
+        match native_scan_code {
+            0 => 0,
+            code => mac_keycode_to_vk(code - 1),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = native_scan_code;
         0
+    }
+}
+
+/// The Windows virtual-key code for a macOS virtual key code (`kVK_*`,
+/// Carbon's Events.h). Those name positions on the keyboard, whatever the
+/// layout types there, like `KeyboardEvent.code` in the web client: Command
+/// is the Windows key, Option is Alt, Control is Control. 0 for a key with no
+/// counterpart, and for the volume keys, which stay with this computer.
+pub fn mac_keycode_to_vk(code: u32) -> u16 {
+    match code {
+        0 => 0x41,  // A
+        1 => 0x53,  // S
+        2 => 0x44,  // D
+        3 => 0x46,  // F
+        4 => 0x48,  // H
+        5 => 0x47,  // G
+        6 => 0x5A,  // Z
+        7 => 0x58,  // X
+        8 => 0x43,  // C
+        9 => 0x56,  // V
+        10 => 0xE2, // ISO section key: the key beside left Shift
+        11 => 0x42, // B
+        12 => 0x51, // Q
+        13 => 0x57, // W
+        14 => 0x45, // E
+        15 => 0x52, // R
+        16 => 0x59, // Y
+        17 => 0x54, // T
+        18 => 0x31, // 1
+        19 => 0x32, // 2
+        20 => 0x33, // 3
+        21 => 0x34, // 4
+        22 => 0x36, // 6
+        23 => 0x35, // 5
+        24 => 0xBB, // =
+        25 => 0x39, // 9
+        26 => 0x37, // 7
+        27 => 0xBD, // -
+        28 => 0x38, // 8
+        29 => 0x30, // 0
+        30 => 0xDD, // ]
+        31 => 0x4F, // O
+        32 => 0x55, // U
+        33 => 0xDB, // [
+        34 => 0x49, // I
+        35 => 0x50, // P
+        36 => 0x0D, // Return
+        37 => 0x4C, // L
+        38 => 0x4A, // J
+        39 => 0xDE, // '
+        40 => 0x4B, // K
+        41 => 0xBA, // ;
+        42 => 0xDC, // backslash
+        43 => 0xBC, // ,
+        44 => 0xBF, // /
+        45 => 0x4E, // N
+        46 => 0x4D, // M
+        47 => 0xBE, // .
+        48 => 0x09, // Tab
+        49 => 0x20, // Space
+        50 => 0xC0, // `
+        51 => 0x08, // Delete (Backspace)
+        53 => 0x1B, // Escape
+        54 => 0x5C, // right Command
+        55 => 0x5B, // Command
+        56 => 0xA0, // Shift
+        57 => 0x14, // Caps Lock
+        58 => 0xA4, // Option
+        59 => 0xA2, // Control
+        60 => 0xA1, // right Shift
+        61 => 0xA5, // right Option
+        62 => 0xA3, // right Control
+        65 => 0x6E, // keypad .
+        67 => 0x6A, // keypad *
+        69 => 0x6B, // keypad +
+        71 => 0x90, // keypad Clear: where Num Lock is
+        75 => 0x6F, // keypad /
+        76 => 0x0D, // keypad Enter
+        78 => 0x6D, // keypad -
+        82..=89 => 0x60 + (code - 82) as u16, // keypad 0..7
+        91 => 0x68, // keypad 8
+        92 => 0x69, // keypad 9
+        96 => 0x74,  // F5
+        97 => 0x75,  // F6
+        98 => 0x76,  // F7
+        99 => 0x72,  // F3
+        100 => 0x77, // F8
+        101 => 0x78, // F9
+        103 => 0x7A, // F11
+        105 => 0x7C, // F13
+        106 => 0x7F, // F16
+        107 => 0x7D, // F14
+        109 => 0x79, // F10
+        110 => 0x5D, // the menu key of a PC keyboard
+        111 => 0x7B, // F12
+        113 => 0x7E, // F15
+        114 => 0x2D, // Help: where Insert is
+        115 => 0x24, // Home
+        116 => 0x21, // Page Up
+        117 => 0x2E, // forward Delete
+        118 => 0x73, // F4
+        119 => 0x23, // End
+        120 => 0x71, // F2
+        121 => 0x22, // Page Down
+        122 => 0x70, // F1
+        123 => 0x25, // Left
+        124 => 0x27, // Right
+        125 => 0x28, // Down
+        126 => 0x26, // Up
+        _ => 0,
     }
 }
 
@@ -382,6 +501,30 @@ mod tests {
         assert!(!keys.is_empty());
         assert!(keys.note(0x57, false, false));
         assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn positions_from_a_mac_key_code() {
+        assert_eq!(crate::input::mac_keycode_to_vk(0), 0x41); // kVK_ANSI_A
+        assert_eq!(crate::input::mac_keycode_to_vk(12), 0x51); // Q, whatever the layout types there
+        assert_eq!(crate::input::mac_keycode_to_vk(23), 0x35); // 5 (22 is 6)
+        assert_eq!(crate::input::mac_keycode_to_vk(55), 0x5B); // Command: the Windows key
+        assert_eq!(crate::input::mac_keycode_to_vk(58), 0xA4); // Option: left Alt
+        assert_eq!(crate::input::mac_keycode_to_vk(59), 0xA2); // Control
+        assert_eq!(crate::input::mac_keycode_to_vk(62), 0xA3); // right Control
+        assert_eq!(crate::input::mac_keycode_to_vk(51), 0x08); // Delete is Backspace
+        assert_eq!(crate::input::mac_keycode_to_vk(117), 0x2E); // forward Delete
+        assert_eq!(crate::input::mac_keycode_to_vk(89), 0x67); // keypad 7
+        assert_eq!(crate::input::mac_keycode_to_vk(92), 0x69); // keypad 9
+        assert_eq!(crate::input::mac_keycode_to_vk(122), 0x70); // F1
+        assert_eq!(crate::input::mac_keycode_to_vk(111), 0x7B); // F12
+        assert_eq!(crate::input::mac_keycode_to_vk(126), 0x26); // Up
+        // The volume keys stay here; unknown codes are not sent.
+        assert_eq!(crate::input::mac_keycode_to_vk(72), 0);
+        assert_eq!(crate::input::mac_keycode_to_vk(73), 0);
+        assert_eq!(crate::input::mac_keycode_to_vk(74), 0);
+        assert_eq!(crate::input::mac_keycode_to_vk(52), 0);
+        assert_eq!(crate::input::mac_keycode_to_vk(500), 0);
     }
 
     #[cfg(target_os = "linux")]

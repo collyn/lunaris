@@ -10,6 +10,7 @@
 #include <QWindow>
 #include <QScreen>
 #include <QEvent>
+#include <QKeyEvent>
 #include <QFileOpenEvent>
 #include <QUrl>
 #include <QMouseEvent>
@@ -563,12 +564,33 @@ QApplication *g_widgets_app = nullptr;
 extern "C" void lunaris_handle_opened_url(const char* url);
 
 namespace {
-class OpenedLinkFilter : public QObject {
+// The macOS virtual key code of the key event being delivered, plus 1 (0: not
+// a key event yet). Qt gives QML no scan code on macOS, and the virtual key
+// code names the key's position, which is what the host is sent.
+std::atomic<unsigned int> g_nativeKeyPosition{0};
+
+class MacApplicationFilter : public QObject {
 public:
     using QObject::QObject;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+            // Seen here before the stream view's key handler runs for the
+            // same event. Qt gives the modifier keys no code (0, which is
+            // the A key's): those are told by Qt's key.
+            auto* ke = static_cast<QKeyEvent*>(event);
+            bool modifier = false;
+            switch (ke->key()) {
+            case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Meta: case Qt::Key_Alt:
+            case Qt::Key_AltGr: case Qt::Key_CapsLock:
+                modifier = true;
+                break;
+            default:
+                break;
+            }
+            g_nativeKeyPosition.store(modifier ? 0 : ke->nativeVirtualKey() + 1, std::memory_order_relaxed);
+        }
         if (event->type() == QEvent::FileOpen) {
             const QUrl url = static_cast<QFileOpenEvent*>(event)->url();
             if (url.scheme() == QLatin1String("lunaris")) {
@@ -580,13 +602,22 @@ protected:
     }
 };
 } // namespace
+
+extern "C" unsigned int lunaris_native_key_position() {
+    return g_nativeKeyPosition.load(std::memory_order_relaxed);
+}
 #endif
 
 void create_widgets_application() {
     if (!g_widgets_app) {
+#if defined(Q_OS_MACOS)
+        // Qt swaps Control and Command on macOS (Command reads as Control):
+        // the host is sent the keys as they are, Command as the Windows key.
+        QCoreApplication::setAttribute(Qt::AA_MacDontSwapCtrlAndMeta);
+#endif
         g_widgets_app = new QApplication(g_app_argc, g_app_argv);
 #if defined(Q_OS_MACOS)
-        g_widgets_app->installEventFilter(new OpenedLinkFilter(g_widgets_app));
+        g_widgets_app->installEventFilter(new MacApplicationFilter(g_widgets_app));
 #endif
 #ifdef LUNARIS_VERSION
         QCoreApplication::setApplicationVersion(QStringLiteral(LUNARIS_VERSION));

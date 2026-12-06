@@ -94,7 +94,7 @@ fn handle_instance_message(msg: &str) {
 }
 
 /// macOS: a `lunaris://` link the system handed to the app (video_helper.cpp's
-/// `OpenedLinkFilter`), a click that started the app included. Checked and
+/// `MacApplicationFilter`), a click that started the app included. Checked and
 /// handled like a link from a second copy of the app.
 #[cfg(target_os = "macos")]
 #[no_mangle]

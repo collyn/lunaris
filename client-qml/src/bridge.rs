@@ -1190,6 +1190,17 @@ impl qobject::StreamBridge {
         let binding = self.as_ref();
         let senders = binding.rust().input_senders.lock().unwrap();
         if let Some(ref s) = *senders {
+            // macOS: Qt has no scan code there; the position comes from the
+            // key event itself (video_helper.cpp).
+            #[cfg(target_os = "macos")]
+            let native_scan_code = {
+                extern "C" {
+                    fn lunaris_native_key_position() -> u32;
+                }
+                let _ = native_scan_code;
+                // SAFETY: reads an atomic set by the application's event filter.
+                (unsafe { lunaris_native_key_position() }) as i32
+            };
             super::input::handle_key_event_at(
                 key,
                 modifiers,
