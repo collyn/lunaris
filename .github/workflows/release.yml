@@ -547,7 +547,8 @@ jobs:
           name: agent-installer-windows
           path: lunaris-agent-installer.exe
 
-  # macOS: Lunaris.app (agent + menu bar helper) and the server, for Apple
+  # macOS: Lunaris.app (agent + menu bar helper), "Lunaris Client.app" (the
+  # stream window that lunaris:// links open) and the server, for Apple
   # Silicon and Intel (cross-compiled on the Apple Silicon runner; the Qt
   # from aqt is universal). The agent captures with ScreenCaptureKit and
   # encodes with VideoToolbox (trimmed static FFmpeg, build-ffmpeg-macos.sh).
@@ -614,20 +615,23 @@ jobs:
           host: 'mac'
           target: 'desktop'
           arch: 'clang_64'
+          # The client: QVideoSink.
+          modules: 'qtmultimedia qtshadertools'
 
       - name: Tools for the app icon
         run: brew install librsvg
 
-      - name: Build agent, menu bar helper and server
+      - name: Build agent, menu bar helper, client and server
         run: |
           set -euo pipefail
           Q="$QT_ROOT_DIR"
           # cxx-qt 0.6 looks for Qt's headers in include/, the macOS Qt keeps
           # them in its frameworks.
           inc=""
-          for m in QtCore QtGui QtQml QtQuick QtWidgets QtNetwork QtQmlModels; do inc="$inc -I$Q/lib/$m.framework/Headers"; done
+          for m in QtCore QtGui QtQml QtQuick QtWidgets QtNetwork QtQmlModels QtMultimedia QtOpenGL QtQuickControls2; do inc="$inc -I$Q/lib/$m.framework/Headers"; done
           export QMAKE="$Q/bin/qmake" CXXFLAGS="-F$Q/lib $inc" FFMPEG_DIR="$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}"
-          cargo build --release --locked --target ${{ matrix.target }} -p agent -p approval-helper -p server
+          cargo build --release --locked --target ${{ matrix.target }} -p agent -p approval-helper -p server \
+            -p client-desktop --features client-desktop/static-ffmpeg
 
       # The project's self-signed code signing certificate (MACOS_SIGNING_P12,
       # base64 of a .p12, and its password): every release signed by it keeps
@@ -665,6 +669,7 @@ jobs:
           out="target/${{ matrix.target }}/release"
           mkdir -p dist
           scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist
+          scripts/packaging/macos/make-client-app.sh "$out/client-desktop" "$QT_ROOT_DIR" "$version" dist
           cp "$out/server" dist/lunaris-server
           codesign --force --sign "${LUNARIS_MAC_SIGN_IDENTITY:--}" --identifier dev.lunaris.server dist/lunaris-server
           tar -C dist -czf "dist/lunaris-server-macos-${{ matrix.arch }}.tar.gz" lunaris-server

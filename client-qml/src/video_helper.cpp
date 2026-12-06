@@ -10,6 +10,8 @@
 #include <QWindow>
 #include <QScreen>
 #include <QEvent>
+#include <QFileOpenEvent>
+#include <QUrl>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QMetaObject>
@@ -553,9 +555,39 @@ char *g_app_argv[] = {g_app_arg0, nullptr};
 QApplication *g_widgets_app = nullptr;
 }
 
+#if defined(Q_OS_MACOS)
+// macOS hands a clicked `lunaris://` link to the app as an Apple event, which
+// Qt turns into a QFileOpenEvent: the link is never on the command line, also
+// not when the click starts the app. It goes the way a link from a second
+// copy of the app goes on the other systems (lib.rs).
+extern "C" void lunaris_handle_opened_url(const char* url);
+
+namespace {
+class OpenedLinkFilter : public QObject {
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::FileOpen) {
+            const QUrl url = static_cast<QFileOpenEvent*>(event)->url();
+            if (url.scheme() == QLatin1String("lunaris")) {
+                lunaris_handle_opened_url(url.toString(QUrl::FullyEncoded).toUtf8().constData());
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+} // namespace
+#endif
+
 void create_widgets_application() {
     if (!g_widgets_app) {
         g_widgets_app = new QApplication(g_app_argc, g_app_argv);
+#if defined(Q_OS_MACOS)
+        g_widgets_app->installEventFilter(new OpenedLinkFilter(g_widgets_app));
+#endif
 #ifdef LUNARIS_VERSION
         QCoreApplication::setApplicationVersion(QStringLiteral(LUNARIS_VERSION));
 #endif
@@ -567,6 +599,13 @@ void create_widgets_application() {
         // KDE's platform theme switches Qt Quick Controls to "org.kde.desktop"
         // as soon as a QApplication exists; that style breaks our custom
         // controls. Keep Qt's stock Linux default unless the user chose one.
+        if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+            QQuickStyle::setStyle(QStringLiteral("Fusion"));
+        }
+#endif
+#if defined(Q_OS_MACOS)
+        // The native "macOS" style, the default there, does not let controls
+        // be customised (backgrounds, indicators): ours would lose their look.
         if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
             QQuickStyle::setStyle(QStringLiteral("Fusion"));
         }

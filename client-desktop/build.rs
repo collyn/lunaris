@@ -1,4 +1,4 @@
-//! Windows: the program's icon and its manifest.
+//! Windows: the program's icon and its manifest. macOS: where it finds Qt.
 //!
 //! The manifest asks for no administrator rights (`asInvoker`): the client
 //! only shows streams. Earlier versions were also the host agent and asked for
@@ -9,6 +9,13 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=windows/app.manifest");
+    // macOS: "Lunaris Client.app" keeps Qt in Contents/Frameworks (macdeployqt,
+    // scripts/packaging/macos/make-client-app.sh): the program looks there, and
+    // room is left for macdeployqt to rewrite the library paths.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

@@ -68,6 +68,7 @@ fn main() {
         ("gpu_video_item", "src/gpu_video_item.h"),
         ("d3d11_video_item", "src/d3d11_video_item.h"),
         ("vaapi_dmabuf_video_item", "src/vaapi_dmabuf_video_item.h"),
+        ("iosurface_video_item", "src/iosurface_video_item.h"),
         ("host_cursor", "src/host_cursor.h"),
     ];
     let mut moc_cpp_files = Vec::new();
@@ -127,6 +128,7 @@ fn main() {
             cc.file("src/gpu_video_item.cpp");
             cc.file("src/d3d11_video_item.cpp");
             cc.file("src/vaapi_dmabuf_video_item.cpp");
+            cc.file("src/iosurface_video_item.cpp");
             cc.file("src/host_cursor.cpp");
             cc.file("src/keyboard_grab.cpp");
             for moc_cpp in &moc_cpp_files {
@@ -139,6 +141,12 @@ fn main() {
             cc.define("LUNARIS_VERSION", Some(format!("\"{}\"", version).as_str()));
             if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
                 println!("cargo:rustc-link-lib=EGL");
+            }
+            if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+                // The IOSurface renderer (iosurface_video_item.cpp).
+                println!("cargo:rustc-link-lib=framework=OpenGL");
+                println!("cargo:rustc-link-lib=framework=CoreVideo");
+                println!("cargo:rustc-link-lib=framework=IOSurface");
             }
             if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
                 println!("cargo:rustc-link-lib=d3d11");
@@ -163,6 +171,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/d3d11_video_item.cpp");
     println!("cargo:rerun-if-changed=src/vaapi_dmabuf_video_item.h");
     println!("cargo:rerun-if-changed=src/vaapi_dmabuf_video_item.cpp");
+    println!("cargo:rerun-if-changed=src/iosurface_video_item.h");
+    println!("cargo:rerun-if-changed=src/iosurface_video_item.cpp");
     println!("cargo:rerun-if-changed=src/host_cursor.h");
     println!("cargo:rerun-if-changed=src/host_cursor.cpp");
     println!("cargo:rerun-if-changed=src/keyboard_grab.cpp");

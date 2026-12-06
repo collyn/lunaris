@@ -93,6 +93,23 @@ fn handle_instance_message(msg: &str) {
     }
 }
 
+/// macOS: a `lunaris://` link the system handed to the app (video_helper.cpp's
+/// `OpenedLinkFilter`), a click that started the app included. Checked and
+/// handled like a link from a second copy of the app.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn lunaris_handle_opened_url(url: *const std::ffi::c_char) {
+    if url.is_null() {
+        return;
+    }
+    // SAFETY: the caller passes a NUL-terminated string that lives for the call.
+    let url = unsafe { std::ffi::CStr::from_ptr(url) };
+    match url.to_str() {
+        Ok(url) => handle_instance_message(&format!("CONNECT {url}")),
+        Err(_) => warn!("Ignored an opened link that is not UTF-8"),
+    }
+}
+
 /// True when another copy of the app (this user's) took this one's link
 /// and this copy should exit. The channel is private to the user
 /// (single_instance.rs): a listener that is not this user's app never gets
@@ -390,6 +407,11 @@ pub fn run() {
             error!("Failed to set static APP_ARGS configuration OnceLock.");
             std::process::exit(1);
         }
+    } else if cfg!(target_os = "macos") {
+        // macOS never puts a link on the command line: the click that starts
+        // the app delivers it once the application runs
+        // (`lunaris_handle_opened_url`). Opened without a link, the window
+        // says where computers are opened from.
     } else if !std::env::args().nth(1).is_some_and(|a| a.starts_with("lunaris://")) {
         // Nothing to show: the client opens a computer from the Lunaris
         // server's web page (Connect, "Open in the Lunaris app").

@@ -352,6 +352,8 @@ pub struct HardwareDecoder {
     /// The device is the D3D11 renderer's decode device (frames can be
     /// handed to it).
     d3d11_device: bool,
+    /// macOS: the last VideoToolbox picture went to the IOSurface renderer.
+    iosurface_presented: bool,
     hardware_decode_requested: bool,
     /// Hardware decoding was asked for and this FFmpeg's decoder for the
     /// codec cannot do it on any device (`codec_decodes_on`).
@@ -652,6 +654,7 @@ impl HardwareDecoder {
             hw_device_ctx,
             hw_device_type,
             d3d11_device,
+            iosurface_presented: false,
             hardware_decode_requested,
             codec_without_hw,
             software_label: software_label(&decoder_name),
@@ -725,6 +728,20 @@ impl HardwareDecoder {
     /// Explicit `LUNARIS_CLIENT_DMABUF_GL=1` forces it on; `=0` forces it off.
     /// When unset, auto-enable on Linux (where VAAPI + EGL DMABUF may work),
     /// otherwise off.
+    /// macOS: VideoToolbox pictures are shown from their IOSurfaces unless
+    /// LUNARIS_CLIENT_IOSURFACE_GL=0 or LUNARIS_CLIENT_CPU_PRESENT=1 says no.
+    fn iosurface_gl_requested() -> bool {
+        static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| {
+            let is = |name: &str, values: [&str; 2]| {
+                std::env::var(name).is_ok_and(|v| values.iter().any(|x| v.eq_ignore_ascii_case(x)))
+            };
+            cfg!(target_os = "macos")
+                && !is("LUNARIS_CLIENT_IOSURFACE_GL", ["0", "false"])
+                && !is("LUNARIS_CLIENT_CPU_PRESENT", ["1", "true"])
+        })
+    }
+
     fn dmabuf_gl_requested() -> bool {
         // Read once, like cuda_gl_requested.
         static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -767,6 +784,10 @@ impl HardwareDecoder {
             return "D3D11";
         }
 
+        if self.iosurface_presented {
+            return "IOSurface/OpenGL";
+        }
+
         "CPU/QVideoSink"
     }
 
@@ -802,6 +823,11 @@ impl HardwareDecoder {
                 && crate::bridge::qobject::d3d11_render_failed()
             {
                 return "D3D11 present not available (see the 'D3D11 renderer disabled' log line); using CPU/QVideoSink".to_string();
+            }
+            if self.hw_device_type == ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+                && crate::bridge::qobject::iosurface_render_failed()
+            {
+                return "IOSurface present failed; using CPU/QVideoSink".to_string();
             }
             return "GPU decode with CPU/QVideoSink present".to_string();
         }
@@ -1044,6 +1070,10 @@ impl HardwareDecoder {
         }
 
         if self.try_present_d3d11(gpu_frame)? {
+            return Ok(DecodedFrame::NativePresented);
+        }
+
+        if self.try_present_iosurface(gpu_frame) {
             return Ok(DecodedFrame::NativePresented);
         }
 
@@ -1536,6 +1566,30 @@ impl HardwareDecoder {
     #[cfg(not(target_os = "linux"))]
     fn try_present_dmabuf(&mut self, _gpu_frame: *mut ffi::AVFrame) -> Result<bool, anyhow::Error> {
         Ok(false)
+    }
+
+    /// macOS: hands a VideoToolbox frame (a CVPixelBuffer on an IOSurface, in
+    /// GPU memory) to the renderer, which attaches it to its textures without
+    /// a copy. On success the renderer owns the frame (it frees it when
+    /// replaced); the caller must not free it. False (not VideoToolbox, a
+    /// format the renderer does not take, renderer disabled): the frame goes
+    /// through the CPU.
+    fn try_present_iosurface(&mut self, gpu_frame: *mut ffi::AVFrame) -> bool {
+        if self.hw_device_type != ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+            || !Self::iosurface_gl_requested()
+        {
+            return false;
+        }
+        let delivered = unsafe {
+            (*gpu_frame).format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as i32
+                && !(*gpu_frame).data[3].is_null()
+                && crate::bridge::qobject::deliver_iosurface_frame(
+                    (*gpu_frame).data[3] as usize as u64,
+                    gpu_frame as usize as u64,
+                )
+        };
+        self.iosurface_presented = delivered;
+        delivered
     }
 
     /// Hands a D3D11VA frame to the renderer. On success the renderer owns

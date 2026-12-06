@@ -50,7 +50,7 @@ ApplicationWindow {
     property string activeInputProtocol: "webrtc"
     property bool useCuda: true
     property string renderBackend: "auto_gpu"
-    property bool nativeVideoActive: gpuVideoItem.cudaActive || d3d11VideoItem.d3d11Active || vaapiDmabufVideoItem.dmabufActive
+    property bool nativeVideoActive: gpuVideoItem.cudaActive || d3d11VideoItem.d3d11Active || vaapiDmabufVideoItem.dmabufActive || ioSurfaceVideoItem.surfaceActive
     property int hostCursorX: streamWidth / 2
     property int hostCursorY: streamHeight / 2
     property bool hostCursorVisible: false
@@ -838,6 +838,12 @@ ApplicationWindow {
                 id: vaapiDmabufVideoItem
                 anchors.fill: parent
                 visible: vaapiDmabufVideoItem.dmabufSupported && window.useCuda && vaapiDmabufVideoItem.dmabufActive
+            }
+
+            IOSurfaceVideoItem {
+                id: ioSurfaceVideoItem
+                anchors.fill: parent
+                visible: ioSurfaceVideoItem.surfaceSupported && window.useCuda && ioSurfaceVideoItem.surfaceActive
             }
 
         }

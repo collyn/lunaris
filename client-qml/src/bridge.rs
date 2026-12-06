@@ -445,6 +445,7 @@ pub mod qobject {
         include!("gpu_video_item.h");
         include!("d3d11_video_item.h");
         include!("vaapi_dmabuf_video_item.h");
+        include!("iosurface_video_item.h");
 
         #[cxx_name = "QVideoSink"]
         type QVideoSink;
@@ -577,6 +578,17 @@ pub mod qobject {
 
         #[rust_name = "set_dmabuf_stream_active"]
         fn set_dmabuf_stream_active(active: bool);
+
+        /// macOS: hands the CVPixelBuffer of a VideoToolbox AVFrame (`owner`)
+        /// to the renderer; true = the renderer owns (and frees) the frame now.
+        #[rust_name = "deliver_iosurface_frame"]
+        unsafe fn deliver_iosurface_frame(pixel_buffer: u64, owner: u64) -> bool;
+
+        #[rust_name = "iosurface_render_failed"]
+        fn iosurface_render_failed() -> bool;
+
+        #[rust_name = "set_iosurface_stream_active"]
+        fn set_iosurface_stream_active(active: bool);
     }
 
     unsafe extern "C++" {
@@ -991,6 +1003,7 @@ impl qobject::StreamBridge {
         qobject::set_cuda_stream_active(true);
         qobject::set_d3d11_stream_active(true);
         qobject::set_dmabuf_stream_active(true);
+        qobject::set_iosurface_stream_active(true);
 
         // Create tokio runtime if not exists
         let rt = match tokio::runtime::Runtime::new() {
@@ -1058,6 +1071,7 @@ impl qobject::StreamBridge {
         qobject::set_cuda_stream_active(false);
         qobject::set_d3d11_stream_active(false);
         qobject::set_dmabuf_stream_active(false);
+        qobject::set_iosurface_stream_active(false);
         let handle = self
             .as_mut()
             .rust_mut()

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.lunaris.client</string>
+    <key>CFBundleName</key>
+    <string>Lunaris Client</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lunaris Client</string>
+    <key>CFBundleExecutable</key>
+    <string>lunaris-client</string>
+    <key>CFBundleIconFile</key>
+    <string>Lunaris</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- "Open in the Lunaris app" on the web page opens lunaris:// links. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.lunaris.client.link</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>lunaris</string>
+            </array>
+        </dict>
+    </array>
+    <!-- The microphone goes to the remote computer only when the session
+         turns it on. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Lunaris sends your microphone to the remote computer when you turn it on for a session.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>AGPL-3.0-or-later</string>
+</dict>
+</plist>

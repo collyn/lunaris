@@ -1,6 +1,7 @@
 #include "video_helper.h"
 #include "vaapi_dmabuf_video_item.h"
 #include "d3d11_video_item.h"
+#include "iosurface_video_item.h"
 
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -697,4 +698,5 @@ extern "C" void set_dmabuf_stream_active(bool active) {
 extern "C" void register_native_video_item_types() {
     D3D11VideoItem::registerTypes();
     VaapiDmabufVideoItem::registerTypes();
+    IOSurfaceVideoItem::registerTypes();
 }
