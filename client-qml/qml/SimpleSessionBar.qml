@@ -33,6 +33,9 @@ Item {
     // Windows computers only.
     property bool gameMouseOffered: false
     property bool gameMouseOn: false
+    // Why the game mouse cannot be turned on ("" when it can): shown under
+    // its label; a click then says what to do (main.qml).
+    property string gameMouseWhy: ""
     property bool statsOn: false
     // Linux: V-Sync can be switched (main.qml vsyncSwitchable).
     property bool vsyncOffered: false
@@ -471,7 +474,9 @@ Item {
             MenuRow {
                 width: parent.width
                 visible: bar.gameMouseOffered
+                objectName: "gameMouseRow"
                 label: I18n.t("Game mouse")
+                small: bar.gameMouseWhy
                 hasSwitch: true
                 on: bar.gameMouseOn
                 onClicked: bar.gameMouseToggled()

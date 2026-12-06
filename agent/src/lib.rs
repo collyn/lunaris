@@ -2340,6 +2340,8 @@ async fn run_session_logic(
                             .into_iter()
                             .map(|s| common::SourceInfoMsg { id: s.id, name: s.name, connector: s.target.connector, group: None, online: None, values: None })
                             .collect(),
+                        // The game mouse is this computer's own.
+                        game_mouse: if own_screen { crate::game_mouse::availability().map(str::to_string) } else { None },
                     },
                 );
                 if let Err(e) = agent_tx_clone.send(resp) {

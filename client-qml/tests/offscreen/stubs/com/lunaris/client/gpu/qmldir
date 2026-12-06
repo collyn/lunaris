@@ -2,4 +2,5 @@ module com.lunaris.client.gpu
 GpuVideoItem 1.0 GpuVideoItem.qml
 D3D11VideoItem 1.0 D3D11VideoItem.qml
 VaapiDmabufVideoItem 1.0 VaapiDmabufVideoItem.qml
+IOSurfaceVideoItem 1.0 IOSurfaceVideoItem.qml
 HostCursor 1.0 HostCursor.qml

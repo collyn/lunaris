@@ -197,6 +197,9 @@ pub static PENDING_HOST_CURSOR: std::sync::Mutex<Option<PendingHostCursor>> =
     std::sync::Mutex::new(None);
 
 pub static PENDING_HOST_OS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The host's game mouse as its capabilities said ("usbip", "none"; empty:
+/// not said), for `game_mouse_updated`.
+pub static PENDING_GAME_MOUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Debug, Clone)]
 pub struct PendingHostInfo {
@@ -656,6 +659,12 @@ pub mod qobject {
 
         #[qsignal]
         fn host_os_updated(self: Pin<&mut StreamBridge>, host_os: QString);
+
+        /// The remote computer's game mouse: "usbip" (ready), "none"
+        /// (usbip-win2 is not installed there), "" (not said: an older
+        /// server and agent, or a computer that needs none).
+        #[qsignal]
+        fn game_mouse_updated(self: Pin<&mut StreamBridge>, availability: QString);
 
         #[qsignal]
         fn host_info_updated(self: Pin<&mut StreamBridge>, gpu_info: QString, host_os: QString);
@@ -1435,6 +1444,12 @@ impl qobject::StreamBridge {
         if let Some(host_os) = host_os {
             self.as_mut()
                 .host_os_updated(cxx_qt_lib::QString::from(&host_os));
+        }
+
+        let game_mouse = { PENDING_GAME_MOUSE.lock().unwrap().take() };
+        if let Some(game_mouse) = game_mouse {
+            self.as_mut()
+                .game_mouse_updated(cxx_qt_lib::QString::from(&game_mouse));
         }
 
         let host_info = { PENDING_HOST_INFO.lock().unwrap().take() };
@@ -3892,8 +3907,10 @@ async fn run_webrtc_client_task(
                         gpu_info,
                         host_os,
                         sources,
+                        game_mouse,
                         ..
                     } => {
+                        *PENDING_GAME_MOUSE.lock().unwrap() = Some(game_mouse.unwrap_or_default());
                         if auto_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
                             let chosen = auto_codec_for_host(&encoders, gpu_info.as_deref());
                             println!("Codec auto: {} (host GPU {:?})", chosen, gpu_info);

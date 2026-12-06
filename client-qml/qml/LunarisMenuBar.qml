@@ -31,6 +31,12 @@ Item {
     // Whether V-Sync can be switched on this system (main.qml).
     property bool vsyncSwitchable: false
     signal cursorHideToggled()
+    // The game mouse of a Windows computer (main.qml): offered, on, and why
+    // it cannot be turned on ("" when it can).
+    property bool gameMouseOffered: false
+    property bool gameMouseOn: false
+    property string gameMouseWhy: ""
+    signal gameMouseToggled()
     signal settingsChanged(string res, int fps, string codec, int bitrate, int queueLimit, bool disableCuda, string renderBackend, string inputProtocol)
     signal exitTriggered()
     signal collapsed()
@@ -478,6 +484,70 @@ Item {
                 }
                 onClicked: {
                     menuContainer.lockToggled();
+                    if (!menuContainer.isPinned) autoHideTimer.restart();
+                }
+            }
+
+            // Game mouse: beside the lock, which it works with.
+            Button {
+                focusPolicy: Qt.NoFocus
+                id: gameMouseButton
+                objectName: "gameMouseButton"
+                visible: menuContainer.gameMouseOffered
+                width: 28
+                height: 28
+                padding: 0
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: menuContainer.gameMouseWhy === "" ? 1 : 0.55
+                LunarisToolTip {
+                    text: menuContainer.gameMouseWhy !== ""
+                        ? I18n.t("Game mouse") + ": " + menuContainer.gameMouseWhy
+                        : menuContainer.gameMouseOn
+                            ? I18n.t("Game mouse is on (for games with an anti-cheat). Click to turn it off.")
+                            : I18n.t("Game mouse: for games with an anti-cheat that ignore the remote mouse. Click to turn it on and lock the pointer.")
+                }
+                Accessible.name: I18n.t("Game mouse")
+                Accessible.checkable: true
+                Accessible.checked: menuContainer.gameMouseOn
+                background: Rectangle {
+                    anchors.fill: parent
+                    color: menuContainer.gameMouseOn ? Theme.live.accentFg
+                        : (gameMouseButton.hovered ? Theme.live.ink(0.12) : "transparent")
+                    radius: 14
+                }
+                contentItem: Canvas {
+                    id: gameMouseIcon
+                    width: 28
+                    height: 28
+                    contextType: "2d"
+                    Connections {
+                        target: menuContainer
+                        ignoreUnknownSignals: true
+                        function onGameMouseOnChanged() { gameMouseIcon.requestPaint(); }
+                    }
+                    onPaint: {
+                        var ctx = gameMouseIcon.getContext("2d");
+                        ctx.reset();
+                        ctx.strokeStyle = menuContainer.gameMouseOn ? "#ffffff" : Theme.live.text;
+                        ctx.lineWidth = 1.8;
+                        ctx.lineCap = "round";
+                        ctx.lineJoin = "round";
+                        // A mouse: a rounded body, the line between its buttons, the wheel.
+                        ctx.beginPath();
+                        ctx.moveTo(9.5, 12);
+                        ctx.arc(14, 12, 4.5, Math.PI, 0, false);
+                        ctx.lineTo(18.5, 17);
+                        ctx.arc(14, 17, 4.5, 0, Math.PI, false);
+                        ctx.closePath();
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.moveTo(14, 10.5);
+                        ctx.lineTo(14, 13.5);
+                        ctx.stroke();
+                    }
+                }
+                onClicked: {
+                    menuContainer.gameMouseToggled();
                     if (!menuContainer.isPinned) autoHideTimer.restart();
                 }
             }

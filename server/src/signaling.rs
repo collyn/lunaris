@@ -1448,11 +1448,24 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                 ));
             }
         }
-        SignalingMessage::CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, mut sources } => {
+        SignalingMessage::CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, mut sources, mut game_mouse } => {
             // A connection from a link sees only its link's source (none
             // for a link to the host's own screen).
+            let mut shows_a_source = false;
             if let Some((_, scope_source)) = state.client_scopes.read().unwrap().get(&target_id) {
                 sources.retain(|s| scope_source.as_deref() == Some(s.id.as_str()));
+                shows_a_source = scope_source.is_some();
+            }
+            // An agent that does not say its game mouse here said it when it
+            // connected (`AgentBuild::game_mouse`, kept with the computer).
+            if game_mouse.is_none() && !shows_a_source && host_os.as_deref() == Some("windows") {
+                game_mouse = sqlx::query_scalar::<_, Option<String>>("SELECT agent_game_mouse FROM hosts WHERE id = ?")
+                    .bind(agent_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten();
             }
             info!("Server: CapabilitiesResponse from agent {} for client {} ({} displays, {} encoders)", agent_id, target_id, displays.len(), encoders.len());
             let clients = state.clients.read().unwrap();
@@ -1465,6 +1478,7 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                     gpu_info,
                     host_os,
                     sources,
+                    game_mouse,
                 });
                 let _ = client_tx.send(msg);
             } else {
@@ -3227,6 +3241,43 @@ mod tests {
         assert!(bobs.rx_try().is_none());
     }
 
+    /// A Windows computer's capabilities say its game mouse: as the agent
+    /// says it, else as it said when it connected (kept with the computer).
+    #[tokio::test]
+    async fn capabilities_say_the_game_mouse() {
+        let state = state().await;
+        user_with_group(&state, "alice", "g", &["h1"]).await;
+        let _h1 = agent(&state, "h1");
+        let mut c1 = client(&state, "c1", "alice");
+        let caps = |host_os: &str, game_mouse: Option<&str>| SignalingMessage::CapabilitiesResponse {
+            target_id: "c1".into(),
+            displays: vec![],
+            encoders: vec![],
+            gpu_info: None,
+            host_os: Some(host_os.into()),
+            sources: vec![],
+            game_mouse: game_mouse.map(str::to_string),
+        };
+        let said = |c1: &mut Inbox<ServerToClientMessage>| match c1.rx_try() {
+            Some(ServerToClientMessage::Signaling(SignalingMessage::CapabilitiesResponse { game_mouse, .. })) => game_mouse,
+            _ => panic!("no capabilities"),
+        };
+        handle_client_signaling(SignalingMessage::GetCapabilities { target_id: "h1".into() }, "alice", "c1", state.clone()).await;
+        // Nothing known of the computer.
+        handle_agent_signaling(caps("windows", None), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1), None);
+        // What its agent said when it connected.
+        exec(&state, "UPDATE hosts SET agent_game_mouse = 'none' WHERE id = 'h1'").await;
+        handle_agent_signaling(caps("windows", None), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1).as_deref(), Some("none"));
+        // The agent's own word comes first.
+        handle_agent_signaling(caps("windows", Some("usbip")), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1).as_deref(), Some("usbip"));
+        // Not for another system (the agent shows a computer of another kind).
+        handle_agent_signaling(caps("linux", None), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1), None);
+    }
+
     /// An agent's answers reach only connections that have a session with
     /// it or asked it something.
     #[tokio::test]
@@ -3242,6 +3293,7 @@ mod tests {
             gpu_info: None,
             host_os: None,
             sources: vec![],
+            game_mouse: None,
         };
         let sdp = SignalingMessage::Sdp {
             target_id: "c1".into(),
@@ -3494,6 +3546,7 @@ mod tests {
             gpu_info: None,
             host_os: None,
             sources: vec![src("s1"), src("s2")],
+            game_mouse: None,
         };
         let mut rxs = Vec::new();
         for (conn, scope) in [("c-src", Some(Some("s1"))), ("c-screen", Some(None)), ("c-all", None)] {

@@ -24,6 +24,10 @@ Popup {
     property bool testerShown: false
     // main.qml: the game mouse of the computer shown is on.
     property bool gameMouseOn: false
+    // The computer shown is a Windows one (it has a game mouse to turn on),
+    // and what it said of it: "usbip", "none", "" (main.qml).
+    property bool gameMouseOffered: false
+    property string gameMouseAvailability: ""
 
     signal statsToggled(bool on)
     signal gameMouseToggled(bool on)
@@ -200,15 +204,33 @@ Popup {
             }
 
             // ===== Mouse =====
-            SectionTitle { text: I18n.t("Mouse") }
+            SectionTitle { visible: panel.gameMouseOffered; text: I18n.t("Mouse") }
             SettingRow {
+                visible: panel.gameMouseOffered
                 title: I18n.t("Game mouse")
-                hint: I18n.t("A USB mouse the remote computer plugs in, for games with an anti-cheat (League of Legends, Valorant) that ignore the remote mouse. When on, clicking the picture locks the pointer; hold Esc to let it go. Needs usbip-win2 on that Windows computer.")
+                hint: panel.gameMouseAvailability === "none"
+                    ? I18n.t("Needs usbip-win2 on the remote computer: install it there and restart its agent.")
+                    : I18n.t("A USB mouse the remote computer plugs in, for games with an anti-cheat (League of Legends, Valorant) that ignore the remote mouse. When on, clicking the picture locks the pointer; hold Esc to let it go. Needs usbip-win2 on that Windows computer.")
                 Toggle {
                     objectName: "gameMouseToggle"
+                    enabled: panel.gameMouseAvailability !== "none"
+                    opacity: enabled ? 1 : 0.5
                     checked: panel.gameMouseOn
                     onToggled: panel.gameMouseToggled(checked)
                     Accessible.name: I18n.t("Game mouse")
+                }
+            }
+            SettingRow {
+                visible: panel.gameMouseOffered
+                title: I18n.t("Status")
+                hint: panel.gameMouseAvailability === "usbip" ? I18n.t("Ready (usbip-win2)")
+                    : panel.gameMouseAvailability === "none" ? I18n.t("Not installed")
+                    : I18n.t("Not known (the server or the agent is older)")
+                SecondaryButton {
+                    objectName: "gameMouseDownload"
+                    visible: panel.gameMouseAvailability === "none"
+                    text: I18n.t("Download usbip-win2")
+                    onClicked: Qt.openUrlExternally("https://github.com/vadimgrn/usbip-win2/releases/latest")
                 }
             }
 

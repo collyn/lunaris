@@ -17,6 +17,7 @@ StubBridge {
     signal pointerAlwaysInPictureUpdated(bool always)
     signal hostCursorImageUpdated(string kind, string source, int width, int height, int hotspotX, int hotspotY)
     signal hostOsUpdated(string hostOs)
+    signal gameMouseUpdated(string availability)
     signal hostInfoUpdated(string gpuInfo, string hostOs)
     signal encoderStatusUpdated(string encoder, string hwType, string gpuInfo, string requestedEncoder, string hostOs, string displayId, string displayName)
     signal localCursorDelta(int rx, int ry)
@@ -70,6 +71,9 @@ StubBridge {
     function setKeyboardGrab(grab) { stub.keyboardGrabs = stub.keyboardGrabs.concat([grab]); }
     function setPointerLocked(locked) {}
     function currentHostId() { return "stub-host"; }
+    // The game mouse packets "sent" (true: on).
+    property var gameMice: []
+    function sendGameMouse(on) { stub.gameMice = stub.gameMice.concat([on]); }
     // The chat (chat.rs): what was sent, and the state the panel reads.
     property var chatSent: []
     property var chatFilesSent: []

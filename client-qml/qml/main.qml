@@ -73,17 +73,41 @@ ApplicationWindow {
     // The game mouse of the computer shown (ViewPrefs.gameMouseHosts): said
     // to its agent now and every 2 s while it is on (a reconnect, such as a
     // codec change, starts with it off there; packets are not resent).
+    // `gameMouseOn` is the viewer's choice for this computer;
+    // `gameMouseActive` is what happens: the choice, on a Windows computer
+    // that has the mouse (as the web client, src/gameMouse.ts).
     property bool gameMouseOn: false
+    // "usbip" (ready), "none" (usbip-win2 is not installed there), ""
+    // (not said: an older server and agent; the switch is then offered).
+    property string gameMouseAvailability: ""
+    readonly property bool gameMouseOffered: window.agentHostOs === "windows"
+    readonly property bool gameMouseReady: gameMouseOffered && gameMouseAvailability !== "none"
+    readonly property bool gameMouseActive: gameMouseOn && gameMouseReady
+    // Why the switch does nothing, for its line in the menus ("" when it works).
+    readonly property string gameMouseWhy: gameMouseOffered && !gameMouseReady ? I18n.t("Needs usbip-win2") : ""
     function setGameMouse(on) {
+        if (on && !window.gameMouseReady) {
+            // Not a dead switch: it says what is missing.
+            window.showToast(I18n.t("Needs usbip-win2 on the remote computer: install it there and restart its agent."));
+            return;
+        }
         ViewPrefs.setGameMouseFor(bridge.currentHostId(), on);
         window.gameMouseOn = on;
         bridge.sendGameMouse(on);
+        if (on) {
+            // The game mouse moves only a locked pointer: turning it on is
+            // for playing, so the pointer is locked at once.
+            window.isPointerLocked = true;
+            window.showToast(I18n.t("Game mouse on. Hold Esc to let the pointer go."));
+        } else {
+            window.showToast(I18n.t("Game mouse off."));
+        }
     }
     Timer {
         interval: 2000
         repeat: true
         triggeredOnStart: true
-        running: window.isStreamMode && window.gameMouseOn
+        running: window.isStreamMode && window.gameMouseActive
         onTriggered: bridge.sendGameMouse(true)
     }
     onIsStreamModeChanged: {
@@ -94,6 +118,7 @@ ApplicationWindow {
             systemKeysKind = bridge.systemKeysSupport();
         } else {
             pointerAlwaysInPicture = false;
+            gameMouseAvailability = "";
             systemKeysPaused = false;
             systemKeysHintShown = false;
         }
@@ -292,7 +317,7 @@ ApplicationWindow {
     // into the picture, and the host says its cursor is hidden (as the web,
     // src/pointerShown.ts).
     function gameMouseLocked() {
-        return window.gameMouseOn && window.isPointerLocked;
+        return window.gameMouseActive && window.isPointerLocked;
     }
 
     // Hold ESC to unlock cursor properties
@@ -601,6 +626,10 @@ ApplicationWindow {
             window.agentHostOs = String(hostOs).toLowerCase()
         }
 
+        onGameMouseUpdated: (availability) => {
+            window.gameMouseAvailability = String(availability)
+        }
+
         onHostInfoUpdated: (gpuInfo, hostOs) => {
             if (gpuInfo !== "") window.agentGpuInfo = gpuInfo
             if (hostOs !== "") window.agentHostOs = String(hostOs).toLowerCase()
@@ -881,7 +910,7 @@ ApplicationWindow {
             onPressed: (mouse) => {
                 rootContainer.forceActiveFocus();
                 // The game mouse moves only a locked pointer: a click locks it.
-                if (window.gameMouseOn && !window.isPointerLocked) {
+                if (window.gameMouseActive && !window.isPointerLocked) {
                     window.isPointerLocked = true;
                     return;
                 }
@@ -1130,6 +1159,10 @@ ApplicationWindow {
         hideLocalCursor: window.hideLocalCursor
         hostOs: window.agentHostOs
         vsyncSwitchable: window.vsyncSwitchable
+        gameMouseOffered: window.gameMouseOffered
+        gameMouseOn: window.gameMouseActive
+        gameMouseWhy: window.gameMouseWhy
+        onGameMouseToggled: window.setGameMouse(!window.gameMouseActive)
 
         onSessionSettingsRequested: {
             if (sessionSettings.opened) sessionSettings.close();
@@ -1228,8 +1261,9 @@ ApplicationWindow {
         soundOn: ViewPrefs.audioEnabled
         pointerLocked: window.isPointerLocked
         localCursorOn: !window.hideLocalCursor
-        gameMouseOffered: window.agentHostOs === "windows"
-        gameMouseOn: window.gameMouseOn
+        gameMouseOffered: window.gameMouseOffered
+        gameMouseOn: window.gameMouseActive
+        gameMouseWhy: window.gameMouseWhy
         statsOn: window.showStats
         vsyncOffered: window.vsyncSwitchable
         vsyncOn: ViewPrefs.vsync
@@ -1247,7 +1281,7 @@ ApplicationWindow {
         onSoundToggled: ViewPrefs.audioEnabled = !ViewPrefs.audioEnabled
         onLockToggled: window.isPointerLocked = !window.isPointerLocked
         onLocalCursorToggled: window.hideLocalCursor = !window.hideLocalCursor
-        onGameMouseToggled: window.setGameMouse(!window.gameMouseOn)
+        onGameMouseToggled: window.setGameMouse(!window.gameMouseActive)
         onStatsToggled: window.showStats = !window.showStats
         onVsyncToggled: ViewPrefs.vsync = !ViewPrefs.vsync
         onPinnedToggled: ViewPrefs.barPinned = !ViewPrefs.barPinned
@@ -1330,7 +1364,9 @@ ApplicationWindow {
         renderBackend: window.renderBackend
         systemKeysKind: window.systemKeysKind
         vsyncSwitchable: window.vsyncSwitchable
-        gameMouseOn: window.gameMouseOn
+        gameMouseOffered: window.gameMouseOffered
+        gameMouseAvailability: window.gameMouseAvailability
+        gameMouseOn: window.gameMouseActive
         onGameMouseToggled: (on) => window.setGameMouse(on)
         onStatsToggled: (on) => window.showStats = on
         onRenderBackendPicked: (backend) => menuBar.setRenderBackend(backend)
@@ -1340,6 +1376,7 @@ ApplicationWindow {
     // Clipboard/file sharing news (progress, saved, errors).
     Rectangle {
         id: shareToast
+        objectName: "shareToast"
         property alias text: shareToastText.text
         visible: opacity > 0 && window.isStreamMode
         opacity: 0

@@ -764,6 +764,13 @@ pub enum SignalingMessage {
         /// The other computers this host can show (through connectors).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sources: Vec<SourceInfoMsg>,
+        /// A Windows computer's game mouse (`GAME_MOUSE_USBIP`,
+        /// `GAME_MOUSE_NONE`), for the viewer's switch. From the agent, or
+        /// filled in by the server from what the agent said when it
+        /// connected (`AgentBuild::game_mouse`); None: not said, or no game
+        /// mouse is needed there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        game_mouse: Option<String>,
     },
     EncoderStatus {
         target_id: String,

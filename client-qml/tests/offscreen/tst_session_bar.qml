@@ -144,6 +144,75 @@ Item {
             compare(bridge.vsyncs[bridge.vsyncs.length - 1], true);
         }
 
+        // The game mouse (main.qml, the web client's src/gameMouse.ts): only
+        // with a Windows computer; a computer without usbip-win2 says why
+        // instead of switching; turning it on locks the pointer at once.
+        function test_game_mouse() {
+            var button = findChild(app, "gameMouseButton");
+            verify(button !== null, "the Advanced bar's button");
+            verify(!app.gameMouseOffered, "not before the computer is known to be a Windows one");
+            verify(!bar.gameMouseOffered);
+
+            // Windows without usbip-win2: offered, with the reason; a click
+            // changes nothing and sends nothing.
+            bridge.hostOsUpdated("windows");
+            bridge.gameMouseUpdated("none");
+            verify(app.gameMouseOffered);
+            compare(app.gameMouseWhy, "Needs usbip-win2");
+            press("simpleMoreButton");
+            var row = findChild(app, "gameMouseRow");
+            verify(row !== null && row.visible, "its line in the More menu");
+            compare(row.small, "Needs usbip-win2");
+            shot("game-mouse-not-installed");
+            var sentBefore = bridge.gameMice.length;
+            bar.gameMouseToggled();
+            verify(!app.gameMouseOn);
+            verify(!app.isPointerLocked);
+            compare(bridge.gameMice.length, sentBefore);
+            verify(findChild(app, "shareToast").text.indexOf("usbip-win2") !== -1, "the click says what is missing");
+
+            // With it: on, said to the host, kept for this computer, and
+            // the pointer is locked without a click on the picture.
+            bridge.gameMouseUpdated("usbip");
+            compare(app.gameMouseWhy, "");
+            bar.gameMouseToggled();
+            verify(app.gameMouseOn);
+            verify(app.gameMouseActive);
+            verify(app.isPointerLocked);
+            compare(bridge.gameMice[bridge.gameMice.length - 1], true);
+            compare(saved().gameMouseHosts, ["stub-host"]);
+            wait(300);
+            shot("game-mouse-on");
+
+            // The Advanced bar has its button, lit while it is on.
+            app.isPointerLocked = false;
+            bar.advancedRequested();
+            wait(400);
+            verify(button.visible);
+            shot("game-mouse-advanced-on");
+            mouseClick(button);
+            verify(!app.gameMouseOn);
+            compare(bridge.gameMice[bridge.gameMice.length - 1], false);
+            compare(saved().gameMouseHosts, []);
+            wait(300);
+            shot("game-mouse-advanced-off");
+            mouseClick(button);
+            verify(app.gameMouseOn);
+            verify(app.isPointerLocked);
+
+            // A computer that loses usbip-win2 (seen at the next session):
+            // the choice is kept, nothing is active.
+            bridge.gameMouseUpdated("none");
+            verify(app.gameMouseOn);
+            verify(!app.gameMouseActive);
+
+            // An older server and agent do not say: the switch works.
+            bridge.gameMouseUpdated("");
+            verify(app.gameMouseActive);
+            app.isPointerLocked = false;
+            app.setGameMouse(false);
+        }
+
         function test_advanced_and_back() {
             var advanced = findChild(app, "menuBar");
             verify(!advanced.visible);
