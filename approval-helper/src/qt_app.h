@@ -17,4 +17,26 @@ void tray_show_message(const QString &title, const QString &text, int timeout_ms
 // Runs the Qt event loop of the application created above.
 int exec_widgets_application();
 
+// The agent's window (qml/ManageWindow.qml), through bridge.rs. The
+// answers that are sentences are empty when the thing was done.
+bool manage_take_request();
+bool manage_primary();
+QString manage_status();
+QString manage_clipboard();
+QString manage_join(const QString &code);
+QString manage_connect(const QString &url, const QString &user, const QString &password, const QString &code);
+QString manage_leave();
+QString manage_autostart(bool on);
+void manage_restart();
+void manage_open(const QString &url);
+void manage_quit();
+// A newer release (JSON of `lunaris-agent update --check --json`, empty
+// until known), installing it, and this helper started again afterwards.
+void manage_update_check(bool again);
+QString manage_update_info();
+void manage_update_start();
+QString manage_update_state();
+void manage_update_seen();
+void manage_relaunch();
+
 #endif

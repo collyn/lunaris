@@ -21,6 +21,24 @@ pub mod qobject {
         fn tray_show_message(title: &QString, text: &QString, timeout_ms: i32);
         #[rust_name = "exec_widgets_application"]
         unsafe fn exec_widgets_application() -> i32;
+        // The agent's window (qt_app.cpp "What qml/ManageWindow.qml asks").
+        fn manage_take_request() -> bool;
+        fn manage_primary() -> bool;
+        fn manage_status() -> QString;
+        fn manage_clipboard() -> QString;
+        fn manage_join(code: &QString) -> QString;
+        fn manage_connect(url: &QString, user: &QString, password: &QString, code: &QString) -> QString;
+        fn manage_leave() -> QString;
+        fn manage_autostart(on: bool) -> QString;
+        fn manage_restart();
+        fn manage_open(url: &QString);
+        fn manage_quit();
+        fn manage_update_check(again: bool);
+        fn manage_update_info() -> QString;
+        fn manage_update_start();
+        fn manage_update_state() -> QString;
+        fn manage_update_seen();
+        fn manage_relaunch();
     }
 
     unsafe extern "RustQt" {
@@ -43,6 +61,48 @@ pub mod qobject {
         /// A notification from the tray icon (qt_app.cpp).
         #[qinvokable]
         fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32);
+
+        // The agent's window (ManageWindow.qml). Sentences are empty when
+        // the thing was done; `connect_server` answers "code" when the
+        // account's two-step code is needed.
+        #[qinvokable]
+        fn take_manage_request(self: &ApprovalBridge) -> bool;
+        #[qinvokable]
+        fn primary(self: &ApprovalBridge) -> bool;
+        #[qinvokable]
+        fn agent_status(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn clipboard(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn join(self: &ApprovalBridge, code: &QString) -> QString;
+        #[qinvokable]
+        fn connect_server(self: &ApprovalBridge, url: &QString, user: &QString, password: &QString, code: &QString) -> QString;
+        #[qinvokable]
+        fn leave(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn set_autostart(self: &ApprovalBridge, on: bool) -> QString;
+        #[qinvokable]
+        fn restart_agent(self: &ApprovalBridge);
+        #[qinvokable]
+        fn open_url(self: &ApprovalBridge, url: &QString);
+        #[qinvokable]
+        fn quit(self: &ApprovalBridge);
+
+        // A newer release of the agent: what is known of it (JSON, empty
+        // until asked), asking again, installing it ("running", "done" or
+        // why not), and this helper started again once it is installed.
+        #[qinvokable]
+        fn update_info(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn update_check(self: &ApprovalBridge);
+        #[qinvokable]
+        fn update_start(self: &ApprovalBridge);
+        #[qinvokable]
+        fn update_state(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn update_seen(self: &ApprovalBridge);
+        #[qinvokable]
+        fn relaunch(self: &ApprovalBridge);
     }
 }
 
@@ -64,5 +124,57 @@ impl qobject::ApprovalBridge {
 
     pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) {
         qobject::tray_show_message(title, text, timeout_ms);
+    }
+
+    pub fn take_manage_request(&self) -> bool {
+        qobject::manage_take_request()
+    }
+    pub fn primary(&self) -> bool {
+        qobject::manage_primary()
+    }
+    pub fn agent_status(&self) -> QString {
+        qobject::manage_status()
+    }
+    pub fn clipboard(&self) -> QString {
+        qobject::manage_clipboard()
+    }
+    pub fn join(&self, code: &QString) -> QString {
+        qobject::manage_join(code)
+    }
+    pub fn connect_server(&self, url: &QString, user: &QString, password: &QString, code: &QString) -> QString {
+        qobject::manage_connect(url, user, password, code)
+    }
+    pub fn leave(&self) -> QString {
+        qobject::manage_leave()
+    }
+    pub fn set_autostart(&self, on: bool) -> QString {
+        qobject::manage_autostart(on)
+    }
+    pub fn restart_agent(&self) {
+        qobject::manage_restart()
+    }
+    pub fn open_url(&self, url: &QString) {
+        qobject::manage_open(url)
+    }
+    pub fn quit(&self) {
+        qobject::manage_quit()
+    }
+    pub fn update_info(&self) -> QString {
+        qobject::manage_update_info()
+    }
+    pub fn update_check(&self) {
+        qobject::manage_update_check(true)
+    }
+    pub fn update_start(&self) {
+        qobject::manage_update_start()
+    }
+    pub fn update_state(&self) -> QString {
+        qobject::manage_update_state()
+    }
+    pub fn update_seen(&self) {
+        qobject::manage_update_seen()
+    }
+    pub fn relaunch(&self) {
+        qobject::manage_relaunch()
     }
 }

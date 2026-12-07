@@ -27,9 +27,15 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");
     }
 
+    // Windows: ShellExecuteExW (the agent's commands run as administrator).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-lib=shell32");
+    }
+
     for f in [
         "qml/Main.qml",
         "qml/ApprovalDialog.qml",
+        "qml/ManageWindow.qml",
         "qml/Theme.qml",
         "qml/qmldir",
         "qml/resources.qrc",

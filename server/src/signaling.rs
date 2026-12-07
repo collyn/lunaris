@@ -1024,6 +1024,18 @@ pub(crate) async fn agent_message(state: &Arc<SignalingState>, agent_id: &str, m
         AgentMessage::StatusUpdate { status } => {
             state.set_host_status(agent_id, status).await;
         }
+        AgentMessage::Leave => {
+            // Only the computer itself: an agent's connection speaks for
+            // its own id alone. Not for one the server connects to by its
+            // address (that one is removed on the web page).
+            if agent_id.starts_with("address:") || state.links.address_of(agent_id).is_some() {
+                return;
+            }
+            info!("Host {} left the server (asked at that computer)", agent_id);
+            if let Err(e) = crate::remove_host(state, agent_id).await {
+                warn!("Could not remove host {} that left: {}", agent_id, e);
+            }
+        }
         AgentMessage::Signaling(sig) => {
             handle_agent_signaling(sig, agent_id, state.clone()).await;
         }
@@ -3132,6 +3144,25 @@ mod tests {
         state.clients.write().unwrap().insert(conn.into(), tx);
         state.client_connections.write().unwrap().insert(conn.into(), user.into());
         rx
+    }
+
+    /// The person at a computer takes it off the server: only that
+    /// computer goes, with its connection.
+    #[tokio::test]
+    async fn a_computer_that_leaves_is_removed() {
+        let state = state().await;
+        for id in ["h1", "h2"] {
+            sqlx::query("INSERT INTO hosts (id, name, status) VALUES (?, ?, 'Online')").bind(id).bind(id).execute(&state.db).await.unwrap();
+        }
+        let _h1 = agent(&state, "h1");
+        let _h2 = agent(&state, "h2");
+        agent_message(&state, "h1", AgentMessage::Leave).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM hosts ORDER BY id").fetch_all(&state.db).await.unwrap();
+        assert_eq!(left, ["h2"]);
+        assert!(!state.agents.read().unwrap().contains_key("h1"));
+        assert!(state.agents.read().unwrap().contains_key("h2"));
+        // The message as an agent sends it.
+        assert_eq!(serde_json::to_string(&AgentMessage::Leave).unwrap(), r#"{"event":"Leave"}"#);
     }
 
     fn agent(state: &SignalingState, id: &str) -> Inbox<ServerToAgentMessage> {

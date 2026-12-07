@@ -3,6 +3,7 @@
     <file>Main.qml</file>
     <file>Theme.qml</file>
     <file>ApprovalDialog.qml</file>
+    <file>ManageWindow.qml</file>
     <file>qmldir</file>
     <file>icons/icon.png</file>
     <file>icons/tray-mono.png</file>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lunaris Agent
+GenericName=Remote desktop agent
+Comment=Add this computer to a Lunaris server with a join code
+Comment[vi]=Thêm máy này vào máy chủ Lunaris bằng mã tham gia
+Exec=lunaris-approval-helper --join
+Icon=lunaris-approval-helper
+Terminal=false
+Categories=Network;RemoteAccess;

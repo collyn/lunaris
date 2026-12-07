@@ -145,12 +145,12 @@ pub fn fetch_verified(key_b64: &str, version: &str, name: &str, fetch: &dyn Fetc
 }
 
 /// The network: HTTPS only, with limits.
-struct Https {
+pub(crate) struct Https {
     client: reqwest::blocking::Client,
 }
 
 impl Https {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let client = reqwest::blocking::Client::builder()
             .user_agent(updater::USER_AGENT)
             .https_only(true)
@@ -159,6 +159,26 @@ impl Https {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { client })
+    }
+
+    /// GitHub's description of the project's latest release (JSON): what
+    /// `lunaris-agent update` asks. Only a version is taken from it; the
+    /// files of that version are checked against the signed list.
+    pub(crate) fn latest(&self) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let response = self
+            .client
+            .get(updater::LATEST_RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .map_err(|e| format!("GitHub could not be asked for the latest release ({e})"))?;
+        if !response.status().is_success() {
+            return Err(format!("GitHub answered HTTP {} when asked for the latest release", response.status().as_u16()));
+        }
+        let mut out = Vec::new();
+        response.take(2 * 1024 * 1024).read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok(out)
     }
 
     fn get(&self, url: &str) -> Result<reqwest::blocking::Response, String> {
@@ -261,6 +281,14 @@ fn prepare_installer(_installer: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn start_installer() -> Result<(), String> {
     Err("not on this system".into())
+}
+
+/// The checked installer run now, by the task (`lunaris-agent update` from
+/// an elevated prompt).
+#[cfg(windows)]
+pub(crate) fn run_installer_task(installer: &Path) -> Result<(), String> {
+    prepare_installer(installer)?;
+    start_installer()
 }
 
 /// One update at a time; stays set once the installer was started (this

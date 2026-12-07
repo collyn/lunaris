@@ -37,6 +37,8 @@ pub mod connector;
 pub mod rustdesk;
 pub mod settings;
 mod share;
+mod self_update;
+mod sign_in;
 mod single;
 mod status;
 mod stream_priority;
@@ -76,6 +78,8 @@ use crate::pairing::AgentConfig;
     about = "The Lunaris agent: shares this computer with a Lunaris server (a daemon, no window)",
     long_about = "The Lunaris agent: shares this computer with a Lunaris server. It has no window: \
 it runs as a service and is managed from the server's web page.\n\n\
+  lunaris-agent --join CODE               join a server with the join code of its web page (Add computer)\n\
+  lunaris-agent --connect URL --user NAME join a server by signing in to it (password on standard input)\n\
   lunaris-agent --enroll --server URL     join a server (install token in LUNARIS_INSTALL_TOKEN)\n\
   lunaris-agent --cli                     run the agent (what the services run)\n\
   lunaris-agent status                    server, connection, addresses, settings\n\
@@ -137,6 +141,31 @@ struct Args {
     /// is used once, at the first connection.
     #[arg(long, requires = "server")]
     enroll: bool,
+
+    /// Join a Lunaris server with the join code its web page shows ("Add
+    /// computer"): the code holds the server's addresses, its certificate
+    /// and an install token, so nothing else is needed. `-` reads it from
+    /// standard input and `@FILE` from a file (a command line is visible
+    /// to other users). Does what --enroll does.
+    #[arg(long, value_name = "CODE", conflicts_with_all = ["enroll", "server"])]
+    join: Option<String>,
+
+    /// Join a Lunaris server by signing in to it (the tray's window does
+    /// this): its web address, with --user. The password is read from
+    /// standard input, or from the file --secrets names: the first line,
+    /// and the code of two-step sign-in on a second line when the account
+    /// has it. The account must be an administrator of the server. Does
+    /// what --enroll does. Exit status 3: the two-step code is needed.
+    #[arg(long, value_name = "URL", requires = "user", conflicts_with_all = ["enroll", "server", "join"])]
+    connect: Option<String>,
+
+    /// With --connect: the account's name on the server
+    #[arg(long, value_name = "NAME", requires = "connect")]
+    user: Option<String>,
+
+    /// With --connect: `-` (standard input, the default) or `@FILE`
+    #[arg(long, value_name = "-|@FILE", requires = "connect", default_value = "-")]
+    secrets: String,
 
     /// With --enroll: the install token. LUNARIS_INSTALL_TOKEN is better
     /// (a command line is visible to other users).
@@ -219,7 +248,28 @@ enum Command {
         /// Also print the access password
         #[arg(long)]
         show_password: bool,
+        /// One line of JSON (what the tray's window shows) instead
+        #[arg(long, conflicts_with = "show_password")]
+        json: bool,
     },
+    /// Update this agent to the project's latest release, when it is
+    /// newer: the release's file is downloaded, its signature and checksum
+    /// checked, and the system's installer run (the .deb with apt, asking
+    /// for an administrator's password; on Windows from an elevated
+    /// prompt). Installed another way, it names where to get the release.
+    Update {
+        /// Only say whether there is a newer release
+        #[arg(long)]
+        check: bool,
+        /// With --check: one line of JSON
+        #[arg(long, requires = "check")]
+        json: bool,
+    },
+    /// Take this computer off its Lunaris server: the server removes it
+    /// from its list, and the agent forgets the server (its address,
+    /// tokens and pinned certificate; every other setting stays). The
+    /// running agent does it once it starts again.
+    Leave,
     /// Change one setting in the config. A running agent uses it once it
     /// starts again (systemctl --user restart lunaris-agent, systemctl
     /// restart lunaris-agent-system, or restart the Windows service).
@@ -374,11 +424,71 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     }
 
     match &args.command {
-        Some(Command::Status { show_password }) => return cli::status(&config_path, *show_password).await,
+        Some(Command::Status { json: true, .. }) => return cli::status_json(&config_path),
+        Some(Command::Status { show_password, .. }) => return cli::status(&config_path, *show_password).await,
+        Some(Command::Leave) => return cli::leave(&config_path),
+        Some(Command::Update { check, json }) => {
+            let (check, json, config_path) = (*check, *json, config_path.clone());
+            // Blocking HTTP: on a thread of its own, not the runtime's.
+            return std::thread::spawn(move || cli::update(&config_path, check, json)).join().map_err(|_| "the update failed")?;
+        }
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),
         None => {}
     }
 
+    if let (Some(server), Some(user)) = (args.connect.clone(), args.user.clone()) {
+        let secrets = match args.secrets.trim().strip_prefix('@') {
+            Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
+            None => {
+                use std::io::Read;
+                let mut all = String::new();
+                std::io::stdin().take(4096).read_to_string(&mut all)?;
+                all
+            }
+        };
+        let mut lines = secrets.lines();
+        let password = lines.next().unwrap_or_default().to_string();
+        let code = lines.next().map(str::to_owned);
+        if password.is_empty() {
+            return Err("no password (the first line of standard input)".into());
+        }
+        let computer = hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+        // Blocking HTTP: on a thread of its own, not the runtime's.
+        let joined = std::thread::spawn(move || sign_in::sign_in(&server, &user, &password, code.as_deref(), &computer))
+            .join()
+            .map_err(|_| "signing in failed")?;
+        let joined = match joined {
+            Ok(joined) => joined,
+            Err(refused) => {
+                eprintln!("{}", refused.message);
+                std::process::exit(if refused.code_needed { 3 } else { 1 });
+            }
+        };
+        let mut args = args;
+        args.server = Some(joined.servers.join(","));
+        args.install_token = Some(joined.token);
+        args.server_cert_sha256 = joined.cert_sha256;
+        return enroll(&args, &config_path);
+    }
+    if let Some(code) = args.join.clone() {
+        let code = if code.trim() == "-" {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line
+        } else if let Some(file) = code.trim().strip_prefix('@') {
+            // From a file (the tray on Windows, where the agent is run as
+            // administrator and has no standard input).
+            std::fs::read_to_string(file).map_err(|e| format!("cannot read the join code from {file}: {e}"))?
+        } else {
+            code
+        };
+        let joined = JoinCode::parse(&code)?;
+        let mut args = args;
+        args.server = Some(joined.servers.join(","));
+        args.install_token = Some(joined.token);
+        args.server_cert_sha256 = joined.cert_sha256;
+        return enroll(&args, &config_path);
+    }
     if args.enroll {
         return enroll(&args, &config_path);
     }
@@ -493,7 +603,8 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     // A daemon: the person here answers through the approval helper, if
     // one connects (approval.rs); `--approval-stdio` answers on stdio.
     if !args.approval_stdio {
-        approval::spawn_helper_listener(&config.server_url);
+        let joined = cli::joined(&config);
+        approval::spawn_helper_listener(&config.server_url, joined);
     }
 
     // A package upgrade or a new AppImage does not restart this headless
@@ -685,6 +796,43 @@ fn server_candidates(server_url: &str, others: &[String]) -> Vec<String> {
         }
     }
     all
+}
+
+/// A join code (`--join`): what the server's web page shows in "Add
+/// computer" for a computer whose agent is already installed. `LJ1.` and the
+/// base64url of `{"s": [server addresses], "c": certificate SHA-256 (hex,
+/// optional), "t": install token}`. It is a secret like the install token in
+/// it.
+#[derive(Debug, PartialEq, Eq)]
+struct JoinCode {
+    servers: Vec<String>,
+    cert_sha256: Option<String>,
+    token: String,
+}
+
+impl JoinCode {
+    const PREFIX: &'static str = "LJ1.";
+
+    fn parse(code: &str) -> Result<Self, String> {
+        use base64::Engine;
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            s: Vec<String>,
+            #[serde(default)]
+            c: Option<String>,
+            t: String,
+        }
+        let not_one = "this is not a join code (copy it again from \"Add computer\" on the server's web page)";
+        // Pasted text: spaces and line breaks around or inside it are dropped.
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let body = code.strip_prefix(Self::PREFIX).ok_or(not_one)?;
+        let json = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).map_err(|_| not_one)?;
+        let wire: Wire = serde_json::from_slice(&json).map_err(|_| not_one)?;
+        if wire.s.is_empty() || wire.s.len() > 16 || wire.s.iter().any(|s| s.contains(',')) {
+            return Err(not_one.into());
+        }
+        Ok(Self { servers: wire.s, cert_sha256: wire.c.filter(|c| !c.trim().is_empty()), token: wire.t })
+    }
 }
 
 /// The config part of `--enroll`; returns the server address saved.
@@ -1136,6 +1284,12 @@ async fn run_server_connection(
             }
             Err(e) => {
                 failures = failures.saturating_add(1);
+                if config.leave_server && failures >= 3 {
+                    // Leaving a server that cannot be reached: forgotten
+                    // here all the same (the person asked for it).
+                    warn!("Leaving a server that does not answer ({}): it is not told, this computer stays listed there until an administrator removes it", e);
+                    forget_server_and_restart(&config);
+                }
                 let refused = e
                     .downcast_ref::<ServerRefused>()
                     .is_some_and(|r| matches!(r.status, 401 | 403 | 429));
@@ -1158,6 +1312,17 @@ async fn run_server_connection(
         CONNECTED_TO_SERVER.store(false, std::sync::atomic::Ordering::SeqCst);
         tokio::time::sleep(wait).await;
     }
+}
+
+/// The end of `lunaris-agent leave`: the server is taken out of the config
+/// file and the agent starts again without one (direct connections only).
+fn forget_server_and_restart(config: &AgentConfig) -> ! {
+    let path = crate::pairing::config_path();
+    match crate::pairing::update_config_file(path, config, crate::pairing::forget_server) {
+        Ok(()) => info!("Forgot the server in {}; starting again without one", path),
+        Err(e) => error!("Could not take the server out of {}: {}", path, e),
+    }
+    crate::approval::restart_agent()
 }
 
 /// How long the server may stay silent before the connection counts as dead
@@ -1243,6 +1408,15 @@ async fn connect_server_once(
     )?;
     info!("Connected to signaling server!");
     CONNECTED_TO_SERVER.store(true, std::sync::atomic::Ordering::SeqCst);
+    if !config.server_joined && !config.leave_server {
+        // Accepted by the server: this computer has joined it (the tray's
+        // window says so, and offers to leave it).
+        config.server_joined = true;
+        if let Err(e) = crate::pairing::update_config_file(crate::pairing::config_path(), config, |c| c.server_joined = true) {
+            warn!("Could not note in {} that this computer has joined its server: {}", crate::pairing::config_path(), e);
+        }
+        approval::set_joined(true);
+    }
     if !install_token.is_empty() {
         // Joined: from now on the key alone signs in.
         info!("Joined the server with the install token; it is no longer needed");
@@ -1255,6 +1429,25 @@ async fn connect_server_once(
     }
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
+    if config.leave_server {
+        // `lunaris-agent leave`: the server is told to remove this computer
+        // (it closes the connection when it has), then it is forgotten here.
+        info!("Leaving the server, as asked at this computer (`lunaris-agent leave`)");
+        let told = match serde_json::to_string(&AgentMessage::Leave) {
+            Ok(json) => ws_write.send(WsMessage::Text(json.into())).await.is_ok(),
+            Err(_) => false,
+        };
+        let closed = told
+            && tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                while let Some(Ok(_)) = ws_read.next().await {}
+            })
+            .await
+            .is_ok();
+        if !closed {
+            warn!("The server did not remove this computer (an older server?): it stays listed there, offline, until an administrator removes it");
+        }
+        forget_server_and_restart(config);
+    }
     let (server_tx, mut server_rx) = mpsc::unbounded_channel::<AgentMessage>();
     hub.set_server(Some(server_tx.clone()));
     chat::set_server(Some(server_tx.clone()));
@@ -2729,6 +2922,45 @@ mod enroll_tests {
         let started = std::time::Instant::now();
         assert_eq!(open_server(&mut config).await.unwrap().1, open);
         assert!(started.elapsed() < SERVER_DIAL_WAIT, "an address that does not answer is not waited for");
+    }
+
+    #[test]
+    fn a_join_code_holds_what_enroll_needs() {
+        use base64::Engine;
+        let make = |json: &str| format!("LJ1.{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json));
+        let code = make(r#"{"s":["https://192.168.1.5:8443","https://10.66.66.1:8443"],"c":"ABCD","t":"lit_0123456789abcdef"}"#);
+        let want = JoinCode {
+            servers: vec!["https://192.168.1.5:8443".into(), "https://10.66.66.1:8443".into()],
+            cert_sha256: Some("ABCD".into()),
+            token: "lit_0123456789abcdef".into(),
+        };
+        assert_eq!(JoinCode::parse(&code).unwrap(), want);
+        // As pasted: broken over lines, with spaces around.
+        let (a, b) = code.split_at(30);
+        assert_eq!(JoinCode::parse(&format!("  {a}\n {b}\r\n")).unwrap(), want);
+        // Without a certificate (a server behind a reverse proxy).
+        assert_eq!(JoinCode::parse(&make(r#"{"s":["https://lunaris.example.com"],"t":"lit_x"}"#)).unwrap().cert_sha256, None);
+        for bad in ["", "lit_0123456789abcdef", "LJ1.", "LJ1.!!!", &make("{}"), &make(r#"{"s":[],"t":"lit_x"}"#), &make(r#"{"s":["a,b"],"t":"lit_x"}"#), "LJ2.e30"] {
+            assert!(JoinCode::parse(bad).is_err(), "{bad}");
+        }
+
+        // The whole way into a config, as --enroll does it.
+        let dir = std::env::temp_dir().join(format!("lunaris-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_config.json");
+        let joined = JoinCode::parse(&make(&format!(r#"{{"s":["https://192.168.1.5:8443","https://10.66.66.1:8443"],"c":"{}","t":"lit_0123456789abcdef"}}"#, "ab".repeat(32)))).unwrap();
+        let mut args = Args::try_parse_from(["agent"]).unwrap();
+        args.server = Some(joined.servers.join(","));
+        args.install_token = Some(joined.token);
+        args.server_cert_sha256 = joined.cert_sha256;
+        enroll_config(&args, path.to_str().unwrap()).unwrap();
+        let c = crate::pairing::load_config(path.to_str().unwrap()).unwrap();
+        assert_eq!((c.server_url.as_str(), c.server_urls.as_slice()), ("wss://192.168.1.5:8443", &["wss://10.66.66.1:8443".to_string()][..]));
+        assert_eq!((c.server_cert_sha256, c.install_token.as_str()), ("ab".repeat(32), "lit_0123456789abcdef"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Not together with --enroll or --server.
+        assert!(Args::try_parse_from(["agent", "--join", "x", "--server", "y"]).is_err());
     }
 
     #[test]

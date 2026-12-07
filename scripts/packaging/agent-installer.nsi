@@ -235,6 +235,9 @@ Section "Approval helper (accept connections on this screen)" SecHelper
   File /r "..\..\lunaris-approval-helper\*"
   StrCpy $HelperChosen 1
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval" '"$INSTDIR\lunaris-approval-helper.exe"'
+  ; "Lunaris Agent" in the Start menu: the window that takes the server's
+  ; join code (removed with the other shortcuts on uninstall).
+  CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\lunaris-approval-helper.exe" "--join"
 SectionEnd
 
 Section "-Service and records"

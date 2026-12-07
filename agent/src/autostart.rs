@@ -89,6 +89,12 @@ fn config_home() -> std::io::Result<PathBuf> {
 /// `--enroll` on a desktop: see the module. Returns what was done, for the
 /// person.
 pub fn enable_user_start(config: &str) -> Result<String, String> {
+    enable_user_start_with(config, true)
+}
+
+/// As [`enable_user_start`]; `start_now` false leaves a running agent alone
+/// (`set autostart on`: only the next login changes).
+pub fn enable_user_start_with(config: &str, start_now: bool) -> Result<String, String> {
     let exe = this_exe().map_err(|e| e.to_string())?;
     let config = canonical(config);
     let default_config = config_home()
@@ -142,6 +148,14 @@ pub fn enable_user_start(config: &str) -> Result<String, String> {
         unit.display(),
         entry.display()
     );
+    if !start_now {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        return Ok(note);
+    }
     match start_user_unit_now() {
         Some(true) => note.push_str("\nStarted it now in your desktop session (systemctl --user status lunaris-agent)."),
         Some(false) => note.push_str("\nIt starts at your next desktop login (or now, in the desktop: systemctl --user start lunaris-agent)."),
@@ -346,6 +360,76 @@ pub fn enable_system_service() -> Result<String, String> {
     Ok(format!(
         "The system service {SYSTEM_UNIT} runs the agent now and at every boot (systemctl status {SYSTEM_UNIT}, journalctl -u {SYSTEM_UNIT})."
     ))
+}
+
+/// `set autostart off` for this user: the agent no longer starts with the
+/// desktop session (the systemd user service is not wanted by the session
+/// any more, the login entry is removed). One that runs now keeps running.
+pub fn disable_user_start() -> Result<String, String> {
+    let config_home = config_home().map_err(|e| e.to_string())?;
+    let link = config_home.join("systemd").join("user").join("graphical-session.target.wants").join(USER_UNIT);
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(config_home.join("autostart").join("lunaris-agent.desktop"));
+    if systemd_runs() {
+        // Links systemctl made itself (default.target and the like).
+        let _ = user_systemctl(&["disable", USER_UNIT]);
+        let _ = user_systemctl(&["daemon-reload"]);
+        if user_systemctl(&["is-enabled", "--quiet", USER_UNIT]) {
+            return Err(format!(
+                "{USER_UNIT} is still enabled (for every user of this computer: `systemctl --global disable {USER_UNIT}` as root)"
+            ));
+        }
+    }
+    Ok("The agent no longer starts when you log in (it keeps running until you log out or stop it).".into())
+}
+
+fn user_systemctl(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether the agent starts by itself for this user (the systemd user
+/// service is enabled, or there is a login entry).
+pub fn user_start_enabled() -> bool {
+    let Ok(config_home) = config_home() else { return false };
+    if config_home.join("systemd").join("user").join("graphical-session.target.wants").join(USER_UNIT).exists() {
+        return true;
+    }
+    if !systemd_runs() {
+        return config_home.join("autostart").join("lunaris-agent.desktop").exists();
+    }
+    user_systemctl(&["is-enabled", "--quiet", USER_UNIT])
+}
+
+/// The system service at boot: on or off (root). One that runs keeps running.
+pub fn set_system_start(on: bool) -> Result<String, String> {
+    let verb = if on { "enable" } else { "disable" };
+    if unsafe { libc::geteuid() } != 0 {
+        return Err(format!("not root: run `systemctl {verb} {SYSTEM_UNIT}` as root"));
+    }
+    if !Command::new("systemctl").args([verb, SYSTEM_UNIT]).status().is_ok_and(|s| s.success()) {
+        return Err(format!("systemctl could not {verb} {SYSTEM_UNIT}"));
+    }
+    Ok(if on {
+        "The agent starts when the computer starts.".into()
+    } else {
+        "The agent no longer starts when the computer starts.".into()
+    })
+}
+
+/// Whether the system service starts at boot.
+pub fn system_start_enabled() -> bool {
+    Command::new("systemctl")
+        .args(["is-enabled", "--quiet", SYSTEM_UNIT])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]

@@ -6073,3 +6073,7 @@ select option:disabled { color: var(--text-subtle); }
 }
 .signin-notice-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .signin-notice-danger { background: linear-gradient(135deg, #ef4444, #dc2626); }
+
+/* Add computer: the join code above the commands. */
+.install-join { display: flex; flex-direction: column; gap: 0.5rem; }
+.install-join-title { margin: 0.25rem 0 0; font-size: 14px; font-weight: 600; }

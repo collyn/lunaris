@@ -17,6 +17,7 @@ import {
   WINDOWS_PIN_CLASS,
   updateCommand,
   enrollCommand,
+  joinCode,
 } from '../src/installCommand.ts';
 
 const TOKEN = 'abc_DEF-123';
@@ -252,4 +253,15 @@ test('an agent that is installed is given every address too', () => {
     `LUNARIS_INSTALL_TOKEN='lit_abc' lunaris-agent --enroll --server 'https://192.168.1.5:8443,https://10.66.66.1:8443' --server-cert-sha256 ${CERT2}`);
   const proxied = parseInstallFetch({ script_origin: 'https://lunaris.example.com', others: { origins: ['https://10.66.66.1:8443'], spki_sha256: SPKI2, cert_sha256: CERT2 } })!;
   assert.ok(enrollCommand('windows', 'x', 'lit_abc', { fetch: proxied }).includes(`--server 'https://lunaris.example.com,https://10.66.66.1:8443' --server-cert-sha256 ${CERT2}`));
+});
+
+test('the join code holds the addresses, the certificate and the token', () => {
+  const read = (code: string) => {
+    assert.ok(code.startsWith('LJ1.') && /^[A-Za-z0-9._-]+$/.test(code), code);
+    return JSON.parse(Buffer.from(code.slice(4), 'base64url').toString());
+  };
+  assert.deepEqual(read(joinCode('http://x', 'lit_abc', SEVERAL)),
+    { s: ['https://192.168.1.5:8443', 'https://10.66.66.1:8443'], c: CERT2, t: 'lit_abc' });
+  // A server without HTTPS: the page's own address, no certificate.
+  assert.deepEqual(read(joinCode('http://srv.lan:8090/', 'lit_abc', null)), { s: ['http://srv.lan:8090'], t: 'lit_abc' });
 });

@@ -1061,6 +1061,12 @@ pub enum AgentMessage {
     },
     StatusUpdate { status: HostStatus },
     Signaling(SignalingMessage),
+    /// The person at this computer takes it off the server (`lunaris-agent
+    /// leave`, the tray's "Leave this server"): the server removes it as an
+    /// administrator's "Remove" does and closes the connection. Servers
+    /// from before this message drop it (the computer stays listed there,
+    /// offline, until an administrator removes it).
+    Leave,
     /// The other computers this agent shows and the kinds it can show, when
     /// it connects and whenever they change. Servers from before this
     /// message drop it.

@@ -25,6 +25,24 @@ pub unsafe extern "C" fn lunaris_helper_web_url(buf: *mut u8, len: usize) -> usi
     bytes.len()
 }
 
+/// Whether the connected agent has joined a server: 1 yes, 0 no, -1 not
+/// known (no agent, or one from before it said so).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_joined() -> i32 {
+    match crate::pending::joined() {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// Whether this helper was started to show the "Join a server" window
+/// (`--join`: the "Lunaris Agent" entry of the applications menu).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_join_wanted() -> bool {
+    crate::JOIN_WANTED.load(Ordering::SeqCst)
+}
+
 /// The tray's "Restart the agent".
 #[no_mangle]
 pub extern "C" fn lunaris_helper_restart() {

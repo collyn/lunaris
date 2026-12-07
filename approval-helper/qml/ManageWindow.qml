@@ -1,0 +1,576 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+
+// The window of the Lunaris agent (the tray's "Manage Lunaris Agent", the
+// "Lunaris Agent" entry of the applications menu): whether the agent runs,
+// its server (connect by signing in or with a join code, leave it), and its
+// start with the computer. The look of the web page (Theme.qml: the same
+// colours, radii and sizes as web/src/App.css). What it does is the agent's
+// own commands, run by qt_app.cpp.
+Window {
+    id: win
+    required property var agentBridge
+
+    title: "Lunaris Agent"
+    width: 460
+    height: Math.min(content.implicitHeight + 40, Screen.desktopAvailableHeight - 80)
+    minimumWidth: 460
+    maximumWidth: 460
+    color: Theme.bg
+    visible: false
+
+    // ---- Texts (Vietnamese when the system is) ----
+    readonly property bool vi: Qt.locale().name.indexOf("vi") === 0
+    readonly property var viText: ({
+        "Connected": "Đã kết nối",
+        "Not connected": "Chưa kết nối",
+        "No server": "Chưa có máy chủ",
+        "Not running": "Không chạy",
+        "Server": "Máy chủ",
+        "This computer is managed from": "Máy này được quản lý từ",
+        "Open web page": "Mở trang web",
+        "Leave server": "Rời máy chủ",
+        "Remove this computer from the server.": "Gỡ máy này khỏi máy chủ.",
+        "Use another server": "Dùng máy chủ khác",
+        "Cancel": "Hủy",
+        "Connect this computer to your Lunaris server.": "Kết nối máy này với máy chủ Lunaris của bạn.",
+        "Sign in": "Đăng nhập",
+        "Join code": "Mã tham gia",
+        "Server address": "Địa chỉ máy chủ",
+        "Username": "Tên đăng nhập",
+        "Password": "Mật khẩu",
+        "Two-step code": "Mã xác thực hai bước",
+        "The 6 digits from your authenticator app": "6 chữ số trong ứng dụng xác thực",
+        "Sign in with an administrator account of the server.": "Đăng nhập bằng tài khoản quản trị của máy chủ.",
+        "Connect": "Kết nối",
+        "Connecting…": "Đang kết nối…",
+        "On the server's web page open \"Add computer\", copy the join code and paste it here.": "Trên trang web của máy chủ, mở \"Add computer\", sao chép mã tham gia rồi dán vào đây.",
+        "Paste": "Dán",
+        "Join": "Tham gia",
+        "Joining…": "Đang tham gia…",
+        "This is not a join code: they start with LJ1.": "Đây không phải mã tham gia: mã bắt đầu bằng LJ1.",
+        "Enter the server address, your username and your password.": "Hãy nhập địa chỉ máy chủ, tên đăng nhập và mật khẩu.",
+        "This account has two-step sign-in: enter its code.": "Tài khoản này bật xác thực hai bước: hãy nhập mã.",
+        "Connected. This computer shows up on the server's web page in a moment.": "Đã kết nối. Máy này sẽ hiện trên trang web của máy chủ sau giây lát.",
+        "This computer": "Máy này",
+        "Start with the computer": "Khởi động cùng máy",
+        "The agent starts by itself when you sign in to this computer.": "Agent tự chạy khi bạn đăng nhập vào máy này.",
+        "The agent starts by itself when Windows starts.": "Agent tự chạy khi Windows khởi động.",
+        "Agent": "Agent",
+        "Version %1": "Phiên bản %1",
+        "Restart": "Khởi động lại",
+        "The agent is starting again.": "Agent đang khởi động lại.",
+        "Leave this server?": "Rời máy chủ này?",
+        "The server removes this computer from its list and nobody can connect to it through that server any more. To add it again you sign in or use a new join code. The agent's other settings stay.": "Máy chủ sẽ xóa máy này khỏi danh sách và không ai còn kết nối được vào nó qua máy chủ đó. Muốn thêm lại, bạn đăng nhập hoặc dùng mã tham gia mới. Các thiết lập khác của agent được giữ nguyên.",
+        "Leave": "Rời",
+        "This computer is leaving the server.": "Máy này đang rời máy chủ.",
+        "Leaving the server…": "Đang rời máy chủ…",
+        "Version %1 is available": "Đã có phiên bản %1",
+        "This computer runs %1.": "Máy này đang chạy %1.",
+        "Update now": "Cập nhật ngay",
+        "Updating…": "Đang cập nhật…",
+        "Downloading and checking the release, then installing it. You may be asked for an administrator's password.": "Đang tải và kiểm tra bản phát hành rồi cài đặt. Bạn có thể được hỏi mật khẩu quản trị.",
+        "This agent cannot update itself the way it was installed. Get the new version from the releases page.": "Agent này không tự cập nhật được với cách nó đã được cài. Hãy tải phiên bản mới ở trang phát hành.",
+        "Open the releases page": "Mở trang phát hành",
+        "Version %1 is installed. The agent starts again with it within a minute.": "Đã cài phiên bản %1. Agent sẽ chạy lại với phiên bản đó trong vòng một phút.",
+        "Up to date": "Mới nhất",
+        "Check for updates": "Kiểm tra cập nhật",
+        "Checking…": "Đang kiểm tra…",
+        "Lunaris Agent %1 is available": "Đã có Lunaris Agent %1",
+        "Open \"Manage Lunaris Agent\" from this icon to update.": "Mở \"Quản lý Lunaris Agent\" từ biểu tượng này để cập nhật."
+    })
+    function t(text) { return (vi && viText[text] !== undefined) ? viText[text] : text }
+
+    // ---- State ----
+    property var status: ({})
+    readonly property bool running: status.running === true
+    readonly property bool joined: status.joined === true
+    readonly property bool leaving: status.leaving === true
+    readonly property bool connected: status.connected === true
+    readonly property string serverUrl: status.server ? status.server : ""
+    property bool formOpen: false          // "Use another server"
+    property int way: 0                    // 0 sign in, 1 join code
+    property bool codeNeeded: false
+    property bool busy: false
+    property string said: ""
+    property bool saidBad: false
+    property bool confirmLeave: false
+    readonly property bool showForm: !joined || formOpen
+
+    // ---- A newer release ----
+    property var update: ({})              // what `update --check` said
+    property string updateState: ""        // "", "running", "done", or why not
+    property string notified: ""           // the version the tray told of
+    property bool checking: false
+    property string installed: ""          // the version just installed here
+    readonly property bool newer: update.newer === true && update.latest !== installed
+    readonly property bool canUpdate: newer && (update.how === "deb" || update.how === "windows")
+    function readUpdate() {
+        var text = agentBridge.updateInfo();
+        if (text !== "") { try { update = JSON.parse(text); checking = false } catch (e) {} }
+        updateState = agentBridge.updateState();
+        if (newer && notified !== update.latest) {
+            notified = update.latest;
+            // Told once at the tray; the window says it while it is open.
+            if (!visible)
+                agentBridge.notify(t("Lunaris Agent %1 is available").replace("%1", update.latest),
+                                   t("Open \"Manage Lunaris Agent\" from this icon to update."), 8000);
+        }
+        if (updateState === "done") {
+            // The new program is in place: this helper starts again as it.
+            agentBridge.updateSeen();
+            say(t("Version %1 is installed. The agent starts again with it within a minute.").replace("%1", update.latest), false);
+            installed = update.latest;
+            relaunch.restart();
+        } else if (updateState !== "" && updateState !== "running") {
+            agentBridge.updateSeen();
+            say(updateState, true);
+        }
+    }
+    // Asked a minute after the start, then looked at again and again (the
+    // helper asks GitHub at most every six hours).
+    Timer { interval: win.visible ? 1500 : 60000; repeat: true; running: true; triggeredOnStart: false; onTriggered: win.readUpdate() }
+    Timer { id: relaunch; interval: 4000; onTriggered: agentBridge.relaunch() }
+
+    function refresh() {
+        try { status = JSON.parse(agentBridge.agentStatus()) } catch (e) { status = ({}) }
+    }
+    function say(text, bad) { said = text; saidBad = bad === true }
+    // The agent takes a moment to start again: looked at a few times more.
+    function refreshSoon() { refresh(); soon.count = 0; soon.restart() }
+    Timer { id: soon; interval: 2500; repeat: true; property int count: 0
+        onTriggered: { win.refresh(); if (++count >= 6) stop() } }
+    // While it is open, kept up to date.
+    Timer { interval: 5000; repeat: true; running: win.visible && !win.busy; onTriggered: win.refresh() }
+
+    Timer { id: checkEnd; interval: 20000; onTriggered: win.checking = false }
+
+    function open() {
+        refresh();
+        readUpdate();
+        confirmLeave = false;
+        show(); raise(); requestActivate();
+    }
+    // A helper started only for this window ends with it.
+    onClosing: { if (!agentBridge.primary()) agentBridge.quit() }
+
+    // Run `work` after the busy state is painted (the agent's command
+    // takes a moment, and on Windows asks for an administrator).
+    function later(work) { busy = true; laterTimer.work = work; laterTimer.restart() }
+    Timer { id: laterTimer; interval: 60; property var work: null
+        onTriggered: { var w = work; work = null; try { w() } finally { win.busy = false } } }
+
+    function done(text) {
+        formOpen = false; codeNeeded = false;
+        password.text = ""; otp.text = ""; code.text = "";
+        say(text, false);
+        refreshSoon();
+    }
+    function doConnect() {
+        if (address.text.trim() === "" || username.text.trim() === "" || password.text === "") {
+            say(t("Enter the server address, your username and your password."), true); return;
+        }
+        say(t("Connecting…"), false);
+        later(function () {
+            var why = agentBridge.connectServer(address.text, username.text, password.text, otp.text);
+            if (why === "code") {
+                codeNeeded = true;
+                say(t("This account has two-step sign-in: enter its code."), otp.text.trim() !== "");
+                otp.forceActiveFocus();
+            } else if (why !== "") say(why, true);
+            else done(t("Connected. This computer shows up on the server's web page in a moment."));
+        });
+    }
+    function doJoin() {
+        var text = code.text.replace(/\s+/g, "");
+        if (text.indexOf("LJ1.") !== 0) { say(t("This is not a join code: they start with LJ1."), true); return }
+        say(t("Joining…"), false);
+        later(function () {
+            var why = agentBridge.join(text);
+            if (why !== "") say(why, true);
+            else done(t("Connected. This computer shows up on the server's web page in a moment."));
+        });
+    }
+    function doLeave() {
+        confirmLeave = false;
+        say(t("Leaving the server…"), false);
+        later(function () {
+            var why = agentBridge.leave();
+            if (why !== "") say(why, true);
+            else { say(t("This computer is leaving the server."), false); refreshSoon() }
+        });
+    }
+
+    // ---- Parts, as on the web page ----
+    component Card: Rectangle {
+        default property alias body: inner.data
+        Layout.fillWidth: true
+        implicitHeight: inner.implicitHeight + 32
+        radius: Theme.radiusLg
+        color: Theme.surface
+        border.width: 1
+        border.color: Theme.border
+        ColumnLayout { id: inner; anchors.fill: parent; anchors.margins: 16; spacing: 12 }
+    }
+    component Heading: Text {
+        color: Theme.textSubtle
+        font.pixelSize: 11
+        font.weight: Font.DemiBold
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 0.6
+    }
+    // kind: "primary" | "secondary" | "danger"
+    component Btn: Rectangle {
+        id: btn
+        property string label: ""
+        property string kind: "secondary"
+        property bool on: true
+        signal clicked()
+        implicitHeight: 36
+        implicitWidth: btnLabel.implicitWidth + 28
+        radius: Theme.radius
+        opacity: on ? 1 : 0.5
+        color: kind === "primary" ? (ma.containsMouse && on ? Theme.accentHover : Theme.accent)
+             : kind === "danger" ? (ma.containsMouse && on ? Qt.rgba(239 / 255, 68 / 255, 68 / 255, 0.16) : "transparent")
+             : (ma.containsMouse && on ? Theme.surface3 : Theme.surface2)
+        border.width: kind === "primary" ? 0 : 1
+        border.color: kind === "danger" ? Qt.rgba(239 / 255, 68 / 255, 68 / 255, 0.45) : Theme.borderStrong
+        activeFocusOnTab: true
+        Keys.onReturnPressed: if (on) clicked()
+        Keys.onSpacePressed: if (on) clicked()
+        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: parent.radius + 3; color: "transparent"
+            border.width: 2; border.color: Theme.accentA(0.6); visible: btn.activeFocus }
+        Text { id: btnLabel; anchors.centerIn: parent; text: btn.label; font.pixelSize: 13; font.weight: Font.DemiBold
+            color: btn.kind === "primary" ? Theme.textOnAccent : btn.kind === "danger" ? Theme.danger : Theme.textStrong }
+        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; enabled: btn.on
+            cursorShape: Qt.PointingHandCursor; onClicked: btn.clicked() }
+    }
+    component Field: ColumnLayout {
+        property alias text: input.text
+        property alias placeholder: input.placeholderText
+        property alias echoMode: input.echoMode
+        property alias input: input
+        property string label: ""
+        signal accepted()
+        function forceActiveFocus() { input.forceActiveFocus() }
+        Layout.fillWidth: true
+        spacing: 6
+        Text { text: parent.label; color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium }
+        TextField {
+            id: input
+            Layout.fillWidth: true
+            implicitHeight: 38
+            leftPadding: 12; rightPadding: 12
+            color: Theme.textStrong
+            placeholderTextColor: Theme.textSubtle
+            selectionColor: Theme.accent
+            selectedTextColor: Theme.textOnAccent
+            font.pixelSize: 13
+            selectByMouse: true
+            onAccepted: parent.accepted()
+            background: Rectangle {
+                radius: Theme.radius
+                color: Theme.surface2
+                border.width: input.activeFocus ? 2 : 1
+                border.color: input.activeFocus ? Theme.accent : Theme.borderStrong
+            }
+        }
+    }
+
+    Flickable {
+        anchors.fill: parent
+        contentHeight: content.implicitHeight + 40
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+            id: content
+            x: 20; y: 20
+            width: win.width - 40
+            spacing: 14
+
+            // The agent and its state.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                Rectangle {
+                    Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 10
+                    color: Theme.surface2; border.width: 1; border.color: Theme.border
+                    Image { anchors.centerIn: parent; width: 26; height: 26; source: "qrc:/icons/icon.png"; smooth: true; mipmap: true }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { text: "Lunaris Agent"; color: Theme.textStrong; font.pixelSize: 16; font.weight: Font.DemiBold }
+                    Text { text: status.name ? status.name : ""; visible: text !== ""; color: Theme.textMuted; font.pixelSize: 12 }
+                }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    readonly property color tone: !win.running ? Theme.textSubtle
+                        : !win.joined ? Theme.warning : win.connected ? Theme.success : Theme.warning
+                    implicitHeight: 26
+                    implicitWidth: pillRow.implicitWidth + 20
+                    radius: 13
+                    color: Qt.rgba(tone.r, tone.g, tone.b, 0.12)
+                    border.width: 1
+                    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.35)
+                    Row { id: pillRow; anchors.centerIn: parent; spacing: 6
+                        Rectangle { width: 7; height: 7; radius: 4; color: parent.parent.tone; anchors.verticalCenter: parent.verticalCenter }
+                        Text { color: parent.parent.tone; font.pixelSize: 12; font.weight: Font.DemiBold
+                            text: !win.running ? win.t("Not running") : !win.joined ? win.t("No server")
+                                : win.connected ? win.t("Connected") : win.t("Not connected") }
+                    }
+                }
+            }
+
+            // What came of the last thing asked.
+            Rectangle {
+                Layout.fillWidth: true
+                visible: win.said !== ""
+                implicitHeight: saidText.implicitHeight + 20
+                radius: Theme.radius
+                readonly property color tone: win.saidBad ? Theme.danger : Theme.success
+                color: Qt.rgba(tone.r, tone.g, tone.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.35)
+                Text { id: saidText; anchors.fill: parent; anchors.margins: 10; text: win.said; wrapMode: Text.WordWrap
+                    color: win.saidBad ? "#fca5a5" : "#86efac"; font.pixelSize: 12 }
+            }
+
+            // A newer release.
+            Rectangle {
+                Layout.fillWidth: true
+                visible: win.newer || win.updateState === "running"
+                implicitHeight: updateCol.implicitHeight + 28
+                radius: Theme.radiusLg
+                color: Theme.accentA(0.10)
+                border.width: 1
+                border.color: Theme.accentA(0.40)
+                ColumnLayout { id: updateCol; anchors.fill: parent; anchors.margins: 14; spacing: 10
+                    RowLayout { Layout.fillWidth: true; spacing: 12
+                        ColumnLayout { Layout.fillWidth: true; spacing: 2
+                            Text { text: win.t("Version %1 is available").replace("%1", win.update.latest ? win.update.latest : "")
+                                color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold }
+                            Text { text: win.t("This computer runs %1.").replace("%1", win.update.current ? win.update.current : "")
+                                color: Theme.textMuted; font.pixelSize: 12 }
+                        }
+                        Item { Layout.fillWidth: true }
+                        Btn { visible: win.canUpdate; kind: "primary"; on: win.updateState !== "running" && !win.busy
+                            label: win.updateState === "running" ? win.t("Updating…") : win.t("Update now")
+                            onClicked: { win.say(""); agentBridge.updateStart(); win.updateState = "running" } }
+                        Btn { visible: !win.canUpdate; label: win.t("Open the releases page")
+                            onClicked: agentBridge.openUrl(win.update.page ? win.update.page : "https://github.com/collyn/lunaris/releases/latest") }
+                    }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                        visible: win.updateState === "running" || !win.canUpdate
+                        text: win.updateState === "running"
+                            ? win.t("Downloading and checking the release, then installing it. You may be asked for an administrator's password.")
+                            : win.t("This agent cannot update itself the way it was installed. Get the new version from the releases page.") }
+                }
+            }
+
+            // The server.
+            Card {
+                Heading { text: win.t("Server") }
+
+                // The one it is on.
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: win.joined
+                    spacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text { text: win.leaving ? win.t("Leaving the server…") : win.t("This computer is managed from"); color: Theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: win.serverUrl; visible: text !== ""; elide: Text.ElideMiddle
+                            color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                    }
+                    // Asked once more before it leaves.
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: win.confirmLeave
+                        implicitHeight: confirmCol.implicitHeight + 24
+                        radius: Theme.radius
+                        color: Qt.rgba(239 / 255, 68 / 255, 68 / 255, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(239 / 255, 68 / 255, 68 / 255, 0.35)
+                        ColumnLayout { id: confirmCol; anchors.fill: parent; anchors.margins: 12; spacing: 10
+                            Text { text: win.t("Leave this server?"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                                text: win.t("The server removes this computer from its list and nobody can connect to it through that server any more. To add it again you sign in or use a new join code. The agent's other settings stay.") }
+                            RowLayout { Layout.fillWidth: true; spacing: 8
+                                Item { Layout.fillWidth: true }
+                                Btn { label: win.t("Cancel"); onClicked: win.confirmLeave = false }
+                                Btn { label: win.t("Leave"); kind: "danger"; on: !win.busy; onClicked: win.doLeave() }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !win.confirmLeave && !win.leaving
+                        spacing: 8
+                        Btn { label: win.t("Open web page"); visible: win.serverUrl !== ""; onClicked: agentBridge.openUrl(win.serverUrl) }
+                        Btn { label: win.formOpen ? win.t("Cancel") : win.t("Use another server"); onClicked: { win.formOpen = !win.formOpen; win.say("") } }
+                        Item { Layout.fillWidth: true }
+                    }
+                    // Apart from the others, and asked about once more.
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border; visible: !win.confirmLeave && !win.leaving && !win.formOpen }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !win.confirmLeave && !win.leaving && !win.formOpen
+                        spacing: 12
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                            text: win.t("Remove this computer from the server.") }
+                        Btn { label: win.t("Leave server"); kind: "danger"; on: !win.busy; onClicked: win.confirmLeave = true }
+                    }
+                }
+
+                Text { Layout.fillWidth: true; visible: !win.joined; wrapMode: Text.WordWrap
+                    text: win.t("Connect this computer to your Lunaris server."); color: Theme.textMuted; font.pixelSize: 13 }
+
+                // Connecting to one: by signing in, or with a join code.
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: win.showForm && !win.leaving
+                    spacing: 12
+
+                    // The two ways (the web page's segmented control).
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 36
+                        radius: Theme.radius
+                        color: Theme.surface2
+                        border.width: 1
+                        border.color: Theme.border
+                        Row {
+                            anchors.fill: parent; anchors.margins: 3
+                            Repeater {
+                                model: [win.t("Sign in"), win.t("Join code")]
+                                Rectangle {
+                                    required property int index
+                                    required property string modelData
+                                    width: parent.width / 2; height: parent.height
+                                    radius: Theme.radiusSm + 1
+                                    color: win.way === index ? Theme.surface3 : "transparent"
+                                    border.width: win.way === index ? 1 : 0
+                                    border.color: Theme.borderStrong
+                                    Text { anchors.centerIn: parent; text: parent.modelData; font.pixelSize: 13; font.weight: Font.DemiBold
+                                        color: win.way === parent.index ? Theme.textStrong : Theme.textMuted }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: { win.way = parent.index; win.say("") } }
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: win.way === 0
+                        spacing: 12
+                        Field { id: address; label: win.t("Server address"); placeholder: "192.168.1.5:8443 · lunaris.example.com"
+                            input.inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase; onAccepted: username.forceActiveFocus() }
+                        Field { id: username; label: win.t("Username"); input.inputMethodHints: Qt.ImhNoAutoUppercase; onAccepted: password.forceActiveFocus() }
+                        Field { id: password; label: win.t("Password"); echoMode: TextInput.Password; onAccepted: win.doConnect() }
+                        Field { id: otp; label: win.t("Two-step code"); visible: win.codeNeeded
+                            placeholder: win.t("The 6 digits from your authenticator app"); onAccepted: win.doConnect() }
+                        RowLayout { Layout.fillWidth: true; spacing: 10
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textSubtle; font.pixelSize: 11
+                                text: win.t("Sign in with an administrator account of the server.") }
+                            Btn { label: win.busy ? win.t("Connecting…") : win.t("Connect"); kind: "primary"; on: !win.busy; onClicked: win.doConnect() }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: win.way === 1
+                        spacing: 10
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                            text: win.t("On the server's web page open \"Add computer\", copy the join code and paste it here.") }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 84
+                            radius: Theme.radius
+                            color: Theme.surface2
+                            border.width: code.activeFocus ? 2 : 1
+                            border.color: code.activeFocus ? Theme.accent : Theme.borderStrong
+                            ScrollView { anchors.fill: parent; anchors.margins: 2
+                                TextArea { id: code; wrapMode: TextEdit.WrapAnywhere; color: Theme.textStrong; selectByMouse: true
+                                    placeholderText: "LJ1.…"; placeholderTextColor: Theme.textSubtle
+                                    font.family: "monospace"; font.pixelSize: 12; background: null
+                                    selectionColor: Theme.accent; selectedTextColor: Theme.textOnAccent } }
+                        }
+                        RowLayout { Layout.fillWidth: true; spacing: 8
+                            Btn { label: win.t("Paste"); onClicked: code.text = agentBridge.clipboard() }
+                            Item { Layout.fillWidth: true }
+                            Btn { label: win.busy ? win.t("Joining…") : win.t("Join"); kind: "primary"
+                                on: !win.busy && code.text.trim() !== ""; onClicked: win.doJoin() }
+                        }
+                    }
+                }
+            }
+
+            // The agent on this computer.
+            Card {
+                Heading { text: win.t("This computer") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout { Layout.fillWidth: true; spacing: 2
+                        Text { text: win.t("Start with the computer"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                            text: Qt.platform.os === "windows" ? win.t("The agent starts by itself when Windows starts.")
+                                                               : win.t("The agent starts by itself when you sign in to this computer.") }
+                    }
+                    // The web page's switch.
+                    Rectangle {
+                        id: toggle
+                        readonly property bool known: win.status.autostart === true || win.status.autostart === false
+                        readonly property bool checked: win.status.autostart === true
+                        implicitWidth: 40; implicitHeight: 22; radius: 11
+                        opacity: known && !win.busy ? 1 : 0.5
+                        color: checked ? Theme.accent : Theme.surface3
+                        border.width: 1
+                        border.color: checked ? Theme.accent : Theme.borderStrong
+                        activeFocusOnTab: true
+                        Keys.onSpacePressed: flip()
+                        function flip() {
+                            if (!known || win.busy) return;
+                            var on = !checked;
+                            win.later(function () { var why = agentBridge.setAutostart(on); win.say(why, true); win.refresh() });
+                        }
+                        Rectangle { width: 16; height: 16; radius: 8; y: 3; x: toggle.checked ? 21 : 3; color: "#ffffff"
+                            Behavior on x { NumberAnimation { duration: 120 } } }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: toggle.flip() }
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    ColumnLayout { spacing: 2
+                        Text { text: win.t("Agent"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                        Row { spacing: 6
+                            Text { color: Theme.textMuted; font.pixelSize: 12
+                                text: win.t("Version %1").replace("%1", win.status.running_version ? win.status.running_version : (win.status.version ? win.status.version : "?")) }
+                            Text { visible: !win.newer && win.update.latest !== undefined && !win.checking; text: "· " + win.t("Up to date")
+                                color: Theme.success; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Btn { visible: !win.newer; on: !win.checking
+                        label: win.checking ? win.t("Checking…") : win.t("Check for updates")
+                        onClicked: { win.checking = true; agentBridge.updateCheck(); checkEnd.restart() } }
+                    Item { Layout.fillWidth: true }
+                    Btn { label: win.t("Restart"); on: win.running && !win.busy
+                        onClicked: { agentBridge.restartAgent(); win.say(win.t("The agent is starting again."), false); win.refreshSoon() } }
+                }
+            }
+        }
+    }
+}

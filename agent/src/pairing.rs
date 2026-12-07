@@ -92,6 +92,17 @@ pub struct AgentConfig {
     /// `agent_key` alone afterwards.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub install_token: String,
+    /// `lunaris-agent leave` asked for it: the agent tells the server to
+    /// remove this computer the next time it connects, then forgets the
+    /// server (address, tokens, pinned certificate) and clears this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_server: bool,
+    /// The server has accepted this computer at least once (written at the
+    /// first connection; cleared when the server is forgotten). What tells
+    /// a computer on the server of its own machine, at the default address
+    /// and with its key alone, from one that has joined none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_joined: bool,
     /// Name shown for this computer (`--enroll --name`); empty: the host
     /// name. `--name` on the command line wins.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -576,6 +587,44 @@ pub fn enable_macos_login_start() {
     if !started.is_empty() {
         println!("Started at login and now: {} (logs in {})", started.join(", "), logs.display());
     }
+}
+
+/// Takes the server out of `config` (after `lunaris-agent leave`): its
+/// addresses, the tokens for it and its pinned certificate. The computer's
+/// own id, key, name and every other setting stay.
+pub fn forget_server(config: &mut AgentConfig) {
+    config.server_url.clear();
+    config.server_urls.clear();
+    config.server_token.clear();
+    config.install_token.clear();
+    config.server_cert_sha256.clear();
+    config.server_cert_host.clear();
+    config.server_certificate.clear();
+    config.leave_server = false;
+    config.server_joined = false;
+}
+
+/// macOS: the agent (and its menu bar helper) no longer start at login: the
+/// launch agents [`enable_macos_login_start`] wrote are removed. What runs
+/// now keeps running until logout.
+#[cfg(target_os = "macos")]
+pub fn disable_macos_login_start() -> Result<(), String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("no home folder")?;
+    for label in ["com.lunaris.agent", "com.lunaris.approval-helper"] {
+        let plist = home.join("Library").join("LaunchAgents").join(format!("{label}.plist"));
+        if plist.exists() {
+            std::fs::remove_file(&plist).map_err(|e| format!("{}: {e}", plist.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// macOS: whether the agent starts at login.
+#[cfg(target_os = "macos")]
+pub fn macos_login_start_enabled() -> bool {
+    std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join("Library").join("LaunchAgents").join("com.lunaris.agent.plist").exists())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

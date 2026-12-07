@@ -53,6 +53,8 @@ pub enum SettingKey {
     Name,
     /// The server address (better: --enroll with an install token)
     Server,
+    /// The agent starts by itself (at login; the system service at boot): on|off
+    Autostart,
     /// An agent token of the server (older servers): `-`, read from stdin
     ServerToken,
 }
@@ -144,6 +146,8 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
             config.name = name.to_string();
             return Ok(());
         }
+        // Not a config value: `set` does it before it comes here.
+        SettingKey::Autostart => return Err("autostart is set with `lunaris-agent set autostart on|off`".into()),
         SettingKey::Server => {
             // One address, or several of the same server separated by commas.
             let (url, _, others) = crate::normalize_server_list(value)?;
@@ -171,6 +175,11 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
 
 /// `lunaris-agent set KEY VALUE`.
 pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
+    if key == SettingKey::Autostart {
+        // Not in the config: the system's own start of the agent.
+        println!("{}", set_autostart(config_path, on_off(value)?)?);
+        return Ok(());
+    }
     let mut config = load_or_new(config_path)?;
     apply(&mut config, key, value, read_stdin_line)?;
     if let Some(dir) = std::path::Path::new(config_path).parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -192,6 +201,166 @@ fn server_warning(server_url: &str) -> Option<&'static str> {
     }
     (crate::server_transport(&crate::server_ws_url(server_url)) == crate::ServerTransport::Plain)
         .then_some("WARNING: unencrypted connection to the server (ws://); use its wss:// address: `lunaris-agent set server wss://...`")
+}
+
+fn is_system(config_path: &str) -> bool {
+    crate::system_config_path().is_some_and(|p| p.to_string_lossy() == config_path)
+}
+
+/// `set autostart on|off`: the agent's start by the system, for the agent
+/// of `config_path` (this user's, or the system service's). One that runs
+/// is left as it is.
+fn set_autostart(config_path: &str, on: bool) -> Res<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let done = if is_system(config_path) {
+            crate::autostart::set_system_start(on)
+        } else if on {
+            crate::autostart::enable_user_start_with(config_path, false)
+        } else {
+            crate::autostart::disable_user_start()
+        };
+        Ok(done?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = config_path;
+        if on {
+            crate::pairing::enable_macos_login_start();
+            Ok("The agent starts when you log in.".into())
+        } else {
+            crate::pairing::disable_macos_login_start()?;
+            Ok("The agent no longer starts when you log in (it keeps running until you log out).".into())
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = config_path;
+        crate::win_service::set_service_autostart(on)?;
+        Ok(if on {
+            "The LunarisAgentService service starts when Windows starts.".into()
+        } else {
+            "The LunarisAgentService service no longer starts when Windows starts (it keeps running until it is stopped).".into()
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (config_path, on);
+        Err("not on this system".into())
+    }
+}
+
+/// Whether the system starts the agent of `config_path` by itself; None
+/// when that cannot be told.
+pub fn autostart_enabled(config_path: &str) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(if is_system(config_path) {
+            crate::autostart::system_start_enabled()
+        } else {
+            crate::autostart::user_start_enabled()
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = config_path;
+        Some(crate::pairing::macos_login_start_enabled())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = config_path;
+        crate::win_service::service_autostart()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = config_path;
+        None
+    }
+}
+
+/// Whether `config` names a server this computer has joined or is joining
+/// (a new config names this computer itself, with no token).
+pub fn joined(config: &AgentConfig) -> bool {
+    !config.server_url.trim().is_empty()
+        && !config.leave_server
+        && (config.server_joined
+            || !config.install_token.is_empty()
+            || !config.server_token.is_empty()
+            || !config.server_urls.is_empty()
+            || config.server_url != AgentConfig::default().server_url)
+}
+
+/// `lunaris-agent leave`: takes this computer off its server. An agent
+/// that runs tells the server when it starts again (the server removes the
+/// computer), then forgets the server; without one that runs the server is
+/// forgotten here at once and the computer stays listed there, offline,
+/// until an administrator removes it. Nothing else in the config changes.
+pub fn leave(config_path: &str) -> Res<()> {
+    if !std::path::Path::new(config_path).exists() {
+        return Err(format!("no config at {config_path}: this computer is on no server").into());
+    }
+    let mut config = crate::pairing::load_config(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;
+    if config.server_url.trim().is_empty() {
+        println!("This computer is on no server.");
+        return Ok(());
+    }
+    let server = config.server_url.clone();
+    if matches!(crate::status::read(config_path), Seen::Running(_)) {
+        config.leave_server = true;
+        crate::pairing::save_config(&config, config_path)?;
+        println!("Leaving {server}: the agent tells the server and forgets it once it starts again: {}", restart_hint(config_path));
+    } else {
+        crate::pairing::forget_server(&mut config);
+        crate::pairing::save_config(&config, config_path)?;
+        println!("Forgot {server}. No agent runs to tell the server: this computer stays listed there, offline, until an administrator removes it.");
+    }
+    Ok(())
+}
+
+/// `lunaris-agent update [--check [--json]]` (self_update.rs).
+pub fn update(config_path: &str, check: bool, json: bool) -> Res<()> {
+    if check {
+        let found = crate::self_update::check()?;
+        if json {
+            println!("{}", found.json());
+        } else if found.newer {
+            println!("Release {} is newer than this agent ({}).", found.latest, found.current);
+            match found.how {
+                "page" => println!("This agent cannot update itself (how it was installed): get it from {}", found.page_url),
+                _ => println!("`lunaris-agent update` installs it."),
+            }
+        } else {
+            println!("This agent ({}) is the latest release.", found.current);
+        }
+        return Ok(());
+    }
+    let version = crate::self_update::install(config_path)?;
+    println!("Release {version} is installed: the agent starts again with it within a minute.");
+    Ok(())
+}
+
+/// `lunaris-agent status --json`: what the tray's window shows, one line.
+pub fn status_json(config_path: &str) -> Res<()> {
+    let config = std::path::Path::new(config_path).exists().then(|| crate::pairing::load_config(config_path).ok()).flatten();
+    let (running, connected, version) = match crate::status::read(config_path) {
+        Seen::Running(s) => (true, s.connected, Some(s.version)),
+        _ => (false, false, None),
+    };
+    let out = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": running,
+        "running_version": version,
+        "connected": connected,
+        // null: the config cannot be read from here (another user's).
+        // Connected to one is joined, whatever the config says of it.
+        "joined": config.as_ref().map(|c| joined(c) || (connected && !c.leave_server)),
+        "leaving": config.as_ref().map(|c| c.leave_server),
+        "server": config.as_ref().filter(|c| joined(c) || connected).and_then(|c| crate::approval::web_url_of(&c.server_url)),
+        "name": config.as_ref().map(|c| c.name.clone()).filter(|n| !n.trim().is_empty()),
+        "autostart": autostart_enabled(config_path),
+    });
+    println!("{out}");
+    Ok(())
 }
 
 fn restart_hint(config_path: &str) -> String {
@@ -305,6 +474,51 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
+    /// `leave` without a running agent forgets the server at once and
+    /// keeps everything else; a new config counts as joined to none.
+    #[test]
+    fn leaving_forgets_the_server_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("lunaris-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_config.json");
+        let path = path.to_str().unwrap();
+        let mut c = crate::pairing::new_config();
+        assert!(!super::joined(&c));
+        c.server_url = "wss://192.168.1.5:8443".into();
+        c.server_urls = vec!["wss://10.66.66.1:8443".into()];
+        c.server_cert_sha256 = "ab".repeat(32);
+        c.server_cert_host = "192.168.1.5:8443".into();
+        c.install_token = "lit_x".into();
+        c.name = "Den".into();
+        c.server_joined = true;
+        c.direct_password = "keep-me".into();
+        let id = c.client_unique_id.clone();
+        assert!(super::joined(&c));
+        crate::pairing::save_config(&c, path).unwrap();
+        super::leave(path).unwrap();
+        let c = crate::pairing::load_config(path).unwrap();
+        assert!(!super::joined(&c) && !c.leave_server && !c.server_joined);
+        assert!(c.server_url.is_empty() && c.server_urls.is_empty() && c.install_token.is_empty());
+        assert!(c.server_cert_sha256.is_empty() && c.server_cert_host.is_empty());
+        assert_eq!((c.name.as_str(), c.direct_password.as_str(), c.client_unique_id.as_str()), ("Den", "keep-me", id.as_str()));
+        // Again: nothing to leave, nothing changed.
+        super::leave(path).unwrap();
+        // Asked while an agent runs: it is the agent that leaves, at its next start.
+        // On the server of its own machine: the default address, its key
+        // alone, accepted once.
+        let mut own = crate::pairing::new_config();
+        own.server_url = "ws://127.0.0.1:8090".into();
+        assert!(!super::joined(&own));
+        own.server_joined = true;
+        assert!(super::joined(&own));
+        let mut asked = c.clone();
+        asked.server_url = "wss://a:1".into();
+        asked.leave_server = true;
+        assert!(!super::joined(&asked));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn no_stdin(_: &str) -> Res<String> {

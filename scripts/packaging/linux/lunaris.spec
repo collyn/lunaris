@@ -102,6 +102,7 @@ fi
 %license /usr/share/licenses/lunaris-approval-helper
 /usr/bin/lunaris-approval-helper
 %config(noreplace) /etc/xdg/autostart/lunaris-approval-helper.desktop
+/usr/share/applications/lunaris-agent-join.desktop
 /usr/share/icons/hicolor/256x256/apps/lunaris-approval-helper.png
 
 %files -n lunaris-client

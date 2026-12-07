@@ -38,6 +38,9 @@ case "$KIND" in
         # Started at every desktop login; it waits quietly while no agent
         # runs for that user (approval-channel/).
         install -Dm644 "$ROOT/approval-helper/lunaris-approval-helper.desktop" "$DEST/etc/xdg/autostart/$NAME.desktop"
+        # "Lunaris Agent" in the applications menu: the window that takes the
+        # server's join code (lunaris-approval-helper --join).
+        install -Dm644 "$ROOT/approval-helper/lunaris-agent-join.desktop" "$DEST/usr/share/applications/lunaris-agent-join.desktop"
         install -Dm644 "$ROOT/approval-helper/qml/icons/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/$NAME.png"
         ;;
     *) echo "unknown package kind: $KIND" >&2; exit 1 ;;

@@ -238,6 +238,18 @@ sudo apt install ./lunaris-agent_<ver>_amd64.deb
 LUNARIS_INSTALL_TOKEN='lit_…' lunaris-agent --enroll --server https://<server>   # as the desktop user, not root
 ```
 
+An agent that is installed already (the package from the releases page)
+needs no command: its tray icon opens **Manage Lunaris Agent**, a small
+window where the computer is connected to a server by signing in (the
+server's address, an administrator's name and password) or by pasting the
+**join code** that **Add computer** shows. The same window leaves the
+server (the server removes the computer), turns the agent's start with the
+computer on or off, and shows a newer release with an **Update now** button
+(the .deb package and the Windows installer; the release is checked against
+its signature first). The same from a terminal: `lunaris-agent --join CODE`,
+`lunaris-agent --connect URL --user NAME`, `lunaris-agent leave`,
+`lunaris-agent set autostart on|off`, `lunaris-agent update`.
+
 `--enroll` saves the server and the token in
 `~/.config/lunaris-agent/agent_config.json` and enables the systemd **user**
 service `lunaris-agent.service` for that user only (it starts with the

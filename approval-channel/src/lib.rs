@@ -160,6 +160,11 @@ pub struct AgentInfo {
     /// agents leave it out and send no such lines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub viewers: bool,
+    /// Whether the agent has joined a Lunaris server (it has a key or a
+    /// token for one): the helper offers its "Join a server" window by
+    /// itself while it has not. Older agents leave it out (not known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<bool>,
 }
 
 /// Who is connected to this computer right now (stream sessions), as the
@@ -1217,7 +1222,7 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None }
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
@@ -1251,7 +1256,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1343,7 +1348,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.

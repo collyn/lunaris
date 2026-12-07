@@ -4,6 +4,7 @@ import {
   VALIDITY_CHOICES,
   enrollCommand,
   installCommand,
+  joinCode,
   installScriptUrl,
   parseMaxUses,
   parseTimestamp,
@@ -314,6 +315,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   const command = !created ? ''
     : enroll ? enrollCommand(enrollKind, origin, created.token, { name: computerName, fetch: created.install })
     : installCommand(os, origin, created.token, commandOptions);
+  const code = created ? joinCode(origin, created.token, created.install) : '';
   const localPsCommand = created
     ? `$env:LUNARIS_INSTALL_TOKEN=${psQuote(created.token)}; powershell -ExecutionPolicy Bypass -File .\\agent.ps1${computerName.trim() ? ` -Name ${psQuote(computerName.trim())}` : ''}`
     : '';
@@ -464,6 +466,17 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
               <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
             </svg>
             <span>{t('Anyone who has this token can add computers to this server until it expires or is revoked. Its command can be shown again on the Install tokens page.')}</span>
+          </div>
+
+          <div className="install-join">
+            <h4 className="install-join-title">{t('Join code')}</h4>
+            <p className="install-hint">{t('For a computer that already has the Lunaris agent (downloaded and installed by hand): click its tray icon, choose "Join a server" and paste this code. Nothing else is needed: the code holds this server\'s addresses, its certificate and the token.')}</p>
+            <div className="install-command">
+              <code>{code}</code>
+              <CopyButton text={code} label={t('Copy code')} />
+            </div>
+            <p className="install-note">{t('Without a tray icon (no desktop): run lunaris-agent --join followed by the code (with --system for the system service, as root or administrator).')}</p>
+            <h4 className="install-join-title">{t('Or with one command')}</h4>
           </div>
 
           {enroll ? (

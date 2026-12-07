@@ -23,14 +23,20 @@ mod helper;
 mod pending;
 mod tray;
 
+/// Started with `--join`: the "Join a server" window is shown at once, with
+/// or without an agent that runs.
+pub static JOIN_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> std::process::ExitCode {
+    let join = std::env::args().skip(1).any(|a| a == "--join");
+    JOIN_WANTED.store(join, std::sync::atomic::Ordering::SeqCst);
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     let _ = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())))
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
-    if !approval_channel::agent_may_listen() {
+    if !join && !approval_channel::agent_may_listen() {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");
         return std::process::ExitCode::SUCCESS;
     }
@@ -46,10 +52,9 @@ fn main() -> std::process::ExitCode {
     if spawned.is_err() {
         return std::process::ExitCode::FAILURE;
     }
-    // Qt only once there is an agent to answer for.
-    if ready_rx.recv().is_err() {
-        return std::process::ExitCode::FAILURE;
-    }
+    // Qt at once: the tray icon is there with or without an agent that
+    // runs (it says which), so the person always sees the agent's state.
+    drop(ready_rx);
     unsafe {
         bridge::qobject::create_widgets_application();
         bridge::qobject::create_tray();

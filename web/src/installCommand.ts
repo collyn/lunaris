@@ -223,6 +223,20 @@ export const enrollCommand = (
     : `LUNARIS_INSTALL_TOKEN=${bashQuote(token)} lunaris-agent ${args}`;
 };
 
+/** The join code for an agent that is already installed (`lunaris-agent
+ *  --join`, or "Join a server" in its tray icon): the server's addresses,
+ *  the certificate of its own HTTPS listener and the install token in one
+ *  text to paste. `LJ1.` and the base64url of `{s, c, t}` (agent/src/lib.rs
+ *  JoinCode). A secret, like the token in it. */
+export const joinCode = (origin: string, token: string, fetch?: InstallFetch | null): string => {
+  const first = fetch?.scriptOrigin ?? normalizeOrigin(origin);
+  const others = fetch?.scriptOrigin ? fetch.others : null;
+  const cert = fetch?.certSha256 ?? others?.certSha256 ?? undefined;
+  const json = JSON.stringify({ s: others ? [first, ...others.origins] : [first], c: cert, t: token });
+  // Addresses, hex and the token are ASCII: btoa takes them as they are.
+  return `LJ1.${btoa(json).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+};
+
 // ---- Tokens ---------------------------------------------------------------
 
 export interface InstallToken {

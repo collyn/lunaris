@@ -206,7 +206,7 @@ static WEB_URL: Mutex<Option<String>> = Mutex::new(None);
 /// The web page (`http(s)://host:port/`) of a server address as configured
 /// (`ws://`, `wss://`, `http(s)://` or `host:port`, see lib.rs
 /// server_ws_url); None when there is none.
-pub fn web_url_of(server_url: &str) -> Option<String> {
+pub(crate) fn web_url_of(server_url: &str) -> Option<String> {
     let ws = crate::server_ws_url(server_url);
     let (scheme, rest) = if let Some(rest) = ws.strip_prefix("wss://") {
         ("https", rest)
@@ -220,10 +220,19 @@ pub fn web_url_of(server_url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}/"))
 }
 
+/// Whether this agent has joined a server (the helper offers "Join a
+/// server" by itself while it has not).
+static JOINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The agent has joined a server since it started (or left it).
+pub(crate) fn set_joined(joined: bool) {
+    JOINED.store(joined, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Starts the agent again (the tray's Restart). As a Windows service's
 /// agent: it exits and the service starts it again (win_service.rs, within
 /// a few seconds). Otherwise it starts itself again (restart.rs).
-fn restart_agent() {
+pub(crate) fn restart_agent() -> ! {
     tracing::info!("Restarting the agent, as the person at this computer asked");
     #[cfg(target_os = "windows")]
     if crate::win_service::running_as_local_system() {
@@ -246,7 +255,12 @@ fn restart_agent() {
 
 impl approval_channel::Answerer for HelperQuestions {
     fn info(&self) -> approval_channel::AgentInfo {
-        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone(), chat: true, viewers: true }
+        approval_channel::AgentInfo {
+            web_url: WEB_URL.lock().unwrap().clone(),
+            chat: true,
+            viewers: true,
+            joined: Some(JOINED.load(std::sync::atomic::Ordering::SeqCst)),
+        }
     }
     fn chat_attach(&self, sink: Box<dyn Fn(approval_channel::ChatEntry) + Send + Sync>) -> u64 {
         crate::chat::attach(sink)
@@ -281,9 +295,66 @@ impl approval_channel::Answerer for HelperQuestions {
 /// approval helper, when one connects (in the background; in a tokio
 /// runtime). Without one, nothing changes: only the password lets anyone in.
 /// `server_url`: the configured server, whose web page the tray opens.
-pub fn spawn_helper_listener(server_url: &str) {
+pub fn spawn_helper_listener(server_url: &str, joined: bool) {
     *WEB_URL.lock().unwrap() = web_url_of(server_url);
+    JOINED.store(joined, std::sync::atomic::Ordering::SeqCst);
     approval_channel::spawn_listener(Arc::new(HelperQuestions));
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        // The login entry may start it at the same moment: it goes first.
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        start_helper_if_missing();
+    });
+}
+
+/// Starts the tray (lunaris-approval-helper) when none runs for this user.
+/// The login entry (/etc/xdg/autostart) starts it only at the next login:
+/// an agent installed or joined in a running session, started by systemd,
+/// had no tray icon until then, and none again after the helper went away.
+/// Not without a desktop, and not where the administrator took the packaged
+/// helper's login entry away (the installer's "no tray" choice).
+#[cfg(target_os = "linux")]
+fn start_helper_if_missing() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("lunaris-approval-helper")));
+    let Some(helper) = beside.filter(|h| h.is_file()) else { return };
+    if helper.starts_with("/usr") && !std::path::Path::new("/etc/xdg/autostart/lunaris-approval-helper.desktop").exists() {
+        return;
+    }
+    if helper_runs() {
+        return;
+    }
+    match std::process::Command::new(&helper)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            tracing::info!("Started the tray ({}): none ran in this session", helper.display());
+            // Reaped when it ends (no zombie beside a long-lived agent).
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => tracing::warn!("Could not start the tray {}: {}", helper.display(), e),
+    }
+}
+
+/// Whether a lunaris-approval-helper of this user runs (/proc: the name is
+/// cut to 15 characters there).
+#[cfg(target_os = "linux")]
+fn helper_runs() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+            && entry.metadata().is_ok_and(|m| m.uid() == me)
+            && std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|c| c.trim() == "lunaris-approva")
+    })
 }
 
 /// What the person here is asked about for a signaling message; None for

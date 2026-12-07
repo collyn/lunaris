@@ -25,6 +25,13 @@ ApplicationWindow {
     // helper keeps running for the next one).
     onClosing: (close) => { close.accepted = false; window.hide() }
 
+    // The agent's window, when the tray (or `--join`) asks for it.
+    ManageWindow { id: manage; agentBridge: bridge }
+    Timer {
+        interval: 200; repeat: true; running: true
+        onTriggered: if (bridge.takeManageRequest()) manage.open()
+    }
+
     ApprovalDialog {
         id: dialog
         agentBridge: bridge

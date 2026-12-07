@@ -4,12 +4,23 @@
 #include <QByteArray>
 #include <QCursor>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QMessageBox>
+#include <QSignalBlocker>
+#include <QEvent>
+#include <QFont>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QTemporaryFile>
 #include <QImage>
 #include <QPainter>
 #include <QPalette>
@@ -20,6 +31,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLockFile>
+#include <QStandardPaths>
 #include <QListWidget>
 #include <QLocale>
 #include <QMenu>
@@ -32,12 +45,26 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <cstddef>
+#include <cstdlib>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <string>
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 // tray.rs
 extern "C" {
 bool lunaris_helper_connected();
 std::size_t lunaris_helper_web_url(unsigned char *buf, std::size_t len);
 void lunaris_helper_restart();
+int lunaris_helper_joined();
+bool lunaris_helper_join_wanted();
 bool lunaris_helper_chat_available();
 char *lunaris_helper_chat_take();
 void lunaris_helper_string_free(char *s);
@@ -52,6 +79,11 @@ char g_arg0[] = "lunaris-approval-helper";
 char *g_argv[] = {g_arg0, nullptr};
 QApplication *g_app = nullptr;
 QSystemTrayIcon *g_tray = nullptr;
+// The one helper of this person that shows the tray icon. A second one
+// (the "Lunaris Agent" entry of the applications menu while the first
+// runs) shows only its "Join a server" window and ends with it.
+bool g_primary = true;
+QLockFile *g_lock = nullptr;
 
 // The texts of client-qml/qml/I18n.qml; Vietnamese when the system is.
 QString text(const char *en, const char *vi) {
@@ -394,9 +426,141 @@ QString viewers_text(const QStringList &names) {
     return shown;
 }
 
+// ---- "Join a server": the join code of the server's web page ----
+// The agent's own command does the work (`lunaris-agent --join`): the code
+// holds the server's addresses, its certificate and an install token.
+
+// lunaris-agent beside this program, else the one on PATH.
+QString agent_program() {
+#ifdef Q_OS_WIN
+    const QString name = QStringLiteral("lunaris-agent.exe");
+#else
+    const QString name = QStringLiteral("lunaris-agent");
+#endif
+    const QString beside = QDir(QCoreApplication::applicationDirPath()).filePath(name);
+    return QFileInfo::exists(beside) ? beside : name;
+}
+
+// What run_agent answers when the account has two-step sign-in and its code
+// was not given (the agent's exit status 3): the window asks for the code.
+const QString kCodeNeeded = QStringLiteral("\x01code");
+
+// Runs the agent's own command (`lunaris-agent <args>`), `input` on its
+// standard input; an empty answer means done, anything else is why not.
+// On Windows the agent is the service (SYSTEM): its config is changed as
+// administrator (one UAC question), `input` goes through a file only this
+// person can read (`@file` in place of `-` in the arguments), and
+// `restart` starts the service again. Elsewhere `restart` asks the running
+// agent to start again.
+QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000) {
+#ifdef Q_OS_WIN
+    QTemporaryFile file(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX.txt")));
+    if (!input.isEmpty()) {
+        if (!file.open())
+            return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
+        file.write(input.toUtf8());
+        file.close();
+        args.replaceInStrings(QRegularExpression(QStringLiteral("^-$")), QLatin1Char('@') + QDir::toNativeSeparators(file.fileName()));
+    }
+    QString command = QStringLiteral("\"%1\" --system").arg(QDir::toNativeSeparators(agent_program()));
+    for (const QString &arg : args)
+        command += QStringLiteral(" \"%1\"").arg(arg);
+    if (restart)
+        command += QStringLiteral(" && (net stop LunarisAgentService & net start LunarisAgentService)");
+    const std::wstring wide = QStringLiteral("/c \"%1\"").arg(command).toStdWString();
+    SHELLEXECUTEINFOW run = {};
+    run.cbSize = sizeof(run);
+    run.fMask = SEE_MASK_NOCLOSEPROCESS;
+    run.lpVerb = L"runas";
+    run.lpFile = L"cmd.exe";
+    run.lpParameters = wide.c_str();
+    run.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&run) || !run.hProcess)
+        return text("This needs an administrator: the question was not accepted",
+                    "Việc này cần quyền quản trị: yêu cầu đã không được chấp nhận");
+    WaitForSingleObject(run.hProcess, wait_ms < 120000 ? 120000 : wait_ms);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(run.hProcess, &exit_code);
+    CloseHandle(run.hProcess);
+    if (exit_code == 3)
+        return kCodeNeeded;
+    if (exit_code != 0)
+        return text("The agent could not do it (wrong details, or the server cannot be reached)",
+                    "Agent không làm được việc này (sai thông tin, hoặc không tới được máy chủ)");
+    return QString();
+#else
+    QProcess agent;
+    agent.start(agent_program(), args);
+    if (!agent.waitForStarted(5000))
+        return text("lunaris-agent could not be started", "Không chạy được lunaris-agent");
+    if (!input.isEmpty())
+        agent.write(input.toUtf8() + '\n');
+    agent.closeWriteChannel();
+    if (!agent.waitForFinished(wait_ms)) {
+        agent.kill();
+        return text("lunaris-agent did not answer", "lunaris-agent không trả lời");
+    }
+    if (agent.exitStatus() == QProcess::NormalExit && agent.exitCode() == 3)
+        return kCodeNeeded;
+    if (agent.exitStatus() != QProcess::NormalExit || agent.exitCode() != 0) {
+        // The last line is why (warnings of libraries may come before it).
+        const QStringList lines = QString::fromUtf8(agent.readAllStandardError()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        return lines.isEmpty() ? text("The agent could not do it", "Agent không làm được việc này") : lines.last().right(300);
+    }
+    if (restart)
+        lunaris_helper_restart();
+    return QString();
+#endif
+}
+
+// `lunaris-agent status --json`: {running, connected, joined, server,
+// autostart, ...}; values that cannot be told are null. On Windows the
+// service's config is not this person's to read: what the connected agent
+// says of itself fills in.
+QJsonObject agent_status() {
+    QProcess agent;
+    QStringList args{QStringLiteral("status"), QStringLiteral("--json")};
+#ifdef Q_OS_WIN
+    args.prepend(QStringLiteral("--system"));
+#endif
+    agent.start(agent_program(), args);
+    QJsonObject status;
+    if (agent.waitForStarted(3000) && agent.waitForFinished(8000))
+        status = QJsonDocument::fromJson(agent.readAllStandardOutput().trimmed()).object();
+    const bool connected = lunaris_helper_connected();
+    if (connected)
+        status.insert(QStringLiteral("running"), true);
+    if (status.value(QStringLiteral("joined")).isNull() && connected && lunaris_helper_joined() >= 0)
+        status.insert(QStringLiteral("joined"), lunaris_helper_joined() == 1);
+    if (status.value(QStringLiteral("server")).toString().isEmpty() && !web_url().isEmpty()
+        && status.value(QStringLiteral("joined")).toBool())
+        status.insert(QStringLiteral("server"), web_url());
+    return status;
+}
+
+// The window of the agent (qml/ManageWindow.qml) is shown by Main.qml when
+// the tray asks for it: it looks here a few times a second.
+std::atomic<bool> g_manage_wanted{false};
+
+void show_manage_window() {
+    g_manage_wanted.store(true);
+}
+
 void create_tray() {
     if (g_tray || !g_app)
         return;
+    // One tray icon per person: the lock is held while this helper runs
+    // (a lock left by one that died is taken over).
+#ifdef Q_OS_LINUX
+    const QString lock_dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#else
+    const QString lock_dir = QDir::tempPath();
+#endif
+    g_lock = new QLockFile(QDir(lock_dir).filePath(QStringLiteral("lunaris-approval-helper.lock")));
+    g_lock->setStaleLockTime(0);
+    g_primary = g_lock->tryLock(0);
+    if (!g_primary && !lunaris_helper_join_wanted())
+        std::exit(0);
     // A QMenu and QSystemTrayIcon of Qt Widgets: the Qt.labs.platform menu
     // showed nothing on right-click (Windows, and Linux trays).
     auto *menu = new QMenu();
@@ -408,6 +572,8 @@ void create_tray() {
                                            "Bạn sẽ được hỏi trước khi ai đó kết nối mà không có mật khẩu"));
     status->setEnabled(false);
     menu->addSeparator();
+    // The agent's window: its server (join, leave), its start, its state.
+    QAction *join = menu->addAction(text("Manage Lunaris Agent…", "Quản lý Lunaris Agent…"));
     QAction *chat = menu->addAction(text("Chat with the people watching this computer", "Trò chuyện với người đang xem máy này"));
     QAction *open = menu->addAction(text("Open the Lunaris web page", "Mở trang web Lunaris"));
     QAction *restart = menu->addAction(text("Restart the agent", "Khởi động lại agent"));
@@ -420,6 +586,7 @@ void create_tray() {
             QDesktopServices::openUrl(QUrl(url));
     });
     QObject::connect(chat, &QAction::triggered, [] { show_chat_window(true); });
+    QObject::connect(join, &QAction::triggered, [] { show_manage_window(); });
     QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
@@ -449,12 +616,19 @@ void create_tray() {
         // panel shows the menu itself on a right click.
         if (reason == QSystemTrayIcon::Trigger && QGuiApplication::platformName() != QLatin1String("wayland"))
             menu->popup(QCursor::pos());
+        else if (reason == QSystemTrayIcon::DoubleClick)
+            show_manage_window();
     });
 #endif
 
-    // Shown while an agent lets this helper answer; what it offers follows.
-    auto refresh = [open, restart, chat, watching] {
+    // Always shown, with or without an agent that runs (one started by
+    // systemd shows nothing itself: this icon is how the person sees it);
+    // what the menu offers follows the agent.
+    auto refresh = [open, restart, chat, watching, status] {
         const bool connected = lunaris_helper_connected();
+        status->setText(connected ? text("You are asked before anyone connects without the password",
+                                         "Bạn sẽ được hỏi trước khi ai đó kết nối mà không có mật khẩu")
+                                  : text("The Lunaris agent is not running", "Lunaris agent đang không chạy"));
         chat->setEnabled(connected && lunaris_helper_chat_available());
         open->setEnabled(connected && !web_url().isEmpty());
         restart->setEnabled(connected);
@@ -465,8 +639,11 @@ void create_tray() {
         const QStringList names = viewers_now(&watched);
         watched = watched && connected;
         update_tray_icon(watched);
-        if (g_tray->isVisible() != connected)
-            g_tray->setVisible(connected);
+        if (g_tray->isVisible() != g_primary)
+            g_tray->setVisible(g_primary);
+        if (!watched)
+            g_tray->setToolTip(connected ? QStringLiteral("Lunaris Agent")
+                                         : text("Lunaris Agent: not running", "Lunaris Agent: đang không chạy"));
         static QStringList last;
         static bool was_watched = false;
         if (watched != was_watched || names != last) {
@@ -491,6 +668,22 @@ void create_tray() {
             was_watched = watched;
         }
     };
+    // The join window by itself: when the helper was started for it
+    // (--join), and once for an agent that has joined no server yet.
+    if (lunaris_helper_join_wanted())
+        show_manage_window();
+    auto *join_timer = new QTimer(g_tray);
+    QObject::connect(join_timer, &QTimer::timeout, [join_timer] {
+        if (!lunaris_helper_connected() || lunaris_helper_joined() < 0)
+            return;
+        join_timer->stop();
+        QSettings settings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper"));
+        if (lunaris_helper_joined() == 0 && !settings.value(QStringLiteral("joinOffered")).toBool()) {
+            settings.setValue(QStringLiteral("joinOffered"), true);
+            show_manage_window();
+        }
+    });
+    join_timer->start(1500);
     auto *timer = new QTimer(g_tray);
     QObject::connect(timer, &QTimer::timeout, refresh);
     timer->start(1000);
@@ -511,4 +704,146 @@ void tray_show_message(const QString &title, const QString &message, int timeout
 
 int exec_widgets_application() {
     return QApplication::exec();
+}
+
+// ---- What qml/ManageWindow.qml asks (through bridge.rs) ----
+// Each answer is empty when done, else why not, as a sentence.
+
+bool manage_take_request() {
+    return g_manage_wanted.exchange(false);
+}
+
+bool manage_primary() {
+    return g_primary;
+}
+
+QString manage_status() {
+    return QString::fromUtf8(QJsonDocument(agent_status()).toJson(QJsonDocument::Compact));
+}
+
+QString manage_clipboard() {
+    return QGuiApplication::clipboard()->text().trimmed();
+}
+
+QString manage_join(const QString &code) {
+#ifdef Q_OS_WIN
+    return run_agent({QStringLiteral("--join"), QStringLiteral("-")}, code, true);
+#else
+    // Joining starts the agent with the new server itself.
+    return run_agent({QStringLiteral("--join"), QStringLiteral("-")}, code, false);
+#endif
+}
+
+QString manage_connect(const QString &url, const QString &user, const QString &password, const QString &code) {
+    // The password (and the two-step code) on the agent's standard input,
+    // never on its command line.
+    const QString secrets = code.trimmed().isEmpty() ? password : password + QLatin1Char('\n') + code.trimmed();
+    const QStringList args{QStringLiteral("--connect"), url.trimmed(), QStringLiteral("--user"), user.trimmed(),
+                           QStringLiteral("--secrets"), QStringLiteral("-")};
+#ifdef Q_OS_WIN
+    const QString why = run_agent(args, secrets, true);
+#else
+    const QString why = run_agent(args, secrets, false);
+#endif
+    return why == kCodeNeeded ? QStringLiteral("code") : why;
+}
+
+QString manage_leave() {
+    return run_agent({QStringLiteral("leave")}, QString(), true);
+}
+
+QString manage_autostart(bool on) {
+    return run_agent({QStringLiteral("set"), QStringLiteral("autostart"), on ? QStringLiteral("on") : QStringLiteral("off")}, QString(), false);
+}
+
+void manage_restart() {
+    lunaris_helper_restart();
+}
+
+void manage_open(const QString &url) {
+    if (url.startsWith(QLatin1String("http://")) || url.startsWith(QLatin1String("https://")))
+        QDesktopServices::openUrl(QUrl(url));
+}
+
+void manage_quit() {
+    QApplication::quit();
+}
+
+// ---- A newer release, and updating to it (`lunaris-agent update`) ----
+
+namespace {
+// What `update --check --json` last said (empty: nothing yet), and when.
+QString g_update_info;
+QElapsedTimer g_update_asked;
+bool g_update_asking = false;
+// The update being installed: "" (none), "running", "done", or why not.
+std::mutex g_update_mutex;
+QString g_update_state;
+}
+
+// Asks in the background (GitHub, through the agent's own command) when
+// nothing was asked yet, `again` is set, or the answer is six hours old.
+void manage_update_check(bool again) {
+    const bool old = !g_update_asked.isValid() || g_update_asked.elapsed() > 6 * 60 * 60 * 1000;
+    if (g_update_asking || (!again && !old))
+        return;
+    g_update_asking = true;
+    g_update_asked.start();
+    auto *agent = new QProcess(g_app);
+    QObject::connect(agent, &QProcess::finished, [agent](int code, QProcess::ExitStatus status) {
+        if (status == QProcess::NormalExit && code == 0) {
+            const QByteArray out = agent->readAllStandardOutput().trimmed();
+            if (QJsonDocument::fromJson(out).isObject())
+                g_update_info = QString::fromUtf8(out);
+        }
+        g_update_asking = false;
+        agent->deleteLater();
+    });
+    QObject::connect(agent, &QProcess::errorOccurred, [agent](QProcess::ProcessError) {
+        g_update_asking = false;
+        agent->deleteLater();
+    });
+    agent->start(agent_program(), {QStringLiteral("update"), QStringLiteral("--check"), QStringLiteral("--json")});
+}
+
+QString manage_update_info() {
+    manage_update_check(false);
+    return g_update_info;
+}
+
+// Installs the newer release in the background (a download, then the
+// system's installer, which asks for an administrator): its state is read
+// with manage_update_state.
+void manage_update_start() {
+    {
+        std::lock_guard<std::mutex> hold(g_update_mutex);
+        if (g_update_state == QLatin1String("running"))
+            return;
+        g_update_state = QStringLiteral("running");
+    }
+    std::thread([] {
+        const QString why = run_agent({QStringLiteral("update")}, QString(), false, 20 * 60 * 1000);
+        std::lock_guard<std::mutex> hold(g_update_mutex);
+        g_update_state = why.isEmpty() ? QStringLiteral("done") : why;
+    }).detach();
+}
+
+QString manage_update_state() {
+    std::lock_guard<std::mutex> hold(g_update_mutex);
+    return g_update_state;
+}
+
+void manage_update_seen() {
+    std::lock_guard<std::mutex> hold(g_update_mutex);
+    if (g_update_state != QLatin1String("running"))
+        g_update_state.clear();
+}
+
+// After an update: this helper is the old program still. The new one is
+// started in its place (the tray icon comes back with it).
+void manage_relaunch() {
+    if (g_lock && g_primary)
+        g_lock->unlock();
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
+    QApplication::quit();
 }

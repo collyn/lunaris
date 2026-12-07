@@ -1215,6 +1215,33 @@ pub fn install_service(user_config: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `set autostart on|off`: whether Windows starts the service at boot
+/// (`sc config <service> start= auto|demand`; needs an elevated prompt).
+/// A service that runs keeps running.
+pub fn set_service_autostart(on: bool) -> Result<(), String> {
+    let out = std::process::Command::new("sc.exe")
+        .args(["config", SERVICE_NAME, "start=", if on { "auto" } else { "demand" }])
+        .output()
+        .map_err(|e| format!("sc.exe: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not change the {SERVICE_NAME} service (run from an elevated prompt): {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        ))
+    }
+}
+
+/// Whether Windows starts the service at boot; None without the service.
+pub fn service_autostart() -> Option<bool> {
+    let out = std::process::Command::new("sc.exe").args(["qc", SERVICE_NAME]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).contains("AUTO_START"))
+}
+
 /// `--uninstall-service` (uninstall-service.bat:106-108).
 pub fn uninstall_service() -> Result<(), String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
