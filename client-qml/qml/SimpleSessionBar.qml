@@ -232,8 +232,14 @@ Item {
 
     // A click elsewhere closes the open menu (and the list).
     MouseArea {
+        objectName: "barClickAway"
         anchors.fill: parent
         enabled: bar.menu !== "" || bar.panelOpen
+        // Not in the scene without a menu: a MouseArea that is only not
+        // `enabled` still gives the window its pointer (an arrow), and this
+        // one lies over the whole picture, above the stream's own area: the
+        // host's pointer was never shown, and the system's never hidden.
+        visible: enabled
         acceptedButtons: Qt.AllButtons
         onPressed: bar.closeMenus()
     }

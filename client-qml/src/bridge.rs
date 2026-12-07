@@ -186,6 +186,11 @@ pub struct PendingHostCursor {
     /// pointer is part of its picture for the whole session, and the viewer
     /// shows no pointer over the picture.
     pub pointer_always_in_picture: bool,
+    /// The pointer's picture, when a message brought one (the host sends it
+    /// when it changes, not with every position), and the kind it is of:
+    /// the kind of the message that brought it, which can be an earlier
+    /// one than `kind` (see `handle_host_cursor_message`).
+    pub image_kind: String,
     pub image_data_url: String,
     pub image_width: i32,
     pub image_height: i32,
@@ -1135,8 +1140,23 @@ impl qobject::StreamBridge {
         // Use try_lock to avoid blocking the main/QML thread when the
         // WebRTC send path holds the lock.  Dropping a mouse-move packet
         // is preferable to a frame of cursor lag.
+        // A relative move that cannot be sent now is added to the next one:
+        // dropped, the host's pointer fell behind the hand by that much for
+        // good (an absolute position is simply replaced by the next).
+        static UNSENT: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0));
+        let (rx, ry) = if pointer_locked {
+            let mut unsent = UNSENT.lock().unwrap();
+            *unsent = (unsent.0.saturating_add(rx), unsent.1.saturating_add(ry));
+            *unsent
+        } else {
+            *UNSENT.lock().unwrap() = (0, 0);
+            (rx, ry)
+        };
         if let Ok(guard) = self.as_ref().rust().input_senders.try_lock() {
             if let Some(ref s) = *guard {
+                if pointer_locked {
+                    *UNSENT.lock().unwrap() = (0, 0);
+                }
                 super::input::handle_mouse_move(x, y, width, height, rx, ry, pointer_locked, s);
                 // The absolute positions sent are where the host's pointer
                 // is looked for in the picture.
@@ -1423,6 +1443,9 @@ impl qobject::StreamBridge {
     pub fn poll_cursor(mut self: Pin<&mut Self>) {
         let cursor = { PENDING_HOST_CURSOR.lock().unwrap().take() };
         if let Some(cursor) = cursor {
+            if cursor_trace_level() >= 2 {
+                println!("cursor_trace2 ui t={:.2} x={} y={}", wall_ms(), cursor.x, cursor.y);
+            }
             // First: what follows is not drawn when the pointer is in the picture.
             self.as_mut().pointer_always_in_picture_updated(cursor.pointer_always_in_picture);
             let kind_qstring = cxx_qt_lib::QString::from(&cursor.kind);
@@ -1435,7 +1458,7 @@ impl qobject::StreamBridge {
             );
             if !cursor.image_data_url.is_empty() {
                 self.as_mut().host_cursor_image_updated(
-                    kind_qstring,
+                    cxx_qt_lib::QString::from(&cursor.image_kind),
                     cxx_qt_lib::QString::from(&cursor.image_data_url),
                     cursor.image_width,
                     cursor.image_height,
@@ -1820,6 +1843,77 @@ fn pointer_always_in_picture(message: &serde_json::Value) -> bool {
     message.get("pointer_in_picture").and_then(|v| v.as_str()) == Some("always")
 }
 
+/// LUNARIS_CURSOR_TRACE: 1 logs what the host says of its pointer when it
+/// changes; 2 also each position, when it came and when the window took it.
+fn cursor_trace_level() -> u8 {
+    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| std::env::var("LUNARIS_CURSOR_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+fn cursor_trace_enabled() -> bool {
+    cursor_trace_level() >= 1
+}
+
+/// The number of the newest `host_cursor` message used (0: none yet).
+static LAST_HOST_CURSOR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// When that message came (milliseconds of `cursor_clock_ms`).
+static LAST_HOST_CURSOR_SEQ_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long a message can be late. After that long without a newer one, a
+/// lower number is a host that counts from 1 again (a new session, also one
+/// whose end this client was not told of; its cursor task started again):
+/// taken for late messages, all its positions were dropped and the cursor
+/// stayed hidden (2026-12-07).
+const LATE_CURSOR_MESSAGE_MS: u64 = 300;
+
+fn cursor_clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// A message older than (or the same as) one used `since_last_ms` ago. A
+/// number far below the last is a new agent session, counting from 1 again.
+fn is_stale_cursor_seq(last: u64, seq: u64, since_last_ms: u64) -> bool {
+    last != 0 && seq <= last && last - seq < 1000 && since_last_ms < LATE_CURSOR_MESSAGE_MS
+}
+
+/// The picture of a late message, put with the position already waiting.
+/// False when no position waits (the window has read it).
+fn keep_picture_of_stale_message(value: &serde_json::Value) -> bool {
+    let Some((url, width, height, hotspot_x, hotspot_y)) = value.get("image").and_then(encode_cursor_png_data_url) else {
+        return true;
+    };
+    let kind = value.get("kind").and_then(|v| v.as_str()).map(normalize_host_cursor_kind).unwrap_or("arrow");
+    if let Some(pending) = PENDING_HOST_CURSOR.lock().unwrap().as_mut() {
+        if pending.image_data_url.is_empty() {
+            pending.image_kind = kind.to_string();
+            pending.image_data_url = url;
+            pending.image_width = width;
+            pending.image_height = height;
+            pending.image_hotspot_x = hotspot_x;
+            pending.image_hotspot_y = hotspot_y;
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Reads the events of a channel this client only sends on, and drops them.
+///
+/// webrtc 0.21 queues a channel's events (also "buffered amount low", one
+/// each time what was sent has left) for whoever holds the channel, and
+/// while one such queue is full it hands out no data-channel message at
+/// all, of any channel. Nobody read the queues of the keyboard and mouse
+/// channels: with the game mouse (up to 1000 moves a second) the relative
+/// channel's queue was full within seconds, and from then on no position of
+/// the host's pointer arrived (it stood still, then was hidden), nor
+/// anything else the host said (2026-12-07).
+fn read_and_drop_events(channel: Arc<dyn DataChannel>) {
+    tokio::spawn(async move { while channel.poll().await.is_some() {} });
+}
+
 fn handle_host_cursor_message(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -1837,6 +1931,26 @@ fn handle_host_cursor_message(data: &[u8]) {
     let Some(y) = value.get("y").and_then(|v| v.as_f64()) else {
         return;
     };
+    // Positions come on an unordered channel, and the ones with a picture
+    // on a second, ordered one: a message older than one already used would
+    // pull the cursor back (the web client: pointerShown.ts isStaleCursorSeq).
+    if let Some(seq) = value.get("seq").and_then(|v| v.as_u64()) {
+        let now = cursor_clock_ms();
+        let last = LAST_HOST_CURSOR_SEQ.swap(seq, std::sync::atomic::Ordering::Relaxed);
+        let last_at = LAST_HOST_CURSOR_SEQ_AT.swap(now, std::sync::atomic::Ordering::Relaxed);
+        if is_stale_cursor_seq(last, seq, now.saturating_sub(last_at)) {
+            LAST_HOST_CURSOR_SEQ.store(last, std::sync::atomic::Ordering::Relaxed);
+            LAST_HOST_CURSOR_SEQ_AT.store(last_at, std::sync::atomic::Ordering::Relaxed);
+            // Its picture is still new: the host sends each one once on
+            // either channel, and the later copy may be the one that counts.
+            // With nothing waiting, the late message is used as it is: the
+            // next position, a few milliseconds away, corrects its place.
+            let has_picture = value.get("image").is_some_and(|image| !image.is_null());
+            if !has_picture || keep_picture_of_stale_message(&value) {
+                return;
+            }
+        }
+    }
     let visible = value
         .get("visible")
         .and_then(|v| v.as_bool())
@@ -1869,10 +1983,11 @@ fn handle_host_cursor_message(data: &[u8]) {
         value.get("window_drag_watched").and_then(|v| v.as_bool()).unwrap_or(false),
     );
 
-    *PENDING_HOST_CURSOR.lock().unwrap() = Some(PendingHostCursor {
+    let mut cursor = PendingHostCursor {
         x: x.round() as i32,
         y: y.round() as i32,
         visible,
+        image_kind: kind.clone(),
         kind,
         in_window_move_size,
         pointer_maybe_in_picture,
@@ -1882,7 +1997,49 @@ fn handle_host_cursor_message(data: &[u8]) {
         image_height,
         image_hotspot_x,
         image_hotspot_y,
-    });
+    };
+    // LUNARIS_CURSOR_TRACE=1: what the host says of its pointer, one line
+    // each time it changes (not for a new position).
+    if cursor_trace_enabled() {
+        static LAST: std::sync::Mutex<Option<(bool, String, bool, bool, bool)>> = std::sync::Mutex::new(None);
+        let has_image = !cursor.image_data_url.is_empty();
+        let now = (visible, cursor.kind.clone(), in_window_move_size, pointer_maybe_in_picture, pointer_always_in_picture);
+        let mut last = LAST.lock().unwrap();
+        if has_image || last.as_ref() != Some(&now) {
+            println!(
+                "cursor_trace visible={} kind={} image={} move_size={} maybe_in_picture={} always_in_picture={} at={},{}",
+                visible,
+                cursor.kind,
+                if has_image { format!("{}x{}", cursor.image_width, cursor.image_height) } else { "none".to_string() },
+                in_window_move_size,
+                pointer_maybe_in_picture,
+                pointer_always_in_picture,
+                cursor.x,
+                cursor.y
+            );
+            *last = Some(now);
+        }
+    }
+    if cursor_trace_level() >= 2 {
+        println!("cursor_trace2 msg t={:.2} seq={} x={} y={}", wall_ms(), value.get("seq").and_then(|v| v.as_u64()).unwrap_or(0), cursor.x, cursor.y);
+    }
+    let mut pending = PENDING_HOST_CURSOR.lock().unwrap();
+    // The window reads this slot 60 times a second and a Windows host sends
+    // positions 250 times a second: a picture that has not been read yet
+    // stays for the next read. Dropped with the message that brought it,
+    // it never came again (the host sends it once, when it changes), and
+    // the pointer was the bundled one of that kind until the next change.
+    if cursor.image_data_url.is_empty() {
+        if let Some(unread) = pending.take().filter(|unread| !unread.image_data_url.is_empty()) {
+            cursor.image_kind = unread.image_kind;
+            cursor.image_data_url = unread.image_data_url;
+            cursor.image_width = unread.image_width;
+            cursor.image_height = unread.image_height;
+            cursor.image_hotspot_x = unread.image_hotspot_x;
+            cursor.image_hotspot_y = unread.image_hotspot_y;
+        }
+    }
+    *pending = Some(cursor);
 }
 
 /// The certificate hash WebTransport input is pinned to, or why WebTransport
@@ -2178,12 +2335,15 @@ impl PeerConnectionEventHandler for ClientEventHandler {
         match label.as_str() {
             "keyboard" => {
                 *self.kb_chan_ref.lock().unwrap() = Some(channel_ref);
+                read_and_drop_events(d);
             }
             "mouse_absolute" => {
                 *self.ma_chan_ref.lock().unwrap() = Some(channel_ref);
+                read_and_drop_events(d);
             }
             "mouse_relative" => {
                 *self.mr_chan_ref.lock().unwrap() = Some(channel_ref);
+                read_and_drop_events(d);
             }
             "clipboard" => crate::share::attach_clipboard(channel_ref),
             "gamepad" => crate::gamepad::attach(channel_ref),
@@ -2204,6 +2364,8 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                                 }
                             }
                             DataChannelEvent::OnClose => {
+                                // The next session counts its messages from 1.
+                                LAST_HOST_CURSOR_SEQ.store(0, std::sync::atomic::Ordering::Relaxed);
                                 *PENDING_HOST_CURSOR.lock().unwrap() = Some(PendingHostCursor {
                                     x: 0,
                                     y: 0,
@@ -2212,6 +2374,7 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                                     in_window_move_size: false,
                                     pointer_maybe_in_picture: false,
                                     pointer_always_in_picture: false,
+                                    image_kind: String::new(),
                                     image_data_url: String::new(),
                                     image_width: 0,
                                     image_height: 0,
@@ -4381,6 +4544,68 @@ mod host_cursor_tests {
         assert!(!cursor.in_window_move_size);
         let cursor = take(r#"{"type":"host_cursor","x":10,"y":20,"pointer_maybe_in_picture":false}"#);
         assert!(!cursor.pointer_maybe_in_picture);
+    }
+
+    /// The host sends the pointer's picture once, when it changes, and a
+    /// position with every move: a picture the window has not read yet is
+    /// kept when the next position comes, under the kind it came with.
+    #[test]
+    fn an_unread_picture_stays_when_a_position_follows() {
+        let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let take = || PENDING_HOST_CURSOR.lock().unwrap().take().expect("a host_cursor message");
+        PENDING_HOST_CURSOR.lock().unwrap().take();
+        let with_picture = r#"{"type":"host_cursor","x":10,"y":20,"visible":true,"kind":"ibeam","image":{"width":1,"height":1,"hotspot_x":0,"hotspot_y":0,"rgba":"/////w=="}}"#;
+        handle_host_cursor_message(with_picture.as_bytes());
+        handle_host_cursor_message(br#"{"type":"host_cursor","x":11,"y":21,"visible":true,"kind":"ibeam","image":null}"#);
+        handle_host_cursor_message(br#"{"type":"host_cursor","x":12,"y":22,"visible":true,"kind":"arrow","image":null}"#);
+        let cursor = take();
+        assert_eq!((cursor.x, cursor.y, cursor.kind.as_str()), (12, 22, "arrow"));
+        assert!(cursor.image_data_url.starts_with("data:image/png;base64,"));
+        assert_eq!((cursor.image_kind.as_str(), cursor.image_width, cursor.image_height), ("ibeam", 1, 1));
+        // Read once: the next position has no picture to bring.
+        handle_host_cursor_message(br#"{"type":"host_cursor","x":13,"y":23,"visible":true,"kind":"arrow","image":null}"#);
+        let cursor = take();
+        assert!(cursor.image_data_url.is_empty());
+        // A newer picture replaces an unread one.
+        handle_host_cursor_message(with_picture.as_bytes());
+        handle_host_cursor_message(with_picture.replace("ibeam", "hand").as_bytes());
+        assert_eq!(take().image_kind, "hand");
+    }
+
+    /// Positions come on an unordered channel: one older than a position
+    /// already used is dropped, but its picture is not.
+    #[test]
+    fn a_late_position_does_not_pull_the_cursor_back() {
+        use super::{is_stale_cursor_seq, LAST_HOST_CURSOR_SEQ};
+        assert!(!is_stale_cursor_seq(0, 1, 0));
+        assert!(is_stale_cursor_seq(10, 10, 5) && is_stale_cursor_seq(10, 9, 5) && !is_stale_cursor_seq(10, 11, 5));
+        // A new agent session counts from 1 again: far below the last, or
+        // (a short session before it) after a while without a newer message.
+        assert!(!is_stale_cursor_seq(5000, 1, 5));
+        assert!(is_stale_cursor_seq(400, 1, 299) && !is_stale_cursor_seq(400, 1, 300));
+
+        let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let take = || PENDING_HOST_CURSOR.lock().unwrap().take();
+        let reset = || LAST_HOST_CURSOR_SEQ.store(0, std::sync::atomic::Ordering::Relaxed);
+        take();
+        reset();
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":7,"x":70,"y":0,"kind":"arrow","image":null}"#);
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":6,"x":60,"y":0,"kind":"arrow","image":null}"#);
+        assert_eq!(take().expect("the newer position").x, 70);
+        // The late copy of a message with a picture: the picture joins the
+        // position that waits ...
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":9,"x":90,"y":0,"kind":"arrow","image":null}"#);
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":8,"x":80,"y":0,"kind":"hand","image":{"width":1,"height":1,"hotspot_x":0,"hotspot_y":0,"rgba":"/////w=="}}"#);
+        let cursor = take().expect("a position");
+        assert_eq!((cursor.x, cursor.image_kind.as_str(), cursor.image_width), (90, "hand", 1));
+        // ... and with nothing waiting it is used as it is.
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":8,"x":80,"y":0,"kind":"hand","image":{"width":1,"height":1,"hotspot_x":0,"hotspot_y":0,"rgba":"/////w=="}}"#);
+        let cursor = take().expect("the late message");
+        assert_eq!((cursor.x, cursor.image_width), (80, 1));
+        // Still older than 9 for what follows.
+        handle_host_cursor_message(br#"{"type":"host_cursor","seq":8,"x":81,"y":0,"kind":"arrow","image":null}"#);
+        assert!(take().is_none());
+        reset();
     }
 
     /// `pointer_in_picture` is its own field: only "always" counts, and

@@ -391,19 +391,21 @@ pub fn handle_mouse_move(
         buf[7..9].copy_from_slice(&(height as i16).to_be_bytes());
         buf[9..13].copy_from_slice(&ts.to_be_bytes());
         let _ = senders.mouse_abs.send(Bytes::from(buf));
+        RELATIVE_SCALER.lock().unwrap().reset();
     } else {
-        let clamp_i16 =
-            |value: f64| -> i16 { value.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16 };
-        let scaled_rx = if senders.stream_width > 0 && width > 0 {
-            clamp_i16(rx as f64 * (senders.stream_width as f64 / width as f64))
-        } else {
-            rx.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+        let factor = |stream: u32, window: i32| {
+            if stream > 0 && window > 0 { stream as f64 / window as f64 } else { 1.0 }
         };
-        let scaled_ry = if senders.stream_height > 0 && height > 0 {
-            clamp_i16(ry as f64 * (senders.stream_height as f64 / height as f64))
-        } else {
-            ry.clamp(i16::MIN as i32, i16::MAX as i32) as i16
-        };
+        let (scaled_rx, scaled_ry) = RELATIVE_SCALER.lock().unwrap().scale(
+            rx,
+            ry,
+            factor(senders.stream_width, width),
+            factor(senders.stream_height, height),
+        );
+        if scaled_rx == 0 && scaled_ry == 0 {
+            // Less than a pixel of the stream so far: kept for the next move.
+            return;
+        }
 
         let mut buf = vec![0u8; 5];
         buf[0] = 0; // Type 0: Relative Mouse Move (without timestamp)
@@ -412,6 +414,45 @@ pub fn handle_mouse_move(
         let _ = senders.mouse_rel.send(Bytes::from(buf));
     }
 }
+
+/// Relative moves in the stream's pixels, from moves in the window's.
+///
+/// The part of a pixel that a move leaves over is carried to the next one.
+/// Each move used to be rounded by itself: a mouse that reports 1000 times a
+/// second moves a pixel or two at a time, so with a 1920 pixel stream in a
+/// 1280 pixel window (x1.5) every single pixel became two (a third too
+/// fast), while a faster hand (larger moves) was scaled right: the pointer
+/// went further or less far for the same way of the hand ("it drifts",
+/// 2026-12-07). In a window larger than the stream a slow move was lost
+/// entirely (0.4 rounds to 0).
+#[derive(Default)]
+pub struct RelativeScaler {
+    left_x: f64,
+    left_y: f64,
+}
+
+impl RelativeScaler {
+    pub const fn new() -> Self {
+        Self { left_x: 0.0, left_y: 0.0 }
+    }
+
+    pub fn scale(&mut self, rx: i32, ry: i32, factor_x: f64, factor_y: f64) -> (i16, i16) {
+        let one = |delta: i32, factor: f64, left: &mut f64| -> i16 {
+            let exact = delta as f64 * factor + *left;
+            let whole = exact.trunc().clamp(i16::MIN as f64, i16::MAX as f64);
+            *left = (exact - whole).clamp(-1.0, 1.0);
+            whole as i16
+        };
+        (one(rx, factor_x, &mut self.left_x), one(ry, factor_y, &mut self.left_y))
+    }
+
+    /// The pointer is no longer locked: what was left over belongs to no move.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+static RELATIVE_SCALER: std::sync::Mutex<RelativeScaler> = std::sync::Mutex::new(RelativeScaler::new());
 
 /// Mouse packet type 5: the remote computer's game mouse on or off (the
 /// web client's src/gameMouse.ts sends the same). On the relative channel,
@@ -469,6 +510,35 @@ pub fn handle_mouse_wheel(angle_x: i32, angle_y: i32, senders: &InputSenders) {
 
 #[cfg(test)]
 mod tests {
+    /// The same way of the hand is the same way on the host, however the
+    /// mouse cuts it into moves.
+    #[test]
+    fn relative_moves_keep_what_rounding_leaves_over() {
+        use super::RelativeScaler;
+        let total = |moves: &[i32], factor: f64| -> i32 {
+            let mut scaler = RelativeScaler::new();
+            moves.iter().map(|m| scaler.scale(*m, 0, factor, 1.0).0 as i32).sum()
+        };
+        // 300 pixels of the window, a 1920 pixel stream in a 1280 pixel window.
+        assert_eq!(total(&[1; 300], 1.5), 450);
+        assert_eq!(total(&[3; 100], 1.5), 450);
+        assert_eq!(total(&[300], 1.5), 450);
+        assert_eq!(total(&[-1; 300], 1.5), -450);
+        // A window larger than the stream: slow moves are not lost.
+        assert_eq!(total(&[1; 300], 0.4), 120);
+        // A turn: what was left over one way counts against the other.
+        assert_eq!(total(&[1, -1, 1, -1], 1.5), 0);
+        // Both axes, each with its own remainder; unscaled moves pass as they are.
+        let mut scaler = RelativeScaler::new();
+        assert_eq!(scaler.scale(1, 1, 1.5, 0.5), (1, 0));
+        assert_eq!(scaler.scale(1, 1, 1.5, 0.5), (2, 1));
+        assert_eq!(scaler.scale(7, -9, 1.0, 1.0), (7, -9));
+        scaler.reset();
+        assert_eq!(scaler.scale(1, 0, 1.5, 1.0), (1, 0));
+        // More than a packet holds is cut, not wrapped.
+        assert_eq!(RelativeScaler::new().scale(100_000, 0, 1.0, 1.0).0, i16::MAX);
+    }
+
     use super::{game_mouse_packet, map_native_scan_to_vk, map_qt_key_to_vk, take_wheel_notches, PressedKeys};
 
     #[test]

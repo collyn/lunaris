@@ -67,6 +67,21 @@ Item {
             wait(250);
         }
 
+        // The area that closes a menu covers the whole picture: it is in
+        // the scene only while a menu is open, or the pointer over the
+        // stream would be its arrow and not the host's.
+        function test_click_away_area_only_with_a_menu() {
+            var area = findChild(bar, "barClickAway");
+            verify(area !== null);
+            verify(!area.visible);
+            press("simpleMoreButton");
+            compare(bar.menu, "more");
+            verify(area.visible);
+            bar.closeMenus();
+            compare(bar.menu, "");
+            verify(!area.visible);
+        }
+
         function test_top_and_its_menus() {
             verify(bar.visible);
             compare(bar.quality, "auto");

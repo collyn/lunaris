@@ -304,11 +304,16 @@ ApplicationWindow {
     // session (pointerAlwaysInPicture), or while a button is held because
     // the host says so (a Windows host while a window is moved) or the
     // client found it there during this drag.
+    // With the pointer locked the buttons do not come through the stream's
+    // mouse area (the lock takes them and sends them itself), so
+    // `hostCursorMouseDown` stays false: the host's own word (it says so
+    // only while a button is held there) is then enough, or the drawn
+    // pointer lay over the one in the picture while a window was dragged.
     function shouldHidePredictedCursor() {
+        var hostSaysInPicture = window.agentHostOs === "windows" && window.hostCursorInWindowMoveSize;
         return window.pointerAlwaysInPicture
-            || (window.hostCursorMouseDown
-                && ((window.agentHostOs === "windows" && window.hostCursorInWindowMoveSize)
-                    || window.pointerFoundInPicture));
+            || (window.isPointerLocked && hostSaysInPicture)
+            || (window.hostCursorMouseDown && (hostSaysInPicture || window.pointerFoundInPicture));
     }
 
     // The game mouse moves the host's pointer (with its own acceleration):
@@ -735,13 +740,16 @@ ApplicationWindow {
         }
     }
 
-    Timer {
-        interval: 16
+    // What the host says of its pointer. With the game mouse the cursor is
+    // drawn where the host says and nowhere else: its positions (250 a
+    // second from a Windows host) are taken at that rate, by the system's
+    // clock. A `Timer` fires on the scene graph's animation ticks only, and
+    // the cursor then stood still on one frame in six and moved in uneven
+    // steps (2026-12-07).
+    PreciseTimer {
+        interval: window.gameMouseLocked() ? 4 : 16
         running: window.isStreamMode
-        repeat: true
-        onTriggered: {
-            bridge.pollCursor();
-        }
+        onTriggered: bridge.pollCursor()
     }
 
     // Periodic timer to poll events (links arriving, links that failed) from the Rust backend

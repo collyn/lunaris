@@ -184,6 +184,16 @@ Item {
             bridge.hostCursorUpdated(300, 200, true, "arrow", false);
             compare(app.localCursorX, 300);
             compare(app.localCursorY, 200);
+            // A window dragged with the pointer locked: Windows draws its
+            // pointer into the picture, and the buttons of a locked pointer
+            // do not pass the stream's mouse area (hostCursorMouseDown stays
+            // false): one pointer, the one in the picture.
+            verify(!app.hostCursorMouseDown);
+            bridge.hostCursorUpdated(300, 200, true, "arrow", true);
+            verify(app.shouldHidePredictedCursor());
+            verify(!pointers().drawn, "the pointer in the picture only");
+            bridge.hostCursorUpdated(320, 210, true, "arrow", false);
+            verify(pointers().drawn, "drawn again after the drag");
             // In a game: hidden on the host, so none drawn.
             bridge.hostCursorUpdated(300, 200, false, "arrow", false);
             verify(!pointers().drawn, "the game's pointer only");

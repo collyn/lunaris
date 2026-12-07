@@ -10,6 +10,7 @@ HostCursor::HostCursor(QObject *parent) : QObject(parent) {}
 
 void HostCursor::registerTypes() {
     qmlRegisterType<HostCursor>("com.lunaris.client.gpu", 1, 0, "HostCursor");
+    qmlRegisterType<PreciseTimer>("com.lunaris.client.gpu", 1, 0, "PreciseTimer");
 }
 
 #define HOST_CURSOR_SETTER(name, member, type)  \
@@ -87,4 +88,23 @@ void HostCursor::apply() {
     }
     pixmap.setDevicePixelRatio(dpr);
     m_target->setCursor(QCursor(pixmap, qBound(0, m_hotX, w - 1), qBound(0, m_hotY, h - 1)));
+}
+
+PreciseTimer::PreciseTimer(QObject *parent) : QObject(parent) {
+    m_timer.setTimerType(Qt::PreciseTimer);
+    m_timer.setInterval(16);
+    connect(&m_timer, &QTimer::timeout, this, &PreciseTimer::triggered);
+}
+
+void PreciseTimer::setInterval(int ms) {
+    ms = qMax(1, ms);
+    if (m_timer.interval() == ms) return;
+    m_timer.setInterval(ms);
+    emit intervalChanged();
+}
+
+void PreciseTimer::setRunning(bool running) {
+    if (m_timer.isActive() == running) return;
+    if (running) m_timer.start(); else m_timer.stop();
+    emit runningChanged();
 }

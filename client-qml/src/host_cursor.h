@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QString>
+#include <QTimer>
 
 // Shows the remote host's cursor as the real OS cursor over `target`.
 //
@@ -69,4 +70,31 @@ private:
     bool m_applyQueued = false;
     QString m_loadedSource;
     QPixmap m_pixmap;
+};
+
+// A timer of the system's own clock (Qt::PreciseTimer). A QML `Timer` fires
+// only on the animation ticks of the scene graph, 60 a second without V-Sync
+// whatever the screen's rate: the game mouse's cursor, drawn where the host
+// says, then took a new position on some frames and none on others, and
+// moved in uneven steps.
+class PreciseTimer : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(int interval READ interval WRITE setInterval NOTIFY intervalChanged)
+    Q_PROPERTY(bool running READ running WRITE setRunning NOTIFY runningChanged)
+
+public:
+    explicit PreciseTimer(QObject *parent = nullptr);
+
+    int interval() const { return m_timer.interval(); }
+    bool running() const { return m_timer.isActive(); }
+    void setInterval(int ms);
+    void setRunning(bool running);
+
+signals:
+    void triggered();
+    void intervalChanged();
+    void runningChanged();
+
+private:
+    QTimer m_timer;
 };

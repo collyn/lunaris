@@ -1,4 +1,5 @@
 #include "video_helper.h"
+#include <QDateTime>
 #include <QtMultimedia/QVideoSink>
 #include <QtMultimedia/QVideoFrame>
 #include <QtMultimedia/QVideoFrameFormat>
@@ -408,20 +409,40 @@ protected:
             int gx = std::round(me->globalPosition().x());
             int gy = std::round(me->globalPosition().y());
 
-            // Check if this matches a warp event. Some compositors report the
-            // synthetic move a pixel or two away from the requested center.
-            if (g_pendingWarps > 0 && std::abs(gx - g_globalCenterX) <= 2 && std::abs(gy - g_globalCenterY) <= 2) {
-                g_pendingWarps--;
-                g_lastGlobalX = g_globalCenterX;
-                g_lastGlobalY = g_globalCenterY;
-                return true;
+            // After a warp to the centre was asked for, moves made before it
+            // took effect still arrive: they are counted from the last place
+            // of the pointer, and the first move nearer the centre than that
+            // place is counted from the centre. Counting all of them from the
+            // centre added the whole way back to it to a fast move: 400
+            // pixels of the hand became 730 at 10000 pixels a second
+            // (2026-12-07).
+            int rx;
+            int ry;
+            if (g_pendingWarps > 0) {
+                const int fromLast = std::abs(gx - g_lastGlobalX) + std::abs(gy - g_lastGlobalY);
+                const int fromCenter = std::abs(gx - g_globalCenterX) + std::abs(gy - g_globalCenterY);
+                if (fromCenter < fromLast) {
+                    g_pendingWarps = 0;
+                    rx = gx - g_globalCenterX;
+                    ry = gy - g_globalCenterY;
+                } else {
+                    rx = gx - g_lastGlobalX;
+                    ry = gy - g_lastGlobalY;
+                }
+            } else {
+                rx = gx - g_lastGlobalX;
+                ry = gy - g_lastGlobalY;
             }
-
-            int rx = gx - g_lastGlobalX;
-            int ry = gy - g_lastGlobalY;
 
             g_lastGlobalX = gx;
             g_lastGlobalY = gy;
+
+            // LUNARIS_POINTER_TRACE=1: every relative move of a locked pointer.
+            static const bool tracePointer = qEnvironmentVariableIntValue("LUNARIS_POINTER_TRACE") > 0;
+            if (tracePointer) {
+                std::cerr << "ptr_trace t=" << QDateTime::currentMSecsSinceEpoch() << " rx=" << rx << " ry=" << ry << " at=" << gx << "," << gy
+                          << " warps=" << g_pendingWarps << std::endl;
+            }
 
             if (rx != 0 || ry != 0) {
                 QMetaObject::invokeMethod(g_streamBridge, "sendMouseMove",
@@ -438,9 +459,8 @@ protected:
             int dx_from_center = me->position().x() - g_centerX;
             int dy_from_center = me->position().y() - g_centerY;
             if (std::abs(dx_from_center) > g_windowWidth / 4 || std::abs(dy_from_center) > g_windowHeight / 4) {
-                g_lastGlobalX = g_globalCenterX;
-                g_lastGlobalY = g_globalCenterY;
-                g_pendingWarps++;
+                // Asked again with every move until it has taken effect.
+                g_pendingWarps = 1;
                 QCursor::setPos(g_globalCenterX, g_globalCenterY);
             }
             return true;
@@ -516,9 +536,11 @@ void set_pointer_locked_helper(bool locked) {
             g_globalCenterX = gCenter.x();
             g_globalCenterY = gCenter.y();
 
-            // Initial warp
-            g_lastGlobalX = g_globalCenterX;
-            g_lastGlobalY = g_globalCenterY;
+            // Initial warp. Moves are counted from where the pointer is now
+            // until the warp has taken effect (see the event filter).
+            const QPoint now = QCursor::pos();
+            g_lastGlobalX = now.x();
+            g_lastGlobalY = now.y();
             g_pendingWarps = 1;
             QCursor::setPos(g_globalCenterX, g_globalCenterY);
 
