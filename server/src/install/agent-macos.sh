@@ -17,6 +17,8 @@
 set -euo pipefail
 
 SERVER_URL='@@SERVER_URL@@'
+# The server's addresses on its other networks (comma-separated, may be empty).
+SERVER_ALTS='@@SERVER_ALTS@@'
 VERSION='@@VERSION@@'
 CERT_SHA256='@@CERT_SHA256@@'
 RELEASE_KEY='@@RELEASE_KEY@@'
@@ -141,7 +143,7 @@ if [ "$UPDATE" -eq 1 ]; then
     exit 0
 fi
 
-args=(--enroll --server "$SERVER_URL")
+args=(--enroll --server "$SERVER_URL${SERVER_ALTS:+,$SERVER_ALTS}")
 [ -n "$NAME" ] && args+=(--name "$NAME")
 [ -n "$CERT_SHA256" ] && args+=(--server-cert-sha256 "$CERT_SHA256")
 info "Joining this computer to $SERVER_URL"

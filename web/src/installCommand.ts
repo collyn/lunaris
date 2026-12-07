@@ -25,6 +25,10 @@ export interface InstallFetch {
   scriptOrigin: string | null;
   spkiSha256: string | null;
   certSha256: string | null;
+  /** The server's own HTTPS listener on its other networks (always with
+   *  its pins): a command tries them after `scriptOrigin`, so one command
+   *  works on every network the server is on. */
+  others?: { origins: string[]; spkiSha256: string; certSha256: string } | null;
 }
 
 const B64_SHA256 = /^[A-Za-z0-9+/]{43}=$/;
@@ -40,7 +44,22 @@ export const parseInstallFetch = (raw: unknown): InstallFetch | null => {
   const spki = typeof r.spki_sha256 === 'string' && B64_SHA256.test(r.spki_sha256) ? r.spki_sha256 : null;
   const cert = typeof r.cert_sha256 === 'string' && HEX_SHA256.test(r.cert_sha256) ? r.cert_sha256.toUpperCase() : null;
   // Both pins or none: a command for one OS must not go unpinned.
-  return spki && cert ? { scriptOrigin: origin, spkiSha256: spki, certSha256: cert } : { scriptOrigin: origin, spkiSha256: null, certSha256: null };
+  const first = spki && cert ? { scriptOrigin: origin, spkiSha256: spki, certSha256: cert } : { scriptOrigin: origin, spkiSha256: null, certSha256: null };
+  const others = parseOthers(r.others, origin);
+  return others ? { ...first, others } : first;
+};
+
+const parseOthers = (raw: unknown, first: string): InstallFetch['others'] => {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const spki = typeof o.spki_sha256 === 'string' && B64_SHA256.test(o.spki_sha256) ? o.spki_sha256 : null;
+  const cert = typeof o.cert_sha256 === 'string' && HEX_SHA256.test(o.cert_sha256) ? o.cert_sha256.toUpperCase() : null;
+  if (!spki || !cert || !Array.isArray(o.origins)) return null;
+  // Addresses only (no name could carry anything into the command), a handful at most.
+  const origins = o.origins
+    .filter((x): x is string => typeof x === 'string' && /^https:\/\/[0-9.]+:[0-9]+$/.test(x) && x !== first)
+    .slice(0, 8);
+  return origins.length ? { origins, spkiSha256: spki, certSha256: cert } : null;
 };
 
 
@@ -76,10 +95,14 @@ export const WINDOWS_PIN_CLASS =
   + 'public static void Use(string sha256) { pin = sha256.ToUpperInvariant(); '
   + "System.Net.ServicePointManager.ServerCertificateValidationCallback = Check; } }' }; ";
 
+const NO_ADDRESS = 'Cannot reach the Lunaris server on any of its addresses';
+
 /** Fetches the install script and runs it: in a root shell on Linux (with
  *  `bashEnv` set for it), as the person on macOS (the agent runs in their
  *  session: no sudo), in PowerShell run as Administrator on Windows (after
- *  `psFirst`). The script's arguments follow. */
+ *  `psFirst`). `args` are the script's arguments (with their leading space).
+ *  With other addresses of the server (`fetch.others`) the script is fetched
+ *  from the first that answers. */
 const runScript = (
   os: InstallOs,
   origin: string,
@@ -87,17 +110,28 @@ const runScript = (
   insecure: boolean,
   bashEnv: string,
   psFirst: string,
+  args: string,
 ): string => {
   const f = fetch?.scriptOrigin ? fetch : null;
   const url = installScriptUrl(os, f?.scriptOrigin ?? origin);
   const pinned = !!(f?.spkiSha256 && f.certSha256);
+  const others = f?.others?.origins.length ? f.others : null;
   if (os === 'linux' || os === 'macos') {
     // -k only skips the CA check: with --pinnedpubkey curl still refuses any
     // other key than this server's.
-    const curl = pinned
-      ? `curl -fsSLk --pinnedpubkey ${bashQuote(`sha256//${f!.spkiSha256}`)}`
-      : insecure ? 'curl -fsSLk' : 'curl -fsSL';
-    return `${curl} ${urlWord(url, bashQuote)} | ${os === 'linux' ? 'sudo ' : ''}${bashEnv}bash -s --`;
+    const curl = (flags: string, spki: string | null, more = '') => spki
+      ? `curl ${flags}k${more} --pinnedpubkey ${bashQuote(`sha256//${spki}`)}`
+      : insecure ? `curl ${flags}k${more}` : `curl ${flags}${more}`;
+    const run = `${os === 'linux' ? 'sudo ' : ''}${bashEnv}bash -s --${args}`;
+    if (!others) return `${curl('-fsSL', pinned ? f!.spkiSha256 : null)} ${urlWord(url, bashQuote)} | ${run}`;
+    // Each address gets a few seconds; one that is not on this network
+    // fails without a word, and only when none answers the command says so.
+    const wait = ' --connect-timeout 5';
+    const tries = [
+      `${curl('-fsL', pinned ? f!.spkiSha256 : null, wait)} ${urlWord(url, bashQuote)}`,
+      ...others.origins.map((o) => `curl -fsLk${wait} --pinnedpubkey ${bashQuote(`sha256//${others.spkiSha256}`)} ${urlWord(installScriptUrl(os, o), bashQuote)}`),
+    ];
+    return `s=$(${tries.join(' || ')}); if [ -n "$s" ]; then printf '%s\\n' "$s" | ${run}; else echo ${bashQuote(NO_ADDRESS)} >&2; fi`;
   }
   // Windows PowerShell 5.1 (.NET Framework). Older Windows offers only SSL 3 /
   // TLS 1.0 unless told otherwise, and the server (like GitHub) takes TLS 1.2
@@ -112,8 +146,19 @@ const runScript = (
   // per PowerShell window (Add-Type cannot add the class twice). Without a
   // pin `insecure` changes nothing here (no switch to skip the check); the
   // page explains the options.
-  const check = pinned ? `${WINDOWS_PIN_CLASS}[LunarisPin]::Use(${psQuote(f!.certSha256!)}); ` : '';
-  return `${psFirst}${tls}${check}& ([scriptblock]::Create((irm ${urlWord(url, psQuote)})))`;
+  const pinWith = (cert: string) => `${WINDOWS_PIN_CLASS}[LunarisPin]::Use(${psQuote(cert)}); `;
+  if (!others) {
+    const check = pinned ? pinWith(f!.certSha256!) : '';
+    return `${psFirst}${tls}${check}& ([scriptblock]::Create((irm ${urlWord(url, psQuote)})))${args}`;
+  }
+  const each = (urls: string[]) => `foreach ($u in ${urls.map((u) => psQuote(u)).join(',')}) { try { $s = irm $u -TimeoutSec 8; break } catch { } }; `;
+  const otherUrls = others.origins.map((o) => installScriptUrl(os, o));
+  // The address the page was opened by first: with the usual check when it
+  // has no pin (a reverse proxy), then the server's own listener, pinned.
+  const fetchAll = pinned && f!.certSha256 === others.certSha256
+    ? `${pinWith(others.certSha256)}${each([url, ...otherUrls])}`
+    : `${pinned ? pinWith(f!.certSha256!) : ''}${each([url])}if (-not $s) { ${pinWith(others.certSha256)}${each(otherUrls)}}; `;
+  return `${psFirst}${tls}$s = $null; ${fetchAll}if (-not $s) { throw ${psQuote(NO_ADDRESS)} }; & ([scriptblock]::Create($s))${args}`;
 };
 
 /** The command to paste into a terminal: a root shell on Linux, PowerShell
@@ -125,10 +170,9 @@ export const installCommand = (
   opts: InstallOptions = {},
 ): string => {
   const name = (opts.name ?? '').trim();
-  let cmd = runScript(os, origin, opts.fetch, !!opts.insecure,
-    `LUNARIS_INSTALL_TOKEN=${bashQuote(token)} `, `$env:LUNARIS_INSTALL_TOKEN=${psQuote(token)}; `);
-  if (name) cmd += os === 'windows' ? ` -Name ${psQuote(name)}` : ` --name ${bashQuote(name)}`;
-  return cmd;
+  const args = !name ? '' : os === 'windows' ? ` -Name ${psQuote(name)}` : ` --name ${bashQuote(name)}`;
+  return runScript(os, origin, opts.fetch, !!opts.insecure,
+    `LUNARIS_INSTALL_TOKEN=${bashQuote(token)} `, `$env:LUNARIS_INSTALL_TOKEN=${psQuote(token)}; `, args);
 };
 
 /** The command that updates the agent installed on a computer to this
@@ -137,7 +181,7 @@ export const updateCommand = (
   os: InstallOs,
   origin: string,
   opts: Pick<InstallOptions, 'fetch' | 'insecure'> = {},
-): string => runScript(os, origin, opts.fetch, !!opts.insecure, '', '') + (os === 'windows' ? ' -Update' : ' --update');
+): string => runScript(os, origin, opts.fetch, !!opts.insecure, '', '', os === 'windows' ? ' -Update' : ' --update');
 
 /** Where an agent that is already installed is joined from: a Linux
  *  desktop (the agent of the person's session), a Linux computer without one
@@ -155,8 +199,13 @@ export const enrollCommand = (
   token: string,
   opts: Pick<InstallOptions, 'name' | 'fetch'> = {},
 ): string => {
-  const server = opts.fetch?.scriptOrigin ?? normalizeOrigin(origin);
-  const cert = opts.fetch?.certSha256 ?? null;
+  const first = opts.fetch?.scriptOrigin ?? normalizeOrigin(origin);
+  // The server's other addresses after the one the page was opened by: the
+  // agent (0.9.6 and later) uses the first that answers, checked against
+  // the certificate.
+  const others = opts.fetch?.scriptOrigin ? opts.fetch.others : null;
+  const server = others ? [first, ...others.origins].join(',') : first;
+  const cert = opts.fetch?.certSha256 ?? others?.certSha256 ?? null;
   const name = (opts.name ?? '').trim();
   if (kind === 'windows') {
     const args = `--system --enroll --server ${psQuote(server)}${cert ? ` --server-cert-sha256 ${cert}` : ''}${name ? ` --name ${psQuote(name)}` : ''}`;

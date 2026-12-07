@@ -542,6 +542,12 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
               {created.install?.certSha256 ? ` ${t('It accepts only this server\'s certificate.')}` : ''}
             </p>
           )}
+          {created.install?.others && (
+            <p className="install-note">
+              {t('This one command works on every network this server is on: it tries %1 and uses the first that answers.', [scriptOrigin, ...created.install.others.origins].map(o => o.replace(/^https:\/\//, '')).join(', '))}
+              {enroll ? ` ${t('The agent there must be version 0.9.6 or later for that.')}` : ''}
+            </p>
+          )}
           {enroll && !overHttps && (
             <p className="install-note">{t('This server has no HTTPS: the agent connects unprotected. Turn HTTPS on (LUNARIS_HTTPS_PORT) for anything but a network you trust.')}</p>
           )}

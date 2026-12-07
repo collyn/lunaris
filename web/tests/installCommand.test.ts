@@ -207,3 +207,49 @@ test('an installed agent is joined with one command, nothing downloaded', async 
   // A trusted certificate: HTTPS without a pin.
   assert.ok(!enrollCommand('windows', 'x', 't', { fetch: { scriptOrigin: 'https://a.example', spkiSha256: null, certSha256: null } }).includes('cert-sha256'));
 });
+
+// ---- A server on several networks: one command for all of them -------------
+
+const SPKI2 = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const CERT2 = 'AB'.repeat(32);
+const SEVERAL = parseInstallFetch({
+  script_origin: 'https://192.168.1.5:8443', spki_sha256: SPKI2, cert_sha256: CERT2,
+  others: { origins: ['https://10.66.66.1:8443', 'https://192.168.1.5:8443', 'https://evil.example:8443', "https://1.2.3.4:1'; id"], spki_sha256: SPKI2, cert_sha256: CERT2 },
+})!;
+
+test('the other addresses are addresses only, without the first', () => {
+  assert.deepEqual(SEVERAL.others, { origins: ['https://10.66.66.1:8443'], spkiSha256: SPKI2, certSha256: CERT2 });
+  // Without pins for them, or with none left: as before.
+  assert.equal(parseInstallFetch({ script_origin: 'https://a:1', others: { origins: ['https://10.0.0.1:8443'] } })!.others, undefined);
+  assert.equal(parseInstallFetch({ script_origin: 'https://a:1', others: { origins: [], spki_sha256: SPKI2, cert_sha256: CERT2 } })!.others, undefined);
+});
+
+test('one command tries every address of the server', () => {
+  const linux = installCommand('linux', 'http://192.168.1.5:8090', 'lit_abc', { fetch: SEVERAL, name: 'Den' });
+  assert.equal(linux,
+    `s=$(curl -fsLk --connect-timeout 5 --pinnedpubkey 'sha256//${SPKI2}' https://192.168.1.5:8443/install/agent.sh`
+    + ` || curl -fsLk --connect-timeout 5 --pinnedpubkey 'sha256//${SPKI2}' https://10.66.66.1:8443/install/agent.sh);`
+    + ` if [ -n "$s" ]; then printf '%s\\n' "$s" | sudo LUNARIS_INSTALL_TOKEN='lit_abc' bash -s -- --name 'Den';`
+    + ` else echo 'Cannot reach the Lunaris server on any of its addresses' >&2; fi`);
+  const mac = updateCommand('macos', 'http://192.168.1.5:8090', { fetch: SEVERAL });
+  assert.ok(mac.includes('https://10.66.66.1:8443/install/agent-macos.sh') && mac.includes('| bash -s -- --update;'));
+  const win = installCommand('windows', 'http://192.168.1.5:8090', 'lit_abc', { fetch: SEVERAL });
+  assert.ok(win.includes(`[LunarisPin]::Use('${CERT2}'); foreach ($u in 'https://192.168.1.5:8443/install/agent.ps1','https://10.66.66.1:8443/install/agent.ps1') { try { $s = irm $u -TimeoutSec 8; break } catch { } }; if (-not $s) { throw `));
+  assert.ok(win.endsWith('& ([scriptblock]::Create($s))'));
+  // Opened through a reverse proxy (its certificate checked as usual), then the server's own listener, pinned.
+  const proxied = parseInstallFetch({ script_origin: 'https://lunaris.example.com', others: { origins: ['https://10.66.66.1:8443'], spki_sha256: SPKI2, cert_sha256: CERT2 } })!;
+  const viaProxy = installCommand('linux', 'https://lunaris.example.com', 'lit_abc', { fetch: proxied });
+  assert.ok(viaProxy.startsWith(`s=$(curl -fsL --connect-timeout 5 https://lunaris.example.com/install/agent.sh || curl -fsLk --connect-timeout 5 --pinnedpubkey 'sha256//${SPKI2}' https://10.66.66.1:8443/install/agent.sh);`));
+  const winProxy = installCommand('windows', 'https://lunaris.example.com', 'lit_abc', { fetch: proxied });
+  assert.ok(winProxy.includes(`$s = $null; foreach ($u in 'https://lunaris.example.com/install/agent.ps1') { try { $s = irm $u -TimeoutSec 8; break } catch { } }; if (-not $s) { if (-not ('LunarisPin' -as [type]))`));
+  // One address: the command of before.
+  const one = parseInstallFetch({ script_origin: 'https://192.168.1.5:8443', spki_sha256: SPKI2, cert_sha256: CERT2 })!;
+  assert.equal(installCommand('linux', 'x', 'lit_abc', { fetch: one }), `curl -fsSLk --pinnedpubkey 'sha256//${SPKI2}' https://192.168.1.5:8443/install/agent.sh | sudo LUNARIS_INSTALL_TOKEN='lit_abc' bash -s --`);
+});
+
+test('an agent that is installed is given every address too', () => {
+  assert.equal(enrollCommand('linux-desktop', 'x', 'lit_abc', { fetch: SEVERAL }),
+    `LUNARIS_INSTALL_TOKEN='lit_abc' lunaris-agent --enroll --server 'https://192.168.1.5:8443,https://10.66.66.1:8443' --server-cert-sha256 ${CERT2}`);
+  const proxied = parseInstallFetch({ script_origin: 'https://lunaris.example.com', others: { origins: ['https://10.66.66.1:8443'], spki_sha256: SPKI2, cert_sha256: CERT2 } })!;
+  assert.ok(enrollCommand('windows', 'x', 'lit_abc', { fetch: proxied }).includes(`--server 'https://lunaris.example.com,https://10.66.66.1:8443' --server-cert-sha256 ${CERT2}`));
+});

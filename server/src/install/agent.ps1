@@ -35,6 +35,8 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $ServerUrl = '@@SERVER_URL@@'
+# The server's addresses on its other networks (comma-separated, may be empty).
+$ServerAlts = '@@SERVER_ALTS@@'
 $Version = '@@VERSION@@'
 $CertSha256 = '@@CERT_SHA256@@'
 # SHA-256 of the installer, from the release's signed SHA256SUMS as the
@@ -144,7 +146,8 @@ try {
     }
 
     # The config the service uses (agent/src/win_service.rs): --system.
-    $enroll = @('--system', '--enroll', '--server', (Quote-Arg $ServerUrl))
+    $servers = if ($ServerAlts) { "$ServerUrl,$ServerAlts" } else { $ServerUrl }
+    $enroll = @('--system', '--enroll', '--server', (Quote-Arg $servers))
     if ($Name) { $enroll += @('--name', (Quote-Arg $Name)) }
     if ($CertSha256) { $enroll += @('--server-cert-sha256', $CertSha256) }
 

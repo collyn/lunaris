@@ -65,6 +65,14 @@ pub struct AgentConfig {
     pub server_cert_sha256: String,
     #[serde(default)]
     pub server_cert_host: String,
+    /// The same server's other addresses (`wss://host:port`: its HTTPS
+    /// listener on the other networks it is on), from the install command.
+    /// When `server_url` does not answer, the first of these that does is
+    /// used, and only with a certificate that is valid or the pinned one
+    /// (`server_cert_sha256`): an address that is another machine on this
+    /// network is never told anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_urls: Vec<String>,
     /// What file transfer (files.rs) may reach: "home" (the home folder),
     /// "full" (the whole disk) or an absolute folder. Empty (not set) means
     /// "home"; for the Windows service's agent (LocalSystem) the home folder

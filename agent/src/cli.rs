@@ -145,7 +145,8 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
             return Ok(());
         }
         SettingKey::Server => {
-            let (url, _) = crate::normalize_server_url(value)?;
+            // One address, or several of the same server separated by commas.
+            let (url, _, others) = crate::normalize_server_list(value)?;
             let same = crate::normalize_server_url(&config.server_url).map(|(u, _)| u == url).unwrap_or(false);
             if !same {
                 // A certificate pinned for another server says nothing about this one.
@@ -153,6 +154,7 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
                 config.server_cert_host.clear();
             }
             config.server_url = url;
+            config.server_urls = others;
             return Ok(());
         }
         SettingKey::ServerToken => {

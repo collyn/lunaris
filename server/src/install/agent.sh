@@ -44,6 +44,8 @@
 set -euo pipefail
 
 SERVER_URL='@@SERVER_URL@@'
+# The server's addresses on its other networks (comma-separated, may be empty).
+SERVER_ALTS='@@SERVER_ALTS@@'
 VERSION='@@VERSION@@'
 CERT_SHA256='@@CERT_SHA256@@'
 # The Lunaris release signing key (Ed25519, the base64 of a PEM public key).
@@ -450,7 +452,7 @@ elif [ "$SYSTEMD" -eq 1 ]; then
     fi
 fi
 
-args=(--enroll --server "$SERVER_URL")
+args=(--enroll --server "$SERVER_URL${SERVER_ALTS:+,$SERVER_ALTS}")
 [ -n "$NAME" ] && args+=(--name "$NAME")
 [ -n "$CERT_SHA256" ] && args+=(--server-cert-sha256 "$CERT_SHA256")
 

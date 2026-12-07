@@ -657,9 +657,39 @@ fn enroll(args: &Args, config_path: &str) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// A server given as one address or several of the same server, separated
+/// by commas (the install command names it on every network it is on): the
+/// first is the server's address, the others are kept to fall back on.
+/// Only `wss://` ones are kept: an address that answers on another network
+/// may be another machine, told apart by its certificate alone.
+fn normalize_server_list(given: &str) -> Result<(String, String, Vec<String>), String> {
+    let mut parts = given.split(',').map(str::trim).filter(|p| !p.is_empty());
+    let (server_url, host_port) = normalize_server_url(parts.next().unwrap_or_default())?;
+    let mut others = Vec::new();
+    for part in parts {
+        let (url, _) = normalize_server_url(part)?;
+        if server_transport(&url) == ServerTransport::Tls && url != server_url && !others.contains(&url) {
+            others.push(url);
+        }
+    }
+    Ok((server_url, host_port, others))
+}
+
+/// The addresses to try for the server, the configured one first.
+fn server_candidates(server_url: &str, others: &[String]) -> Vec<String> {
+    let mut all = vec![server_ws_url(server_url)];
+    for other in others {
+        let url = server_ws_url(other);
+        if server_transport(&url) == ServerTransport::Tls && !all.contains(&url) {
+            all.push(url);
+        }
+    }
+    all
+}
+
 /// The config part of `--enroll`; returns the server address saved.
 fn enroll_config(args: &Args, config_path: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let (server_url, host_port) = normalize_server_url(args.server.as_deref().unwrap_or_default())?;
+    let (server_url, host_port, other_urls) = normalize_server_list(args.server.as_deref().unwrap_or_default())?;
     let token = args
         .install_token
         .clone()
@@ -718,6 +748,7 @@ fn enroll_config(args: &Args, config_path: &str) -> Result<String, Box<dyn std::
         config.server_cert_host = host_port;
     }
     config.server_url = server_url.clone();
+    config.server_urls = other_urls;
     // The install token replaces the server's agent token: this computer
     // signs in with its own key once joined.
     config.server_token.clear();
@@ -1142,7 +1173,10 @@ async fn connect_server_once(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let codec_support = Some(codec_support_bits());
 
-    let base_ws_url = server_ws_url(&config.server_url);
+    // TLS first (the certificate is checked or pinned before the token is
+    // sent), then the WebSocket handshake over it. On the configured
+    // address, or the first of the server's other ones that answers.
+    let (stream, base_ws_url) = open_server(config).await?;
     if server_transport(&base_ws_url) == ServerTransport::Plain {
         // Kept working (existing installs name ws:// servers), said every time.
         warn!(
@@ -1191,9 +1225,6 @@ async fn connect_server_once(
     // What an update from the web left behind (remote_update.rs).
     crate::remote_update::clean_up_later(crate::pairing::config_path().to_string());
     debug!("Connecting to signaling server at {}", base_ws_url);
-    // TLS first (the certificate is checked or pinned before the token is
-    // sent), then the WebSocket handshake over it.
-    let stream = server_stream(config, &base_ws_url).await?;
     let request = server_request(&server_ws_url, &token, &config.agent_key, &install_token)?;
     let (ws_stream, _) = tokio_tungstenite::client_async(request, stream).await.map_err(
         |e| -> Box<dyn std::error::Error + Send + Sync> {
@@ -1537,14 +1568,10 @@ fn refusal_hint(status: Option<u16>, sent_install_token: bool, sent_server_token
     }
 }
 
-/// The connection to the server: plain TCP for ws://; for wss:// a TLS
-/// handshake whose certificate is checked before anything is sent: valid
-/// for the host by the system's roots, or else the one pinned in the config
-/// (`server_cert_sha256`), pinned now on the first connection.
-async fn server_stream(
-    config: &mut AgentConfig,
-    ws_url: &str,
-) -> Result<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>, Box<dyn std::error::Error + Send + Sync>> {
+type ServerStream = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>;
+
+/// (wss, host, port) of a server address.
+fn server_host_port(ws_url: &str) -> Result<(bool, String, u16), Box<dyn std::error::Error + Send + Sync>> {
     let uri: tokio_tungstenite::tungstenite::http::Uri = ws_url
         .parse()
         .map_err(|e| anyhow::anyhow!("bad server address {}: {}", ws_url, e))?;
@@ -1559,13 +1586,83 @@ async fn server_stream(
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-    let tcp = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        tokio::net::TcpStream::connect((host.as_str(), port)),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("connecting to {}:{} timed out", host, port))??;
+    Ok((tls, host, uri.port_u16().unwrap_or(if tls { 443 } else { 80 })))
+}
+
+async fn dial_server(ws_url: &str, wait: std::time::Duration) -> Result<tokio::net::TcpStream, Box<dyn std::error::Error + Send + Sync>> {
+    let (_, host, port) = server_host_port(ws_url)?;
+    let tcp = tokio::time::timeout(wait, tokio::net::TcpStream::connect((host.as_str(), port)))
+        .await
+        .map_err(|_| anyhow::anyhow!("connecting to {}:{} timed out", host, port))??;
+    Ok(tcp)
+}
+
+/// How long each of several addresses of the server gets to answer.
+const SERVER_DIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The connection to the server and the address it is on: the configured
+/// one, or with other addresses of the same server in the config
+/// (`server_urls`) the first in that order that answers. All are dialled at
+/// once, so the configured one costs no wait when it answers, and one that
+/// is not on this network costs `SERVER_DIAL_WAIT` at most.
+async fn open_server(config: &mut AgentConfig) -> Result<(ServerStream, String), Box<dyn std::error::Error + Send + Sync>> {
+    let candidates = server_candidates(&config.server_url, &config.server_urls);
+    let first = candidates[0].clone();
+    if candidates.len() == 1 {
+        let tcp = dial_server(&first, std::time::Duration::from_secs(15)).await?;
+        return Ok((server_stream(config, &first, tcp, true).await?, first));
+    }
+    let dials: Vec<_> = candidates
+        .iter()
+        .map(|url| {
+            let url = url.clone();
+            tokio::spawn(async move { dial_server(&url, SERVER_DIAL_WAIT).await })
+        })
+        .collect();
+    let mut failures = Vec::new();
+    let mut found = None;
+    for (url, dial) in candidates.iter().zip(dials) {
+        if found.is_some() {
+            dial.abort();
+            continue;
+        }
+        let tcp = match dial.await {
+            Ok(Ok(tcp)) => tcp,
+            Ok(Err(e)) => {
+                failures.push(format!("{url}: {e}"));
+                continue;
+            }
+            Err(e) => {
+                failures.push(format!("{url}: {e}"));
+                continue;
+            }
+        };
+        match server_stream(config, url, tcp, *url == first).await {
+            Ok(stream) => {
+                if *url != first {
+                    info!("The server does not answer on {}: connected to its address {}", first, url);
+                }
+                found = Some((stream, url.clone()));
+            }
+            Err(e) => failures.push(format!("{url}: {e}")),
+        }
+    }
+    found.ok_or_else(|| anyhow::anyhow!("the server answers on none of its addresses ({})", failures.join("; ")).into())
+}
+
+/// The connection to the server over `tcp`: as it is for ws://; for wss:// a
+/// TLS handshake whose certificate is checked before anything is sent: valid
+/// for the host by the system's roots, or else the one pinned in the config
+/// (`server_cert_sha256`), pinned now on the first connection. With other
+/// addresses of the server in the config the pin holds for all of them, and
+/// only the configured address (`configured`) may be pinned anew.
+async fn server_stream(
+    config: &mut AgentConfig,
+    ws_url: &str,
+    tcp: tokio::net::TcpStream,
+    configured: bool,
+) -> Result<ServerStream, Box<dyn std::error::Error + Send + Sync>> {
+    let (tls, host, port) = server_host_port(ws_url)?;
     let _ = tcp.set_nodelay(true);
     if !tls {
         return Ok(tokio_tungstenite::MaybeTlsStream::Plain(tcp));
@@ -1584,8 +1681,17 @@ async fn server_stream(
         .ok_or_else(|| anyhow::anyhow!("{}:{} sent no certificate", host, port))?;
     let fingerprint = server_tls::fingerprint(&seen.der);
     let host_port = format!("{}:{}", host, port);
-    match server_tls::decide(seen.valid, &fingerprint, &host_port, &config.server_cert_sha256, &config.server_cert_host) {
+    // One pin for every address of the server, when it has several.
+    let pinned_host = if config.server_urls.is_empty() { config.server_cert_host.clone() } else { String::new() };
+    match server_tls::decide(seen.valid, &fingerprint, &host_port, &config.server_cert_sha256, &pinned_host) {
         server_tls::Decision::Valid | server_tls::Decision::PinMatches => {}
+        server_tls::Decision::Pin if !configured => {
+            return Err(anyhow::anyhow!(
+                "{} has a certificate the system does not trust and none is pinned for the server: not used (another machine may be at this address)",
+                host_port
+            )
+            .into());
+        }
         server_tls::Decision::Pin => {
             warn!(
                 "The Lunaris server {} has a certificate the system does not trust (self-signed?): \
@@ -1832,24 +1938,6 @@ fn service_home() -> Option<Result<std::path::PathBuf, String>> {
         }));
     }
     None
-}
-
-/// Whether `value` (a `file_access` value) keeps file transfer inside the
-/// home folder: "home" (or not set), or a folder in it. "full" and a folder
-/// elsewhere are wider: only set on this computer (settings.rs).
-pub(crate) fn file_access_within_home(value: &str) -> bool {
-    let value = value.trim();
-    if value.is_empty() || value == "home" {
-        return true;
-    }
-    if value == "full" {
-        return false;
-    }
-    let home = match file_access_for("home") {
-        files::Access::Root(root) => root,
-        _ => return false,
-    };
-    matches!(files::Access::from_config(value), files::Access::Root(root) if root.starts_with(&home))
 }
 
 /// Stream parameters from the client, bounded to what the capture and
@@ -2492,20 +2580,6 @@ mod enroll_tests {
         c.file_access = "full".into();
         assert_eq!(file_access_setting(&c), "full");
         assert_eq!(file_access(&c), files::Access::Full);
-        assert!(file_access_within_home("home") && file_access_within_home(""));
-        assert!(!file_access_within_home("full"));
-        if let Some(home) = dirs::home_dir() {
-            let inside = home.join(format!(".lunaris-within-{}", std::process::id()));
-            std::fs::create_dir_all(&inside).unwrap();
-            assert!(file_access_within_home(&inside.to_string_lossy()));
-            let _ = std::fs::remove_dir_all(&inside);
-        }
-        let outside = std::env::temp_dir().join(format!("lunaris-outside-{}", std::process::id()));
-        std::fs::create_dir_all(&outside).unwrap();
-        if dirs::home_dir().is_some_and(|h| !outside.starts_with(h)) {
-            assert!(!file_access_within_home(&outside.to_string_lossy()));
-        }
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// A config as written by 0.7.0, every field set: read, changed by every
@@ -2586,6 +2660,75 @@ mod enroll_tests {
         let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(again, expected);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_named_on_several_networks() {
+        let (url, host, others) = normalize_server_list("https://192.168.1.5:8443/, wss://10.66.66.1:8443,https://192.168.1.5:8443,ws://172.16.0.9:8090, ").unwrap();
+        assert_eq!((url.as_str(), host.as_str()), ("wss://192.168.1.5:8443", "192.168.1.5:8443"));
+        // Without the first again, and without the unencrypted one.
+        assert_eq!(others, vec!["wss://10.66.66.1:8443".to_string()]);
+        assert_eq!(normalize_server_list("srv.lan:8443").unwrap(), ("wss://srv.lan:8443".into(), "srv.lan:8443".into(), vec![]));
+        assert!(normalize_server_list("").is_err());
+        assert!(normalize_server_list("wss://a:1,not a host").is_err());
+
+        // Tried in this order; a ws:// one written into the config by hand is left out.
+        let all = server_candidates("ws://192.168.1.5:8090", &["wss://10.66.66.1:8443".into(), "ws://10.0.0.1:8090".into(), "wss://10.66.66.1:8443".into()]);
+        assert_eq!(all, vec!["ws://192.168.1.5:8090".to_string(), "wss://10.66.66.1:8443".to_string()]);
+        assert_eq!(server_candidates("wss://a:1", &[]), vec!["wss://a:1".to_string()]);
+    }
+
+    /// Against a real TLS listener: the configured address is closed, the
+    /// server's other address answers with the pinned certificate.
+    #[tokio::test]
+    async fn the_first_address_of_the_server_that_answers_is_used() {
+        let tls = crate::direct::handshake::make_tls_server().unwrap();
+        let pin = crate::pairing::to_hex(tls.cert_hash.as_ref());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let open = format!("wss://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let acceptor = tls.acceptor.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut stream) = acceptor.accept(tcp).await {
+                        // Held open until the client has seen the handshake through.
+                        let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0u8; 1]).await;
+                    }
+                });
+            }
+        });
+        // A port nothing listens on.
+        let closed = {
+            let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            format!("wss://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+
+        let mut config = crate::pairing::new_config();
+        config.server_url = closed.clone();
+        config.server_urls = vec![open.clone()];
+        config.server_cert_sha256 = pin.clone();
+        config.server_cert_host = closed.trim_start_matches("wss://").to_string();
+        let (_stream, used) = open_server(&mut config).await.unwrap();
+        assert_eq!(used, open, "the pin holds for every address of the server");
+
+        // Another machine at that address (another certificate): never used.
+        config.server_cert_sha256 = "00".repeat(32);
+        let refused = open_server(&mut config).await.err().unwrap().to_string();
+        assert!(refused.contains("none of its addresses") && refused.contains("not the one trusted before"), "{refused}");
+        // Nothing pinned: only the configured address may be trusted at first sight.
+        config.server_cert_sha256.clear();
+        let refused = open_server(&mut config).await.err().unwrap().to_string();
+        assert!(refused.contains("none is pinned"), "{refused}");
+        assert!(config.server_cert_sha256.is_empty() && config.server_url == closed, "the config is as it was");
+
+        // The configured one answers: it is the one used, at once.
+        config.server_url = open.clone();
+        config.server_urls = vec![closed, "wss://10.255.255.1:8443".into()];
+        config.server_cert_sha256 = pin;
+        let started = std::time::Instant::now();
+        assert_eq!(open_server(&mut config).await.unwrap().1, open);
+        assert!(started.elapsed() < SERVER_DIAL_WAIT, "an address that does not answer is not waited for");
     }
 
     #[test]

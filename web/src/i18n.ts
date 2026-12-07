@@ -1154,6 +1154,8 @@ const vi: Record<string, string> = {
   'The server never updates itself: update the package, the Docker image or the service the way it was installed.': 'Máy chủ không bao giờ tự cập nhật: hãy cập nhật gói, Docker image hoặc dịch vụ theo cách đã cài đặt.',
   'HTTP port': 'Cổng HTTP',
   'HTTPS port': 'Cổng HTTPS',
+  'This one command works on every network this server is on: it tries %1 and uses the first that answers.': 'Một lệnh này chạy được trên mọi mạng mà máy chủ đang nối: nó thử %1 và dùng địa chỉ đầu tiên trả lời.',
+  'The agent there must be version 0.9.6 or later for that.': 'Agent trên máy đó phải là bản 0.9.6 trở lên thì mới dùng được như vậy.',
   'Set where the server is started: SERVER_PORT and LUNARIS_HTTPS_PORT, or the ports the Docker container publishes.': 'Đặt ở nơi khởi động máy chủ: SERVER_PORT và LUNARIS_HTTPS_PORT, hoặc các cổng mà container Docker công bố.',
   'The ports this server listens on. Computers (agents) and apps that were given the old address keep asking for the old port: give them the new address after a change, and let the new port through any firewall or router that let the old one through.': 'Các cổng mà máy chủ này lắng nghe. Máy tính (agent) và ứng dụng đã được cấp địa chỉ cũ vẫn sẽ gọi vào cổng cũ: sau khi đổi hãy cấp cho chúng địa chỉ mới, và mở cổng mới trên tường lửa hoặc router nào đang mở cổng cũ.',
   'Change the ports to %1 (HTTP) and %2 (HTTPS)? Computers and apps that connect to the old ports lose this server until they are given the new address.': 'Đổi cổng thành %1 (HTTP) và %2 (HTTPS)? Máy tính và ứng dụng đang kết nối vào cổng cũ sẽ mất máy chủ này cho tới khi được cấp địa chỉ mới.',

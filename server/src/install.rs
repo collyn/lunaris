@@ -141,14 +141,13 @@ pub async fn create_token(
     // Where the command fetches the script from, and how it checks it is
     // this server (the web builds the command with these).
     let (via_tls, peer) = request_origin(&extensions);
-    body["install"] = install_fetch(
-        &headers,
-        uri.authority().map(|a| a.as_str()),
-        peer,
-        via_tls,
+    let own = own_tls_pins();
+    body["install"] = with_other_origins(
+        install_fetch(&headers, uri.authority().map(|a| a.as_str()), peer, via_tls, crate::tls::https_port(), own.as_ref()),
         crate::tls::https_port(),
-        own_tls_pins().as_ref(),
-    );
+        own.as_ref(),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -163,17 +162,14 @@ pub async fn fetch_info(
     extensions: axum::http::Extensions,
 ) -> impl IntoResponse {
     let (via_tls, peer) = request_origin(&extensions);
-    Json(serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "install": install_fetch(
-            &headers,
-            uri.authority().map(|a| a.as_str()),
-            peer,
-            via_tls,
-            crate::tls::https_port(),
-            own_tls_pins().as_ref(),
-        ),
-    }))
+    let own = own_tls_pins();
+    let install = with_other_origins(
+        install_fetch(&headers, uri.authority().map(|a| a.as_str()), peer, via_tls, crate::tls::https_port(), own.as_ref()),
+        crate::tls::https_port(),
+        own.as_ref(),
+    )
+    .await;
+    Json(serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "install": install }))
 }
 
 // GET /api/admin/install-tokens
@@ -285,7 +281,13 @@ pub async fn token_command(
     let mut body = token_json(row);
     body["token"] = serde_json::Value::String(token);
     let (via_tls, peer) = request_origin(&extensions);
-    body["install"] = install_fetch(&headers, uri.authority().map(|a| a.as_str()), peer, via_tls, crate::tls::https_port(), own_tls_pins().as_ref());
+    let own = own_tls_pins();
+    body["install"] = with_other_origins(
+        install_fetch(&headers, uri.authority().map(|a| a.as_str()), peer, via_tls, crate::tls::https_port(), own.as_ref()),
+        crate::tls::https_port(),
+        own.as_ref(),
+    )
+    .await;
     let mut response = Json(body).into_response();
     response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
     Ok(response)
@@ -592,6 +594,10 @@ pub struct ScriptValues {
     /// Pin for the agent: the certificate of this server's own HTTPS
     /// listener, when the agent is sent there.
     pub cert_sha256: Option<String>,
+    /// This server's other addresses (`wss://ip:port` of its own HTTPS
+    /// listener on each network it is on): the agent keeps them and uses the
+    /// first that answers, checked against `cert_sha256`.
+    pub server_alts: Vec<String>,
 }
 
 /// The release files the scripts install, by their placeholder.
@@ -831,7 +837,7 @@ pub fn script_values(
         (Reached::Plain, Some(port), Some(cert)) => (format!("wss://{}:{port}", without_port(&host)), Some(cert.to_owned())),
         (Reached::Plain, _, _) => (format!("ws://{host}"), None),
     };
-    Ok(ScriptValues { server_url, version: env!("CARGO_PKG_VERSION").to_string(), cert_sha256: cert })
+    Ok(ScriptValues { server_url, version: env!("CARGO_PKG_VERSION").to_string(), cert_sha256: cert, server_alts: Vec::new() })
 }
 
 /// How the install command fetches the script (POST /api/admin/install-tokens
@@ -870,6 +876,56 @@ pub fn install_fetch(
     }
 }
 
+/// This computer's IPv4 addresses another computer could reach it by (LAN,
+/// VPN), without loopback, link-local and container or VM bridges, sorted.
+pub async fn own_addresses() -> Vec<std::net::Ipv4Addr> {
+    let net = webrtc_util::vnet::net::Net::new(None);
+    let mut addrs: Vec<std::net::Ipv4Addr> = net
+        .get_interfaces()
+        .await
+        .iter()
+        .filter(|iface| {
+            let name = iface.name();
+            !["docker", "br-", "veth", "virbr", "lxcbr", "lxdbr", "podman", "cni", "vmnet", "vboxnet"].iter().any(|prefix| name.starts_with(prefix))
+        })
+        .flat_map(|iface| iface.addrs().iter().map(|net| net.addr()).collect::<Vec<_>>())
+        .filter_map(|addr| match addr {
+            std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => Some(v4),
+            _ => None,
+        })
+        .collect();
+    addrs.sort();
+    addrs.dedup();
+    addrs
+}
+
+/// `scheme://address:port` for each of `addresses`, without the one `first`
+/// already names (the address the request came by).
+fn other_addresses(addresses: &[std::net::Ipv4Addr], port: u16, scheme: &str, first: &str) -> Vec<String> {
+    let first_host = first.split_once("://").map(|(_, rest)| rest).unwrap_or(first);
+    addresses
+        .iter()
+        .map(|a| format!("{a}:{port}"))
+        .filter(|host| host != first_host)
+        .map(|host| format!("{scheme}://{host}"))
+        .collect()
+}
+
+/// `install` (see `install_fetch`) with `others`: this server's own HTTPS
+/// listener on its other networks, with its pins. A command tries them
+/// after `script_origin`, so one command works on every network the server
+/// is on; the script each computer gets names the address it came by.
+async fn with_other_origins(mut install: serde_json::Value, https_port: Option<u16>, own: Option<&TlsPins>) -> serde_json::Value {
+    let (Some(port), Some(pins), Some(first)) = (https_port, own, install["script_origin"].as_str().map(str::to_owned)) else {
+        return install;
+    };
+    let origins = other_addresses(&own_addresses().await, port, "https", &first);
+    if !origins.is_empty() {
+        install["others"] = serde_json::json!({ "origins": origins, "spki_sha256": pins.spki_sha256_b64, "cert_sha256": pins.cert_sha256 });
+    }
+    install
+}
+
 /// The template with the values filled in. Everything put in is checked to
 /// hold only `[A-Za-z0-9.:/\[\]+=-]` (no quote, no `$`, no space), so it
 /// can't break out of the quotes. `sums`: the release's verified
@@ -878,6 +934,7 @@ pub fn install_fetch(
 pub fn render(template: &str, values: &ScriptValues, sums: Option<&[u8]>) -> String {
     let mut out = template
         .replace("@@SERVER_URL@@", &values.server_url)
+        .replace("@@SERVER_ALTS@@", &values.server_alts.join(","))
         .replace("@@VERSION@@", &values.version)
         .replace("@@CERT_SHA256@@", values.cert_sha256.as_deref().unwrap_or(""))
         .replace("@@RELEASE_KEY@@", &sums::release_key_spki_b64());
@@ -891,7 +948,7 @@ pub fn render(template: &str, values: &ScriptValues, sums: Option<&[u8]>) -> Str
 async fn script_response(req: axum::extract::Request, template: &str) -> Response {
     let (via_tls, peer) = request_origin(req.extensions());
     let authority = req.uri().authority().map(|a| a.as_str().to_string());
-    let values = script_values(
+    let mut values = script_values(
         req.headers(),
         authority.as_deref(),
         peer,
@@ -899,6 +956,14 @@ async fn script_response(req: axum::extract::Request, template: &str) -> Respons
         crate::tls::https_port(),
         crate::tls::served_cert_sha256(),
     );
+    // The server's addresses on its other networks, for the agent to fall
+    // back on. Only with the certificate to check them by.
+    if let (Ok(v), Some(port), Some(cert)) = (values.as_mut(), crate::tls::https_port(), crate::tls::served_cert_sha256()) {
+        v.server_alts = other_addresses(&own_addresses().await, port, "wss", &v.server_url);
+        if !v.server_alts.is_empty() {
+            v.cert_sha256 = Some(cert.to_owned());
+        }
+    }
     let no_store = [
         (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
         (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
@@ -1387,6 +1452,30 @@ mod tests {
     }
 
     #[test]
+    fn the_other_addresses_leave_out_the_one_the_request_came_by() {
+        let own: Vec<std::net::Ipv4Addr> = vec!["10.66.66.1".parse().unwrap(), "192.168.1.5".parse().unwrap()];
+        assert_eq!(other_addresses(&own, 8443, "https", "https://192.168.1.5:8443"), vec!["https://10.66.66.1:8443"]);
+        assert_eq!(other_addresses(&own, 8443, "wss", "wss://192.168.1.5:8443"), vec!["wss://10.66.66.1:8443"]);
+        // By a name, or on another port: every address is another one.
+        assert_eq!(other_addresses(&own, 8443, "wss", "wss://srv.lan:8443").len(), 2);
+        assert_eq!(other_addresses(&own, 9443, "wss", "wss://192.168.1.5:8443").len(), 2);
+        assert!(other_addresses(&[], 8443, "wss", "wss://srv.lan:8443").is_empty());
+        // In the scripts: comma-separated, nothing a quote could end on.
+        let values = ScriptValues {
+            server_url: "wss://srv.lan:8443".into(),
+            version: "1.2.3".into(),
+            cert_sha256: Some("ab".repeat(32)),
+            server_alts: other_addresses(&own, 8443, "wss", "wss://srv.lan:8443"),
+        };
+        for template in [SH_TEMPLATE, MACOS_TEMPLATE] {
+            assert!(render(template, &values, None).contains("SERVER_ALTS='wss://10.66.66.1:8443,wss://192.168.1.5:8443'"));
+        }
+        assert!(render(PS1_TEMPLATE, &values, None).contains("$ServerAlts = 'wss://10.66.66.1:8443,wss://192.168.1.5:8443'"));
+        let none = ScriptValues { server_alts: Vec::new(), ..values };
+        assert!(render(SH_TEMPLATE, &none, None).contains("SERVER_ALTS=''"));
+    }
+
+    #[test]
     fn pins_come_from_the_certificate() {
         let made = rcgen::generate_simple_self_signed(vec!["srv.lan".to_string()]).unwrap();
         let der = made.cert.der().to_vec();
@@ -1408,6 +1497,7 @@ mod tests {
             server_url: "wss://srv.lan:8443".into(),
             version: "9.8.7".into(),
             cert_sha256: Some("cd".repeat(32)),
+            server_alts: Vec::new(),
         };
         let sums = format!(
             "# lunaris 9.8.7\n{}  lunaris-agent_9.8.7_amd64.deb\n{}  lunaris-agent-installer-windows.exe\n{}  Lunaris-9.8.7-macos-arm64.zip\n",
@@ -1447,7 +1537,7 @@ mod tests {
     #[test]
     fn generated_sh_parses() {
         let Ok(bash) = which_bash() else { return };
-        let values = ScriptValues { server_url: "ws://srv.lan:8090".into(), version: "1.2.3".into(), cert_sha256: None };
+        let values = ScriptValues { server_url: "ws://srv.lan:8090".into(), version: "1.2.3".into(), cert_sha256: None, server_alts: Vec::new() };
         let dir = std::env::temp_dir().join(format!("lunaris-install-{}", security::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("agent.sh");
