@@ -34,6 +34,7 @@ mod link_tickets;
 mod links;
 mod mfa;
 mod paths;
+mod ports;
 mod public_tunnel;
 mod queue;
 mod security;
@@ -205,11 +206,14 @@ data folder or port.
                               while the server runs
   restore FILE.tar.gz         Replace the data with a backup (service stopped; what
                               was there is kept as *.before-import-<time>)
+  reset-ports                 Forget the ports set on the web page (Server tab):
+                              the server listens on SERVER_PORT and
+                              LUNARIS_HTTPS_PORT again at its next start
   status                      Show the service status
   help, version
 
 Environment: SERVER_PORT (default 8090), LUNARIS_HTTPS_PORT (default 8443,
-off to disable), LUNARIS_TLS_CERT + LUNARIS_TLS_KEY (PEM; default: a
+off to disable; both until others are set on the web page's Server tab), LUNARIS_TLS_CERT + LUNARIS_TLS_KEY (PEM; default: a
 self-signed certificate kept in the data directory), LUNARIS_DATA_DIR (database, token,
 sign-in key, first-start setup code; default: working directory), LUNARIS_TOKEN, JWT_SECRET,
 LUNARIS_ADMIN_PASSWORD (first start only: makes the `admin` account and skips
@@ -245,6 +249,7 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
         Some("import") => import::run(rest),
         Some("backup") => backup::run_backup(rest),
         Some("restore") => backup::run_restore(rest),
+        Some("reset-ports") => ports::run_reset(rest),
         #[cfg(windows)]
         Some("prepare-data-dir") => service::prepare_data_dir_command(),
         #[cfg(windows)]
@@ -324,8 +329,7 @@ async fn shutdown_signal() {
 /// Ports the server listens on: agents use ws:// on `http`, browsers may
 /// prefer `https` (controllers and the clipboard need a secure page).
 async fn ports_handler(via_tls: Option<axum::Extension<tls::ViaTls>>) -> axum::Json<serde_json::Value> {
-    let http: u16 = std::env::var("SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8090);
-    axum::Json(ports_json(http, via_tls.is_some()))
+    axum::Json(ports_json(ports::current().http, via_tls.is_some()))
 }
 
 /// https_self_signed: this page came over the server's own HTTPS listener
@@ -351,6 +355,8 @@ pub(crate) async fn run_server(
 
     info!("Initializing SQLite database: {}", database_url);
     let pool = init_db(&database_url).await?;
+    // The ports set on the web page, over the environment's (ports.rs).
+    ports::load(&pool).await;
     // The first admin: the setup page with a one-time code, or LUNARIS_ADMIN_PASSWORD.
     setup::prepare(&pool, &paths::data_file(setup::CODE_FILE), std::env::var("LUNARIS_ADMIN_PASSWORD").ok()).await?;
 
@@ -372,7 +378,7 @@ pub(crate) async fn run_server(
     let gateway_state = signaling_state.clone();
     // Access from the internet through a Cloudflare Tunnel, when an
     // administrator turned it on (public_tunnel.rs).
-    public_tunnel::start(&pool, std::env::var("SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8090)).await;
+    public_tunnel::start(&pool, ports::current().http).await;
 
     let cors = cors_layer(cors_origins_from_env());
 
@@ -425,6 +431,8 @@ pub(crate) async fn run_server(
         // The server gateway: its state and its switch (gateway.rs).
         .route("/api/admin/server/gateway", get(gateway::get_gateway).put(gateway::put_gateway))
         // Access from the internet (public_tunnel.rs).
+        // The ports the server listens on (ports.rs).
+        .route("/api/admin/server/ports", axum::routing::put(ports::put_ports))
         .route(
             "/api/admin/server/public-access",
             get(public_tunnel::get_public_access).put(public_tunnel::put_public_access),
@@ -538,23 +546,13 @@ pub(crate) async fn run_server(
         .layer(security_header(header::REFERRER_POLICY, "no-referrer"))
         .with_state(signaling_state);
 
-    let port = std::env::var("SERVER_PORT").unwrap_or_else(|_| "8090".to_string());
-    let addr = format!("0.0.0.0:{}", port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-
-    // HTTPS next to HTTP (tls.rs); stopped with the HTTP server.
-    let https = tls::https_port().map(|p| tokio::spawn(tls::serve(app.clone(), p)));
-
-    info!("Lunaris Server running on http://{}", addr);
-    let served = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<signaling::ConnAddrs>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await;
-    if let Some(task) = https {
-        task.abort();
-    }
+    // HTTP and HTTPS (ports.rs), until `shutdown`: then open connections
+    // close and the HTTP server ends.
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    ports::start(app, stopping).await?;
+    shutdown.await;
+    let _ = stop.send(true);
+    let served = ports::finish().await;
     // Its standard input closes, then it is killed if it is still there.
     gateway_state.gateway.shutdown().await;
     public_tunnel::shutdown();

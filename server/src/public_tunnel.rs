@@ -380,6 +380,12 @@ async fn saved(db: &sqlx::SqlitePool) -> (Mode, Option<String>) {
     (mode, token)
 }
 
+/// The server's HTTP port changed (ports.rs): the tunnel runs again, towards it.
+pub async fn retarget(db: &sqlx::SqlitePool, port: u16) {
+    let (mode, token) = saved(db).await;
+    TUNNEL.wish.send_replace(want(mode, token, port));
+}
+
 // GET /api/admin/server/public-access
 pub async fn get_public_access(_admin: crate::auth::AdminUser, State(state): State<Arc<SignalingState>>) -> impl IntoResponse {
     let (mode, token) = saved(&state.db).await;
@@ -419,8 +425,7 @@ pub async fn put_public_access(
         warn!("public tunnel mode: {}", e);
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal Database Error" }))).into_response();
     }
-    let port: u16 = std::env::var("SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8090);
-    TUNNEL.wish.send_replace(want(change.mode, token.clone(), port));
+    TUNNEL.wish.send_replace(want(change.mode, token.clone(), crate::ports::current().http));
     info!("Access from the internet: {} set it to {}", admin.username, change.mode.as_str());
     state.audit.action(
         &admin.user_id,

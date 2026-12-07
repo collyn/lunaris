@@ -6,7 +6,7 @@
 
 use axum::Json;
 
-use crate::{auth::AuthenticatedUser, paths, tls, update_notice};
+use crate::{auth::AuthenticatedUser, paths, update_notice};
 
 pub const WEBSITE: &str = "https://github.com/collyn/lunaris";
 pub const ISSUES: &str = "https://github.com/collyn/lunaris/issues";
@@ -75,10 +75,9 @@ pub fn info_json(admin: bool) -> serde_json::Value {
         "links": { "website": WEBSITE, "issues": ISSUES, "releases": RELEASES },
     });
     if admin {
-        let http: u16 = std::env::var("SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8090);
         out["update"] = update_json(update_notice::checks(), update_notice::last());
         out["install"] = install_json();
-        out["ports"] = serde_json::json!({ "http": http, "https": tls::https_port() });
+        out["ports"] = crate::ports::json();
         out["data_dir"] = data_dir_text().into();
     }
     out

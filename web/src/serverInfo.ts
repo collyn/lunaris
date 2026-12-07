@@ -8,7 +8,8 @@ export type ServerInfo = {
   links: ServerLinks;
   /** Administrators only. */
   update?: { checks: boolean; checkedAt?: number; latest?: string; url?: string; available?: boolean; error?: string };
-  ports?: { http: number | null; https: number | null };
+  /** editable: the web page may change them (a server from 0.9.6 on, not in Docker). */
+  ports?: { http: number | null; https: number | null; editable: boolean };
   dataDir?: string;
   /** Administrators only: the server gateway (server/src/gateway.rs). */
   gateway?: GatewayInfo;
@@ -96,7 +97,7 @@ export function parseServerInfo(body: unknown): ServerInfo | null {
   }
   if (b.ports && typeof b.ports === 'object') {
     const p = b.ports as Record<string, unknown>;
-    info.ports = { http: num(p.http) ?? null, https: num(p.https) ?? null };
+    info.ports = { http: num(p.http) ?? null, https: num(p.https) ?? null, editable: p.editable === true };
   }
   if (typeof b.data_dir === 'string') info.dataDir = b.data_dir;
   const gateway = parseGateway(b.gateway);
@@ -159,3 +160,30 @@ export function updateSteps(kind: InstallKind, arch: string, version: string): U
 /** The Windows installer of `version`, for the Windows step's link. */
 export const windowsInstallerUrl = (version: string): string =>
   `${DOWNLOAD}/v${version.replace(/^v/, '')}/lunaris-server-installer-windows.exe`;
+
+/** Why these cannot be the server's ports (English, for t()), or '' when they can. */
+export function portsError(http: number, https: number | null): string {
+  const ok = (p: number) => Number.isInteger(p) && p >= 1 && p <= 65535;
+  if (!ok(http) || (https !== null && !ok(https))) return 'A port is a number from 1 to 65535';
+  if (https === http) return 'HTTP and HTTPS need two different ports';
+  return '';
+}
+
+/**
+ * Where this page is after the server's ports changed, or null when it
+ * stays where it is: it was opened on a port that is no longer listened on
+ * (not through a tunnel or a reverse proxy, whose address stays).
+ */
+export function addressAfterPortChange(
+  page: { protocol: string; hostname: string; port: string },
+  before: { http: number | null; https: number | null },
+  after: { http: number; https: number | null },
+): string | null {
+  const secure = page.protocol === 'https:';
+  const pagePort = page.port ? Number(page.port) : secure ? 443 : 80;
+  if (!secure && pagePort === before.http && after.http !== before.http) return `http://${page.hostname}:${after.http}/`;
+  if (secure && pagePort === before.https && after.https !== before.https) {
+    return after.https === null ? `http://${page.hostname}:${after.http}/` : `https://${page.hostname}:${after.https}/`;
+  }
+  return null;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { SettingsLayout, type SettingsCategory } from './SettingsLayout';
-import { DEFAULT_LINKS, parseGateway, parseServerInfo, updateSteps, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
+import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, updateSteps, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
 
 /** GET /api/server/info (server/src/server_info.rs). */
 const useServerInfo = (token: string | null, apiBase: () => string) => {
@@ -149,6 +149,104 @@ const publicPhaseText = (p: PublicAccess): string => {
     case 'failing': return t('Not running (started again after a while)');
   }
 };
+
+/** The ports the server listens on, changed while it runs (server/src/ports.rs). */
+function PortsSection({ token, apiBase, ports, onChanged }: {
+  token: string;
+  apiBase: () => string;
+  ports: NonNullable<ServerInfo['ports']>;
+  onChanged: () => void;
+}) {
+  const [http, setHttp] = useState(String(ports.http ?? ''));
+  const [httpsOn, setHttpsOn] = useState(ports.https !== null);
+  const [https, setHttps] = useState(String(ports.https ?? 8443));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  if (!ports.editable) {
+    return (
+      <>
+        <h3 className="ssd-section">{t('Ports')}</h3>
+        <dl className="ssd-card ssd-info">
+          <Row label={t('HTTP port')}>{ports.http ?? '?'}</Row>
+          <Row label={t('HTTPS port')}>{ports.https ?? t('Off')}</Row>
+        </dl>
+        <p className="form-hint server-info-hint">{t('Set where the server is started: SERVER_PORT and LUNARIS_HTTPS_PORT, or the ports the Docker container publishes.')}</p>
+      </>
+    );
+  }
+
+  const wantedHttp = Number(http);
+  const wantedHttps = httpsOn ? Number(https) : null;
+  const changed = wantedHttp !== ports.http || wantedHttps !== ports.https;
+  const invalid = http.trim() === '' || (httpsOn && https.trim() === '') ? 'A port is a number from 1 to 65535' : portsError(wantedHttp, wantedHttps);
+
+  const save = async () => {
+    const question = t('Change the ports to %1 (HTTP) and %2 (HTTPS)? Computers and apps that connect to the old ports lose this server until they are given the new address.', wantedHttp, wantedHttps ?? t('Off'));
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/ports`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ http: wantedHttp, https: wantedHttps }),
+      });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) {
+        setError(r.status === 404 || r.status === 405 ? t('This server is from before this setting: update it.')
+          : body && typeof body.port === 'number' ? t('Port %1 cannot be used on the server: another program has it, or the server may not use it.', body.port)
+          : body && typeof body.error === 'string' ? t(body.error) : t('Could not change it'));
+        return;
+      }
+      // The page was opened on a port that is gone: it goes where the server is now.
+      const to = addressAfterPortChange(window.location, ports, { http: wantedHttp, https: wantedHttps });
+      if (to) {
+        setNotice(t('The server listens on the new ports. Opening %1: sign in again there.', to));
+        window.setTimeout(() => window.location.assign(to), 2500);
+      } else {
+        setNotice(t('The server listens on the new ports.'));
+        onChanged();
+      }
+    } catch {
+      setError(t('Cannot reach the server'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <h3 className="ssd-section">{t('Ports')}</h3>
+      <p className="form-hint server-info-hint">{t('The ports this server listens on. Computers (agents) and apps that were given the old address keep asking for the old port: give them the new address after a change, and let the new port through any firewall or router that let the old one through.')}</p>
+      <dl className="ssd-card ssd-info">
+        <Row label={t('HTTP port')}>
+          <input type="number" min={1} max={65535} value={http} onChange={e => setHttp(e.target.value)} disabled={busy} aria-label={t('HTTP port')} style={{ width: '7rem' }} />
+        </Row>
+        <Row label={t('HTTPS port')}>
+          <span style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', cursor: 'pointer' }}>
+              <input type="checkbox" checked={httpsOn} onChange={e => setHttpsOn(e.target.checked)} disabled={busy} />
+              {t('On')}
+            </label>
+            {httpsOn && (
+              <input type="number" min={1} max={65535} value={https} onChange={e => setHttps(e.target.value)} disabled={busy} aria-label={t('HTTPS port')} style={{ width: '7rem' }} />
+            )}
+          </span>
+          {!httpsOn && <div className="form-hint">{t('Without HTTPS, browsers do not allow game controllers and the clipboard on this page, and agents connect unprotected.')}</div>}
+        </Row>
+        <Row label="">
+          <button type="button" className="btn-secondary" onClick={save} disabled={busy || !changed || !!invalid}>{t('Save')}</button>
+          {changed && invalid && <div className="server-gateway-error">{t(invalid)}</div>}
+          {error && <div className="server-gateway-error" role="alert">{error}</div>}
+          {notice && <div className="form-hint" role="status">{notice}</div>}
+        </Row>
+      </dl>
+    </>
+  );
+}
 
 /** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
 function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () => string }) {
@@ -482,11 +580,8 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
 
             {category === 'network' && (
               <>
-                <h3 className="ssd-section">{t('Ports')}</h3>
-                <dl className="ssd-card ssd-info">
-                  <Row label={t('HTTP port')}>{info.ports?.http ?? '?'}</Row>
-                  <Row label={t('HTTPS port')}>{info.ports ? (info.ports.https ?? t('Off')) : '?'}</Row>
-                </dl>
+                {/* Read again after a change: a new section with what the server said. */}
+                {info.ports && <PortsSection key={JSON.stringify(info.ports)} token={token} apiBase={apiBase} ports={info.ports} onChanged={() => reload()} />}
                 <PublicAccessSection token={token} apiBase={apiBase} />
               </>
             )}

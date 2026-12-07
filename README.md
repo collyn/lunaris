@@ -290,9 +290,8 @@ service's config, as root / administrator):
 ```bash
 lunaris-agent status [--show-password]   # server, running/connected, addresses, settings
 lunaris-agent set direct on              # see `lunaris-agent set --help` for the keys
-lunaris-agent set server-settings allow  # let the server's administrators change the settings
 lunaris-agent set password random        # or `-` to read one from stdin (12 to 128 characters)
-lunaris-agent set file-access full       # whole disk for file transfer (only here, never from the server)
+lunaris-agent set file-access full       # whole disk for file transfer
 lunaris-agent set legacy-direct off      # refuse apps from before TLS (password in a plain ws:// URL)
 lunaris-agent --import-config FILE       # merge another agent_config.json
 lunaris-agent --probe-encoders           # which hardware encoders work
@@ -300,15 +299,12 @@ lunaris-agent --probe-encoders           # which hardware encoders work
 
 A change made with `set` applies when the agent starts again
 (`systemctl --user restart lunaris-agent`, `sudo systemctl restart
-lunaris-agent-system`, `Restart-Service LunarisAgentService`). By default the
-server may only *read* a computer's settings; `set server-settings allow` (or
-`--allow-server-settings`) lets its administrators change them, and see the
-access password, from the web page, where they apply at once. Even then the
-server can't widen what remote people reach: giving file transfer the whole
-disk (or a folder outside the user's home) and switching "ask before each
-server session" off are only possible with `lunaris-agent set` on the
-computer itself. File transfer reaches the home folder by default, also for
-the Windows service (the logged-on user's profile, not the whole disk).
+lunaris-agent-system`, `Restart-Service LunarisAgentService`). A computer
+added to a server is managed from it: the server's administrators change the
+same settings, and see the access password, on the web page (Computer
+settings), where they apply at once. File transfer reaches the home folder by
+default, also for the Windows service (the logged-on user's profile, not the
+whole disk).
 
 **Approval helper** (`lunaris-approval-helper`, in the agent's package; the
 only part that needs Qt, which a headless install leaves out): a tray
@@ -399,7 +395,7 @@ cd web && npm install && npm run dev
 
 | Variable | Default | Description |
 |---|---|---|
-| `SERVER_PORT` | `8090` | HTTP port (web client, API, WebSocket signaling) |
+| `SERVER_PORT` | `8090` | HTTP port (web client, API, WebSocket signaling). This and the HTTPS port can also be changed on the web page (Server → Network → Ports, not in Docker): what is set there wins over these variables, and `lunaris-server reset-ports` forgets it |
 | `LUNARIS_HTTPS_PORT` | `8443` | HTTPS port for the web client (`off` disables it). Browsers only allow game controllers, the clipboard API and WebTransport on https pages (or localhost). Agents installed with the web page's command connect here (`wss://`, certificate pinned); agents set up with a `ws://` address keep working, with a warning in `lunaris-agent status` |
 | `LUNARIS_TLS_CERT`, `LUNARIS_TLS_KEY` | *(self-signed)* | PEM certificate and key for HTTPS. Without them a self-signed certificate is made once in the data directory (the browser asks to accept it) |
 | `LUNARIS_DATA_DIR` | working directory | Database, agent token, keys and the first-start `setup_code.txt` (`/var/lib/lunaris` for the Linux service, `%ProgramData%\Lunaris\Server` for the Windows service, `/data` in Docker) |

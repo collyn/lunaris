@@ -194,7 +194,7 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
             )}
             {draft && loaded && !loaded.remote_changes && (
               <div className="csd-note" role="note">
-                {t("This computer does not let the server change its settings, so they are shown read-only. To allow it, run lunaris-agent set server-settings allow on that computer (add --system for the system service; as root or administrator there) and restart the agent.")}
+                {t("This computer runs a Lunaris agent from before 0.9.6, which lets the server change its settings only when allowed there, so they are shown read-only. Update the agent on that computer; or run lunaris-agent set server-settings allow there (add --system for the system service; as root or administrator) and restart the agent.")}
               </div>
             )}
 

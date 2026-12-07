@@ -345,7 +345,7 @@ const USAGE: &str = "usage: lunaris-server backup [FILE.tar.gz]\n       lunaris-
 
 /// The data folder a command works on: LUNARIS_DATA_DIR, else the
 /// installed service's (as root / Administrator).
-fn command_data_dir(for_restore: bool) -> Result<(PathBuf, bool), String> {
+pub(crate) fn command_data_dir(for_restore: bool) -> Result<(PathBuf, bool), String> {
     if let Some(dir) = std::env::var_os("LUNARIS_DATA_DIR").filter(|v| !v.is_empty()) {
         return Ok((PathBuf::from(dir), true));
     }

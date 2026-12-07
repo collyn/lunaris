@@ -18,7 +18,7 @@ use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio_rustls::rustls;
 use tower::ServiceExt;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info};
 
 use crate::paths;
 use crate::signaling::ConnAddrs;
@@ -49,8 +49,14 @@ pub fn cert_sha256(der: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(der))
 }
 
-/// The HTTPS port, or None when turned off.
+/// The HTTPS port in use, or None when turned off (ports.rs: the
+/// environment's, or the one set on the web page).
 pub fn https_port() -> Option<u16> {
+    crate::ports::current().https
+}
+
+/// The HTTPS port the environment names, or None when it turns HTTPS off.
+pub fn env_https_port() -> Option<u16> {
     match std::env::var("LUNARIS_HTTPS_PORT") {
         Ok(v) if v.trim() == "0" || v.trim().eq_ignore_ascii_case("off") => None,
         Ok(v) => v.trim().parse().ok().or(Some(DEFAULT_HTTPS_PORT)),
@@ -143,8 +149,25 @@ pub fn hsts_header(env: Option<&str>) -> Option<&'static str> {
     matches!(env.map(str::trim), Some("1" | "true" | "on" | "yes")).then_some("max-age=86400")
 }
 
+/// An HTTPS port that is bound, with the certificate loaded.
+pub struct Listening {
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    fingerprint: Option<String>,
+}
+
+/// Binds the HTTPS port and loads the certificate (making the self-signed
+/// one at the first time), or says why not.
+pub async fn listen(port: u16) -> Result<Listening, String> {
+    let (config, fingerprint) = load_config()?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("cannot listen on {}: {}", addr, e))?;
+    Ok(Listening { listener, acceptor, fingerprint })
+}
+
 /// Serves `app` over HTTPS until the task is dropped/aborted.
-pub async fn serve(app: Router, port: u16) {
+pub async fn serve(app: Router, listening: Listening) {
     let app = match hsts_header(std::env::var("LUNARIS_HSTS").ok().as_deref()) {
         Some(value) => app.layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(
             axum::http::header::STRICT_TRANSPORT_SECURITY,
@@ -152,28 +175,16 @@ pub async fn serve(app: Router, port: u16) {
         )),
         None => app,
     };
-    let (config, fingerprint) = match load_config() {
-        Ok(c) => c,
-        Err(e) => {
-            error!("HTTPS disabled: {}", e);
-            return;
-        }
-    };
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => {
-            warn!("HTTPS disabled: cannot listen on {}: {}", addr, e);
-            return;
-        }
-    };
+    let Listening { listener, acceptor, fingerprint } = listening;
     // Only now: install.rs hands out wss:// with this pin only while the
     // HTTPS listener really listens.
     if let Some(fingerprint) = fingerprint {
         let _ = SERVED_CERT_SHA256.set(fingerprint);
     }
-    info!("Lunaris Server running on https://{} (web client with controllers and clipboard)", addr);
+    match listener.local_addr() {
+        Ok(addr) => info!("Lunaris Server running on https://{} (web client with controllers and clipboard)", addr),
+        Err(_) => info!("Lunaris Server running on https (web client with controllers and clipboard)"),
+    }
 
     loop {
         let (tcp, remote) = match listener.accept().await {

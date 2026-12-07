@@ -2,7 +2,7 @@
 // Run: npm run test:server-info
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_LINKS, gatewayRunning, parseGateway, parseServerInfo, webVersion } from '../src/serverInfo.ts';
+import { addressAfterPortChange, DEFAULT_LINKS, gatewayRunning, parseGateway, parseServerInfo, portsError, webVersion } from '../src/serverInfo.ts';
 
 test('what everyone gets', () => {
   const info = parseServerInfo({ version: '0.6.6', links: { website: 'https://example.test/', issues: 'javascript:alert(1)' } })!;
@@ -22,7 +22,8 @@ test('what administrators get', () => {
     data_dir: '/var/lib/lunaris-server',
   })!;
   assert.deepEqual(info.update, { checks: true, checkedAt: 100, latest: '0.7.0', url: 'https://example.test/r', available: true, error: undefined });
-  assert.deepEqual(info.ports, { http: 8090, https: null });
+  assert.deepEqual(info.ports, { http: 8090, https: null, editable: false });
+  assert.equal(parseServerInfo({ ports: { http: 8090, https: 8443, editable: true } })!.ports!.editable, true);
   assert.equal(info.dataDir, '/var/lib/lunaris-server');
   assert.equal(parseServerInfo({ update: { checks: 'yes', url: 'file:///x' } })!.update!.checks, false);
   assert.equal(parseServerInfo({ update: { url: 'file:///x' } })!.update!.url, undefined);
@@ -67,4 +68,32 @@ test('how to update follows how the server was installed', async () => {
   assert.equal(windowsInstallerUrl('0.8.1'), 'https://github.com/collyn/lunaris/releases/download/v0.8.1/lunaris-server-installer-windows.exe');
   assert.deepEqual(parseServerInfo({ version: '0.8.1', install: { kind: 'service', arch: 'aarch64' } })!.install, { kind: 'service', arch: 'aarch64' });
   assert.equal(parseServerInfo({ version: '0.8.1', install: { kind: 'other' } })!.install, undefined, 'an unknown kind is left out');
+});
+
+test('ports the server can listen on', () => {
+  assert.equal(portsError(8090, 8443), '');
+  assert.equal(portsError(80, null), '');
+  assert.notEqual(portsError(8443, 8443), '');
+  for (const bad of [0, 65536, 1.5, NaN]) {
+    assert.notEqual(portsError(bad, null), '');
+    assert.notEqual(portsError(8090, bad), '');
+  }
+});
+
+test('the page moves with the port it was opened on', () => {
+  const before = { http: 8090, https: 8443 };
+  const http = { protocol: 'http:', hostname: '192.168.1.5', port: '8090' };
+  const https = { protocol: 'https:', hostname: 'srv.lan', port: '8443' };
+  assert.equal(addressAfterPortChange(http, before, { http: 9000, https: 8443 }), 'http://192.168.1.5:9000/');
+  assert.equal(addressAfterPortChange(https, before, { http: 8090, https: 9443 }), 'https://srv.lan:9443/');
+  // HTTPS turned off under the page: the HTTP port is what is left.
+  assert.equal(addressAfterPortChange(https, before, { http: 8090, https: null }), 'http://srv.lan:8090/');
+  // The other port changed: this page stays.
+  assert.equal(addressAfterPortChange(http, before, { http: 8090, https: 9443 }), null);
+  assert.equal(addressAfterPortChange(https, before, { http: 9000, https: 8443 }), null);
+  // Through a tunnel or a reverse proxy (another port, or none): its address stays.
+  assert.equal(addressAfterPortChange({ protocol: 'https:', hostname: 'lunaris.example.com', port: '' }, before, { http: 9000, https: 9443 }), null);
+  assert.equal(addressAfterPortChange({ protocol: 'http:', hostname: 'localhost', port: '5173' }, before, { http: 9000, https: null }), null);
+  // An IPv6 host keeps its brackets, the default port counts as 80.
+  assert.equal(addressAfterPortChange({ protocol: 'http:', hostname: '[fe80::1]', port: '' }, { http: 80, https: null }, { http: 8090, https: null }), 'http://[fe80::1]:8090/');
 });
