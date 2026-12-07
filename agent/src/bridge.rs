@@ -1389,6 +1389,8 @@ pub async fn setup_bridge_session(
         // Numbers the host_cursor messages: the cursor channel is unordered,
         // and a viewer drops a position older than one it has (with_seq).
         let mut cursor_seq: u64 = 0;
+        let mut cursor_metrics_started = Instant::now();
+        let (mut cursor_sent, mut cursor_failed, mut cursor_not_open) = (0u32, 0u32, 0u32);
         // A window dragged by an app itself (window_drag.rs).
         #[cfg(target_os = "windows")]
         let mut window_drag = crate::window_drag::Watch::default();
@@ -1541,14 +1543,28 @@ pub async fn setup_bridge_session(
                         }
                     }
 
-                    if matches!(
-                        cursor_channel_for_media.ready_state().await,
-                        Ok(RTCDataChannelState::Open)
-                    ) {
-                        if let Err(err) = cursor_channel_for_media.send_text(&realtime_payload).await
-                        {
-                            trace!("Failed to send host cursor update: {:?}", err);
+                    let cursor_state = cursor_channel_for_media.ready_state().await;
+                    if matches!(cursor_state, Ok(RTCDataChannelState::Open)) {
+                        match cursor_channel_for_media.send_text(&realtime_payload).await {
+                            Ok(_) => cursor_sent += 1,
+                            Err(err) => {
+                                cursor_failed += 1;
+                                trace!("Failed to send host cursor update: {:?}", err);
+                            }
                         }
+                    } else {
+                        cursor_not_open += 1;
+                    }
+                    // Where the pointer's positions go, each second there are some.
+                    if cursor_metrics_started.elapsed() >= Duration::from_secs(1) {
+                        debug!(
+                            "Host cursor: {} sent, {} failed, {} with the channel not open ({:?}), seq {}",
+                            cursor_sent, cursor_failed, cursor_not_open, cursor_state, cursor_seq
+                        );
+                        cursor_metrics_started = Instant::now();
+                        cursor_sent = 0;
+                        cursor_failed = 0;
+                        cursor_not_open = 0;
                     }
                 }
                 lunaris_media::pipeline::MediaEvent::Started => {

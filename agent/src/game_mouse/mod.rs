@@ -30,6 +30,8 @@ mod usbip;
 mod attach;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod cli;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod pointer_speed;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -69,6 +71,11 @@ pub fn availability() -> Option<&'static str> {
 pub fn init() {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let _ = RUNTIME.set(handle);
+    }
+    // What an agent that ended with the game mouse plugged in left behind.
+    #[cfg(target_os = "windows")]
+    if !WANTED.load(Ordering::Relaxed) {
+        pointer_speed::restore();
     }
 }
 
@@ -174,6 +181,12 @@ mod plugging {
                     Err(e) => log::warn!("Game mouse: {e}"),
                 }
             }
+        }
+        // Windows' own pointer acceleration is off while the mouse is in.
+        if wanted && plug.hub_port.is_some() {
+            pointer_speed::make_plain();
+        } else if !wanted {
+            pointer_speed::restore();
         }
     }
 }
