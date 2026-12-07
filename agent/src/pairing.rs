@@ -118,12 +118,10 @@ pub struct AgentConfig {
     /// never used). Anything else counts as "auto" (`wayland_capture_preference`).
     #[serde(default = "default_wayland_capture")]
     pub wayland_capture: String,
-    /// "Allow the server to change this computer's settings": the
-    /// administrators of the Lunaris server may read and change the settings
-    /// above (settings.rs) and see the access password. Off by default; set
-    /// here, with `lunaris-agent set server-settings allow` or
-    /// `--allow-server-settings`, never from the server. While it is off the
-    /// server may only read them (without the password).
+    /// Not read any more: until 0.9.5 the server's administrators could
+    /// change this computer's settings (settings.rs) only while this was on.
+    /// A computer added to a server is managed from it now. Kept in the file
+    /// as it was, for an older agent that reads the same config.
     #[serde(default)]
     pub allow_server_settings: bool,
     /// Direct clients from before TLS (direct.rs) may still log in over

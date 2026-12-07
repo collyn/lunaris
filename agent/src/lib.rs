@@ -166,16 +166,14 @@ struct Args {
     #[arg(long)]
     direct_port: Option<u16>,
 
-    /// Allow the administrators of the Lunaris server to change this
-    /// computer's settings (and see its access password); saved in the
-    /// config as `allow_server_settings`. Works with --enroll too.
-    #[arg(long, conflicts_with = "deny_server_settings")]
+    /// Not needed any more (the server's administrators always manage a
+    /// computer added to it); still accepted so older install commands work.
+    #[arg(long, hide = true, conflicts_with = "deny_server_settings")]
     allow_server_settings: bool,
 
-    /// The server may only read this computer's settings (the default);
-    /// saved in the config.
-    #[arg(long)]
-    deny_server_settings: bool,
+    /// Not used any more; still accepted.
+    #[arg(long, hide = true)]
+        deny_server_settings: bool,
 
     /// The "accept this connection?" questions go to stdout and the answers
     /// come on stdin (see approval.rs); logs go to stderr. Without it the
@@ -226,7 +224,7 @@ enum Command {
     /// starts again (systemctl --user restart lunaris-agent, systemctl
     /// restart lunaris-agent-system, or restart the Windows service).
     /// The server's administrators change the same settings on its web
-    /// page when this computer allows it (server-settings allow).
+    /// page (Computer settings).
     Set {
         #[arg(value_enum)]
         key: cli::SettingKey,
@@ -460,7 +458,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if let Some(allow) = server_settings_flag(&args) {
         config.allow_server_settings = allow;
         match crate::pairing::update_config_file(&config_path, &config, |c| c.allow_server_settings = allow) {
-            Ok(()) => info!("Changes of this computer's settings from the server: {}", if allow { "allowed" } else { "not allowed" }),
+            Ok(()) => info!("--allow-server-settings / --deny-server-settings are not needed any more: the server's administrators always manage this computer's settings"),
             Err(e) => warn!("Could not save allow_server_settings to {}: {}", config_path, e),
         }
     }
@@ -2566,13 +2564,8 @@ mod enroll_tests {
         assert!(c.allow_legacy_plain_direct, "older apps keep working after the upgrade");
         assert_eq!(c.sources.len(), 2);
 
-        // A change from the server that is refused now leaves the file as it was.
+        // A change from the server changes only what it names.
         let server = crate::settings::Channel::server();
-        let widen = common::SettingsRequest::Change {
-            change: common::AgentSettingsChange { server_sessions: Some("trusted".into()), ..Default::default() },
-        };
-        let _ = crate::settings::reply("r".into(), &widen, None, &server, path);
-        // An allowed one changes only what it names.
         let narrow = common::SettingsRequest::Change {
             change: common::AgentSettingsChange { allow_clipboard: Some(true), ..Default::default() },
         };

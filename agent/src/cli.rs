@@ -37,7 +37,9 @@ pub enum SettingKey {
     FileAccess,
     /// Screen capture on Wayland: auto|portal
     WaylandCapture,
-    /// The server's administrators may change these settings: allow|deny
+    /// Not used any more (the server's administrators always may change
+    /// these settings); still accepted.
+    #[value(hide = true)]
     ServerSettings,
     /// Older apps may log in over plain ws:// with the password in the URL: on|off
     LegacyDirect,
@@ -285,10 +287,6 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
     println!("Wayland capture: {}", view.wayland_capture);
     #[cfg(target_os = "linux")]
     println!("Remote input:    {}", if view.input_ready { "ready (/dev/uinput)" } else { "not available (/dev/uinput is not writable)" });
-    println!(
-        "Server changes:  {}",
-        if config.allow_server_settings { "allowed (the server's administrators may change these settings)" } else { "not allowed (the server may only read them; `set server-settings allow`)" }
-    );
     println!(
         "Server updates:  {}",
         if config.allow_server_update { "allowed (the server's administrators may update this agent to a signed release; `set server-update deny`)" } else { "not allowed (`set server-update allow`)" }

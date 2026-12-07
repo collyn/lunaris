@@ -1,14 +1,14 @@
 //! This computer's own settings, read and changed by the administrators of
 //! the Lunaris server it is connected to (`ServerToAgentMessage::Settings`).
 //!
-//! Only when the person here allows it: "Allow the server to change this
-//! computer's settings" (`allow_server_settings` of the config, off by
-//! default) is set on the computer with `lunaris-agent set server-settings
-//! allow` or `--allow-server-settings`, and never from the server. While it is off the
-//! server gets the settings to read (never the access password) and every
-//! change is refused. The password is sent only when asked for on its own
-//! (`ShowPassword`), and only while changes are allowed; a new one passes
-//! the other way once. Neither is ever written to the log.
+//! A computer added to a server is managed from that server: its
+//! administrators read and change every setting here, see the access
+//! password when they ask for it (`ShowPassword`) and set a new one. (Until
+//! 0.9.5 a switch on the computer, `allow_server_settings`, had to allow it
+//! first; the config keeps the field for older agents, nothing reads it.)
+//! Only a server that came by this computer's address without proving the
+//! access password is told nothing (`Channel::link`). The password is never
+//! written to the log.
 //!
 //! A change is saved in the config file and applied as the apps apply
 //! theirs, by starting the agent's local parts again (direct connections,
@@ -48,24 +48,21 @@ pub struct Channel {
     /// That server proved the access password (always for the server this
     /// agent connects to itself).
     pub trusted: bool,
-    /// On this computer (`lunaris-agent set`), not from any server: only
-    /// this may widen what remote people reach (`remote_widening`).
-    pub local: bool,
 }
 
 impl Channel {
     pub fn server() -> Self {
-        Self { via: "the server".into(), link: false, trusted: true, local: false }
+        Self { via: "the server".into(), link: false, trusted: true }
     }
 
     /// A server that connected by this computer's address (direct.rs).
     pub fn link(via: String, trusted: bool) -> Self {
-        Self { via, link: true, trusted, local: false }
+        Self { via, link: true, trusted }
     }
 
     /// `lunaris-agent set` on this computer.
     pub fn local() -> Self {
-        Self { via: "this computer".into(), link: false, trusted: true, local: true }
+        Self { via: "this computer".into(), link: false, trusted: true }
     }
 }
 
@@ -81,14 +78,16 @@ fn input_ready() -> bool {
     }
 }
 
-fn allowed(config: &AgentConfig, channel: &Channel) -> bool {
-    config.allow_server_settings && (!channel.link || channel.trusted)
+/// The server may change the settings: the one this agent connects to, and
+/// one that came by this computer's address and proved the access password.
+fn allowed(channel: &Channel) -> bool {
+    !channel.link || channel.trusted
 }
 
 /// The settings as the server is told them (no password).
 pub fn view(config: &AgentConfig, channel: &Channel) -> AgentSettingsMsg {
     AgentSettingsMsg {
-        remote_changes: allowed(config, channel),
+        remote_changes: allowed(channel),
         direct_enabled: config.direct_enabled,
         direct_port: config.direct_port,
         has_password: !config.direct_password.trim().is_empty(),
@@ -122,38 +121,10 @@ fn invalid(text: &str) -> Refusal {
 
 const LINKED: &str = "This computer was added to the server by its address: direct access (on, port, password) cannot be changed from there, or the server could not reach it again. Change it on the computer.";
 
-const LOCAL_ONLY_FILES: &str = "File transfer can be given the whole disk only on that computer (`lunaris-agent set file-access full`)";
-const LOCAL_ONLY_SESSIONS: &str = "Sessions through the server are asked about at that computer: only the person there can change that (`lunaris-agent set server-sessions trusted`)";
-
-/// A change from a server that would give remote people more than the
-/// person here chose: the whole disk (or a folder outside the home folder)
-/// for file transfer, or sessions through the server let in without asking
-/// when the person here asked to be asked. Values that stay as they are
-/// pass (the web page sends the whole form).
-fn remote_widening(config: &AgentConfig, change: &AgentSettingsChange) -> Option<&'static str> {
-    if let Some(access) = change.file_access.as_deref().map(str::trim) {
-        let current = crate::file_access_setting(config);
-        if access != current && !crate::file_access_within_home(access) {
-            return Some(LOCAL_ONLY_FILES);
-        }
-    }
-    if let Some(mode) = change.server_sessions.as_deref().map(str::trim) {
-        if config.server_sessions.trim() == "ask" && mode != "ask" {
-            return Some(LOCAL_ONLY_SESSIONS);
-        }
-    }
-    None
-}
-
 /// Makes `change` in `config`, checked as the apps check it.
 pub fn apply_change(config: &mut AgentConfig, change: &AgentSettingsChange, channel: &Channel) -> Result<(), Refusal> {
     if let Some(error) = common::settings_change_error(change, config.direct_port) {
         return Err(invalid(&error));
-    }
-    if !channel.local {
-        if let Some(why) = remote_widening(config, change) {
-            return Err((common::SETTINGS_NOT_ALLOWED, why.to_string()));
-        }
     }
     if channel.link
         && (change.direct_enabled == Some(false) || change.direct_port.is_some_and(|port| port != config.direct_port))
@@ -262,17 +233,6 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
     let who = requester.unwrap_or("someone");
     let changed = match request {
         SettingsRequest::Get => return answer(Some(view(&config, channel)), None, None),
-        _ if !allowed(&config, channel) => {
-            info!("Settings: {:?} asked for by {} through {}: refused (changes from the server are not allowed here)", request, who, channel.via);
-            return answer(
-                None,
-                None,
-                Some((
-                    common::SETTINGS_NOT_ALLOWED,
-                    "The person at that computer has not allowed the server to change its settings".into(),
-                )),
-            );
-        }
         SettingsRequest::ShowPassword => {
             info!("Settings: the access password was shown to {} through {}", who, channel.via);
             let password = SecretString(config.direct_password.clone());
@@ -323,25 +283,28 @@ mod tests {
     }
 
     #[test]
-    fn switch_is_off_by_default_and_the_values_are_read_only_then() {
-        assert!(!AgentConfig::default().allow_server_settings);
-        assert!(!crate::pairing::new_config().allow_server_settings);
+    fn a_computer_added_to_a_server_is_managed_from_it_without_a_switch() {
+        // The switch of before 0.9.5, off: the server changes the settings all the same.
         let (dir, path) = temp_config("off", &base(false));
         let (settings, password, code) = unpack(reply("r".into(), &SettingsRequest::Get, Some("admin"), &Channel::server(), &path));
         let settings = settings.unwrap();
-        assert!(!settings.remote_changes && settings.has_password && password.is_none() && code.is_none());
+        assert!(settings.remote_changes && settings.has_password && password.is_none() && code.is_none());
         assert_eq!(settings.version, env!("CARGO_PKG_VERSION"));
-        for request in [
-            SettingsRequest::ShowPassword,
-            SettingsRequest::NewPassword { password: None },
-            SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(false), ..Default::default() } },
-        ] {
-            let (settings, password, code) = unpack(reply("r".into(), &request, None, &Channel::server(), &path));
+        let (_, password, code) = unpack(reply("r".into(), &SettingsRequest::ShowPassword, None, &Channel::server(), &path));
+        assert_eq!((password.unwrap().0.as_str(), code), ("old-password", None));
+        let change = SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(false), ..Default::default() } };
+        assert!(unpack(reply("r".into(), &change, None, &Channel::server(), &path)).2.is_none());
+        let after = crate::pairing::load_config(&path).unwrap();
+        assert!(!after.allow_clipboard && after.direct_password == "old-password");
+        assert!(!after.allow_server_settings, "the old field stays as it was in the file");
+
+        // A server that came by the address without the password: nothing.
+        let stranger = Channel::link("link".into(), false);
+        for request in [SettingsRequest::Get, SettingsRequest::ShowPassword, change] {
+            let (settings, password, code) = unpack(reply("r".into(), &request, None, &stranger, &path));
             assert!(settings.is_none() && password.is_none());
             assert_eq!(code.as_deref(), Some(common::SETTINGS_NOT_ALLOWED));
         }
-        let after = crate::pairing::load_config(&path).unwrap();
-        assert!(after.allow_clipboard && after.direct_password == "old-password");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -369,8 +332,6 @@ mod tests {
         assert_eq!((settings.file_access.as_str(), settings.wayland_capture.as_str()), ("home", "portal"));
         let saved = crate::pairing::load_config(&path).unwrap();
         assert_eq!((saved.direct_port, saved.rustdesk_port, saved.file_access.as_str()), (9100, Some(21120), "home"));
-        // The switch itself stays as the person set it.
-        assert!(saved.allow_server_settings);
 
         let (_, password, _) = unpack(reply("r".into(), &SettingsRequest::ShowPassword, None, &Channel::server(), &path));
         assert_eq!(password.unwrap().0, "old-password");
@@ -443,36 +404,19 @@ mod tests {
     }
 
     #[test]
-    fn a_server_cannot_widen_what_remote_people_reach() {
-        let mut c = base(true);
-        let server = Channel::server();
-        let full = AgentSettingsChange { file_access: Some("full".into()), ..Default::default() };
-        let (code, _) = apply_change(&mut c, &full, &server).unwrap_err();
-        assert_eq!(code, common::SETTINGS_NOT_ALLOWED);
-        assert_eq!(c.file_access, "");
-        // Narrowing, or sending back what is set, is fine.
-        c.file_access = "full".into();
-        apply_change(&mut c, &full, &server).unwrap();
-        assert_eq!(c.file_access, "full", "an existing \"full\" stays");
-        apply_change(&mut c, &AgentSettingsChange { file_access: Some("home".into()), ..Default::default() }, &server).unwrap();
-        assert_eq!(c.file_access, "home");
-
-        // "ask" is changed back only here.
-        c.server_sessions = "ask".into();
-        let trusted = AgentSettingsChange { server_sessions: Some("trusted".into()), ..Default::default() };
-        assert_eq!(apply_change(&mut c, &trusted, &server).unwrap_err().0, common::SETTINGS_NOT_ALLOWED);
-        assert_eq!(c.server_sessions, "ask");
-        apply_change(&mut c, &AgentSettingsChange { server_sessions: Some("ask".into()), ..Default::default() }, &server).unwrap();
-        let mut t = base(true);
-        apply_change(&mut t, &AgentSettingsChange { server_sessions: Some("ask".into()), ..Default::default() }, &server).unwrap();
-        assert_eq!(t.server_sessions, "ask", "asking more is allowed from the server");
-        // A trusted link is a server too.
-        let link = Channel::link("link".into(), true);
-        assert!(apply_change(&mut c, &trusted, &link).is_err());
-        // On this computer both are possible.
-        apply_change(&mut c, &trusted, &Channel::local()).unwrap();
-        apply_change(&mut c, &full, &Channel::local()).unwrap();
-        assert_eq!((c.server_sessions.as_str(), c.file_access.as_str()), ("trusted", "full"));
+    fn the_server_may_give_more_as_well_as_less() {
+        // The whole disk for file transfer, and sessions through the server
+        // without asking: until 0.9.5 only on the computer itself.
+        for channel in [Channel::server(), Channel::link("link".into(), true), Channel::local()] {
+            let mut c = base(false);
+            c.server_sessions = "ask".into();
+            let more = AgentSettingsChange { file_access: Some("full".into()), server_sessions: Some("trusted".into()), ..Default::default() };
+            apply_change(&mut c, &more, &channel).unwrap();
+            assert_eq!((c.server_sessions.as_str(), c.file_access.as_str()), ("trusted", "full"));
+            let less = AgentSettingsChange { file_access: Some("home".into()), server_sessions: Some("ask".into()), ..Default::default() };
+            apply_change(&mut c, &less, &channel).unwrap();
+            assert_eq!((c.server_sessions.as_str(), c.file_access.as_str()), ("ask", "home"));
+        }
     }
 
     #[test]
