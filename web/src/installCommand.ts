@@ -43,7 +43,12 @@ export const parseInstallFetch = (raw: unknown): InstallFetch | null => {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const origin = typeof r.script_origin === 'string' && /^https:\/\/[A-Za-z0-9.:[\]-]+$/.test(r.script_origin) ? r.script_origin : null;
-  if (!origin) return null;
+  if (!origin) {
+    // No HTTPS address for the script (the page is on plain HTTP behind a
+    // proxy), but the server may still be reached through Lunadesk.
+    const via = parseLunadesk(r.lunadesk);
+    return via ? { scriptOrigin: null, spkiSha256: null, certSha256: null, lunadesk: via } : null;
+  }
   const spki = typeof r.spki_sha256 === 'string' && B64_SHA256.test(r.spki_sha256) ? r.spki_sha256 : null;
   const cert = typeof r.cert_sha256 === 'string' && HEX_SHA256.test(r.cert_sha256) ? r.cert_sha256.toUpperCase() : null;
   // Both pins or none: a command for one OS must not go unpinned.
