@@ -119,9 +119,29 @@ pub fn relay_ice_server() -> Option<common::RtcIceServer> {
 /// Asks the service for the workspace's relay (the tunnel just came up).
 async fn refresh_relay(key: String) {
     match call(Method::GET, &format!("{}/v1/workspace/config", service_url()), Some(&key), None).await {
-        Ok((200, body)) => set_relay(relay_from(&body["relay"])),
+        Ok((200, body)) => {
+            set_relay(relay_from(&body["relay"]));
+            note_address(&body).await;
+        }
         Ok((status, _)) => debug!("Lunadesk: the workspace's settings: the service answered {status}"),
         Err(e) => debug!("Lunadesk: the workspace's settings: {e}"),
+    }
+}
+
+/// The service can rename a workspace: the name and address shown on the
+/// Server page follow what it reports.
+async fn note_address(body: &Value) {
+    let Some(db) = SHARED.db.get() else { return };
+    let (Some(name), Some(url)) = (body["name"].as_str().filter(|n| !n.is_empty() && n.len() <= 64), body["url"].as_str().and_then(safe_link)) else { return };
+    let saved = saved(db).await;
+    if saved.key.is_none() || (saved.name.as_deref() == Some(name) && saved.url.as_deref() == Some(url.as_str())) {
+        return;
+    }
+    info!("Lunadesk: this server's address is now {url}");
+    for (k, v) in [(KEY_NAME, name), (KEY_URL, url.as_str())] {
+        if let Err(e) = crate::db::set_setting(db, k, v).await {
+            warn!("Lunadesk: saving the new address: {e}");
+        }
     }
 }
 
@@ -380,6 +400,8 @@ struct Shared {
     link: Mutex<Link>,
     supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
     poller: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Where the link is saved, for the name and address the service reports later.
+    db: std::sync::OnceLock<sqlx::SqlitePool>,
 }
 
 static SHARED: Lazy<Shared> = Lazy::new(|| Shared {
@@ -388,6 +410,7 @@ static SHARED: Lazy<Shared> = Lazy::new(|| Shared {
     link: Mutex::new(Link::None),
     supervisor: Mutex::new(None),
     poller: Mutex::new(None),
+    db: std::sync::OnceLock::new(),
 });
 
 fn set_tunnel(t: Tunnel) {
@@ -416,6 +439,7 @@ fn want(saved: &Saved) -> Option<Run> {
 
 /// Starts the supervisor with what is saved.
 pub async fn start(db: &sqlx::SqlitePool) {
+    let _ = SHARED.db.set(db.clone());
     let saved = saved(db).await;
     let run = want(&saved);
     if run.is_some() {
