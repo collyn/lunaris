@@ -473,6 +473,8 @@ struct Shared {
     poller: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Where the link is saved, for the name and address the service reports later.
     db: std::sync::OnceLock<sqlx::SqlitePool>,
+    /// The server's state, for the numbers it tells the service (`report_stats`).
+    state: std::sync::OnceLock<Arc<SignalingState>>,
 }
 
 static SHARED: Lazy<Shared> = Lazy::new(|| Shared {
@@ -482,6 +484,7 @@ static SHARED: Lazy<Shared> = Lazy::new(|| Shared {
     supervisor: Mutex::new(None),
     poller: Mutex::new(None),
     db: std::sync::OnceLock::new(),
+    state: std::sync::OnceLock::new(),
 });
 
 fn set_tunnel(t: Tunnel) {
@@ -509,6 +512,50 @@ fn want(saved: &Saved) -> Option<Run> {
 }
 
 /// Starts the supervisor with what is saved.
+/// How often the numbers are looked at, and how often they are said again
+/// when none changed (the service forgets them after 15 minutes).
+const STATS_LOOK_EVERY: Duration = Duration::from_secs(15);
+const STATS_REPEAT_EVERY: Duration = Duration::from_secs(300);
+
+/// The server whose numbers are reported while the tunnel is up.
+pub fn watch(state: &Arc<SignalingState>) {
+    let _ = SHARED.state.set(state.clone());
+}
+
+/// How many computers this server has, how many of them are online, and how
+/// many sessions run now. Numbers only: the service gets no names.
+async fn stats() -> Option<(u64, u64, u64)> {
+    let state = SHARED.state.get()?;
+    let computers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosts").fetch_one(&state.db).await.ok()?;
+    let computers = computers.max(0) as u64;
+    let online = (state.agents.read().unwrap_or_else(|e| e.into_inner()).len() as u64).min(computers);
+    let sessions = state.client_to_agent.read().unwrap_or_else(|e| e.into_inner()).len() as u64;
+    Some((computers, online, sessions))
+}
+
+/// Tells the service those numbers while the tunnel is up: when one changed,
+/// and now and then so that they stay shown. Its owner sees them on the
+/// workspace's page at Lunadesk.
+async fn report_stats(key: String) {
+    let mut said: Option<((u64, u64, u64), std::time::Instant)> = None;
+    loop {
+        if let Some(now) = stats().await {
+            let due = said.is_none_or(|(last, at)| last != now || at.elapsed() >= STATS_REPEAT_EVERY);
+            if due {
+                let body = json!({ "computers": now.0, "online": now.1, "sessions": now.2 });
+                match call(Method::POST, &format!("{}/v1/workspace/stats", service_url()), Some(&key), Some(body)).await {
+                    Ok((200, _)) => said = Some((now, std::time::Instant::now())),
+                    // An older service has no such call: asked again much later.
+                    Ok((404, _)) => tokio::time::sleep(RELAY_REFRESH_EVERY).await,
+                    Ok((status, _)) => debug!("Lunadesk: the numbers were not taken ({status})"),
+                    Err(e) => debug!("Lunadesk: the numbers were not sent: {e}"),
+                }
+            }
+        }
+        tokio::time::sleep(STATS_LOOK_EVERY).await;
+    }
+}
+
 pub async fn start(db: &sqlx::SqlitePool) {
     let _ = SHARED.db.set(db.clone());
     let saved = saved(db).await;
@@ -637,6 +684,7 @@ async fn run_once(run: &Run, rx: &mut watch::Receiver<Option<Run>>) -> Ended {
             tokio::time::sleep(RELAY_REFRESH_EVERY).await;
         }
     }));
+    let _stats = StopWithTunnel(tokio::spawn(report_stats(run.key.clone())));
 
     let mut config = yamux::Config::default();
     config.set_max_num_streams(256);

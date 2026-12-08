@@ -381,6 +381,7 @@ pub(crate) async fn run_server(
     // administrator turned it on (public_tunnel.rs).
     public_tunnel::start(&pool, ports::current().http).await;
     // The public address from Lunadesk, when the server is linked (lunadesk.rs).
+    lunadesk::watch(&signaling_state);
     lunadesk::start(&pool).await;
 
     let cors = cors_layer(cors_origins_from_env());
