@@ -147,6 +147,8 @@ async fn note_address(body: &Value) {
 
 /// The first byte of a stream the hub opens: plain HTTP for this server's HTTP port.
 const KIND_HTTP: u8 = 1;
+/// Raw bytes for this server's HTTPS listener (TLS inside the tunnel).
+const KIND_RAW: u8 = 2;
 /// How often a server whose workspace is suspended asks whether it still is.
 const SUSPENDED_RETRY: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -351,6 +353,7 @@ async fn serve_stream(mut stream: yamux::Stream) {
     let mut kind = [0u8; 1];
     match tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut kind)).await {
         Ok(Ok(())) if kind[0] == KIND_HTTP => {}
+        Ok(Ok(())) if kind[0] == KIND_RAW => return serve_raw(stream).await,
         _ => return,
     }
     let port = crate::ports::current().http;
@@ -360,6 +363,68 @@ async fn serve_stream(mut stream: yamux::Stream) {
     };
     let _ = local.set_nodelay(true);
     let _ = tokio::io::copy_bidirectional(&mut stream.compat(), &mut local).await;
+}
+
+/// `lunadesk://<host>`: the address agents reach this server at through the
+/// service, with TLS inside the tunnel (agent/src/lunadesk.rs). None while
+/// the tunnel is not up.
+pub async fn agent_address() -> Option<String> {
+    if !matches!(*SHARED.tunnel.lock().unwrap_or_else(|e| e.into_inner()), Tunnel::Connected) {
+        return None;
+    }
+    agent_address_of(saved(SHARED.db.get()?).await.url.as_deref()?)
+}
+
+fn agent_address_of(url: &str) -> Option<String> {
+    let authority = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    let ok = !authority.is_empty() && authority.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'));
+    ok.then(|| format!("lunadesk://{}", authority.to_ascii_lowercase()))
+}
+
+/// The visitors of raw streams, by the local port of this server's own
+/// connection to its HTTPS listener: the listener sees that connection come
+/// from loopback, and asks here who is really behind it.
+static RAW_PEERS: Lazy<Mutex<std::collections::HashMap<u16, std::net::IpAddr>>> = Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// The visitor behind a connection the HTTPS listener accepted from loopback
+/// port `port`, when it is one of ours.
+pub fn raw_peer(port: u16) -> Option<std::net::IpAddr> {
+    RAW_PEERS.lock().unwrap_or_else(|e| e.into_inner()).get(&port).copied()
+}
+
+/// A raw stream: an agent or an app runs TLS inside it, pinned to this
+/// server's certificate, so that neither the service nor anything else on
+/// the way reads or changes what they say. The bytes go to this server's own
+/// HTTPS listener, where that TLS ends exactly as for a direct connection.
+/// The stream starts with the visitor's address as the hub saw it (one
+/// length byte, then the text).
+async fn serve_raw(mut stream: yamux::Stream) {
+    let head = async {
+        let mut len = [0u8; 1];
+        stream.read_exact(&mut len).await.ok()?;
+        let mut text = vec![0u8; len[0] as usize];
+        stream.read_exact(&mut text).await.ok()?;
+        std::str::from_utf8(&text).ok()?.parse::<std::net::IpAddr>().ok()
+    };
+    let Ok(Some(visitor)) = tokio::time::timeout(Duration::from_secs(10), head).await else { return };
+    let Some(port) = crate::tls::https_port() else {
+        debug!("Lunadesk: a raw stream, but this server has no HTTPS listener");
+        return;
+    };
+    let Ok(socket) = tokio::net::TcpSocket::new_v4() else { return };
+    if socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into()).is_err() {
+        return;
+    }
+    let Ok(local_port) = socket.local_addr().map(|a| a.port()) else { return };
+    // Before connecting: the listener may accept at once.
+    RAW_PEERS.lock().unwrap_or_else(|e| e.into_inner()).insert(local_port, visitor);
+    if let Ok(mut local) = socket.connect((std::net::Ipv4Addr::LOCALHOST, port).into()).await {
+        let _ = local.set_nodelay(true);
+        let _ = tokio::io::copy_bidirectional(&mut stream.compat(), &mut local).await;
+    } else {
+        debug!("Lunadesk: cannot reach this server's own HTTPS port {port}");
+    }
+    RAW_PEERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&local_port);
 }
 
 // ---- State ----------------------------------------------------------------------
@@ -768,6 +833,14 @@ pub async fn unlink(admin: crate::auth::AdminUser, State(state): State<Arc<Signa
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_address_agents_use_through_the_service() {
+        assert_eq!(agent_address_of("https://calm-lake-1234.lunadesk.link").as_deref(), Some("lunadesk://calm-lake-1234.lunadesk.link"));
+        assert_eq!(agent_address_of("http://a.localhost:8788/").as_deref(), Some("lunadesk://a.localhost:8788"));
+        assert_eq!(agent_address_of("https://a b/"), None);
+        assert_eq!(agent_address_of("nothing"), None);
+    }
+
     use super::*;
 
     #[test]

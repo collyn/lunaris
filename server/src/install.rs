@@ -916,6 +916,12 @@ fn other_addresses(addresses: &[std::net::Ipv4Addr], port: u16, scheme: &str, fi
 /// after `script_origin`, so one command works on every network the server
 /// is on; the script each computer gets names the address it came by.
 async fn with_other_origins(mut install: serde_json::Value, https_port: Option<u16>, own: Option<&TlsPins>) -> serde_json::Value {
+    // Through Lunadesk, when this server is connected to it: the address an
+    // agent uses with TLS inside the tunnel, which needs the certificate of
+    // this server's own listener whatever address the page was opened on.
+    if let (Some(_), Some(pins), Some(address)) = (https_port, own, crate::lunadesk::agent_address().await) {
+        install["lunadesk"] = serde_json::json!({ "address": address, "cert_sha256": pins.cert_sha256 });
+    }
     let (Some(port), Some(pins), Some(first)) = (https_port, own, install["script_origin"].as_str().map(str::to_owned)) else {
         return install;
     };

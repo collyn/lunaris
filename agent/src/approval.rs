@@ -208,7 +208,11 @@ static WEB_URL: Mutex<Option<String>> = Mutex::new(None);
 /// server_ws_url); None when there is none.
 pub(crate) fn web_url_of(server_url: &str) -> Option<String> {
     let ws = crate::server_ws_url(server_url);
-    let (scheme, rest) = if let Some(rest) = ws.strip_prefix("wss://") {
+    let (scheme, rest) = if let Some(rest) = ws.strip_prefix(crate::lunadesk::SCHEME) {
+        // The workspace's public page.
+        let host = rest.split([':', '/', '?', '#']).next().unwrap_or_default();
+        (if crate::lunadesk::outer_plain(host) { "http" } else { "https" }, rest)
+    } else if let Some(rest) = ws.strip_prefix("wss://") {
         ("https", rest)
     } else {
         ("http", ws.strip_prefix("ws://")?)

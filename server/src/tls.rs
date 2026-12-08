@@ -195,6 +195,13 @@ pub async fn serve(app: Router, listening: Listening) {
             }
         };
         let local = tcp.local_addr().ok();
+        // A connection of this server to itself that carries a Lunadesk raw
+        // stream: the peer is the visitor the service saw. Not loopback any
+        // more, so nothing the visitor says in X-Forwarded-For is believed.
+        let remote = match crate::lunadesk::raw_peer(remote.port()).filter(|_| remote.ip().is_loopback()) {
+            Some(visitor) => std::net::SocketAddr::new(visitor, 0),
+            None => remote,
+        };
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
