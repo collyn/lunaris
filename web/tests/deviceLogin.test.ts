@@ -28,6 +28,8 @@ test('the code of a link, and the link without it', () => {
 test('poll answers', () => {
   assert.deepEqual(parsePollAnswer({ status: 'waiting' }), { status: 'waiting' });
   assert.deepEqual(parsePollAnswer({ status: 'denied' }), { status: 'denied' });
+  assert.deepEqual(parsePollAnswer({ status: 'denied', error: 'Needs two-step', code: 'two_factor_required' }), { status: 'denied', error: 'Needs two-step' });
+  assert.deepEqual(parsePollAnswer({ status: 'denied', error: '' }), { status: 'denied' });
   assert.deepEqual(parsePollAnswer({ status: 'approved', token: 't', username: 'u', role: 'admin' }), { status: 'approved', token: 't', username: 'u', role: 'admin' });
   assert.deepEqual(parsePollAnswer({ status: 'approved' }), { status: 'expired' });
   assert.deepEqual(parsePollAnswer(null), { status: 'expired' });

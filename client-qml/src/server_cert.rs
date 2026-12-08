@@ -56,6 +56,39 @@ pub fn pin_for(url: &str) -> Option<String> {
     pins().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()
 }
 
+fn through_lunadesk() -> &'static Mutex<std::collections::HashSet<(String, u16)>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<(String, u16)>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// A link said `server` is a Lunaris server's address at Lunadesk
+/// (`via=lunadesk`): the service carries the connection, so the app talks to
+/// the server through TLS of its own inside it (agent/src/lunadesk.rs), and
+/// accepts there only the certificate the link gave. For this run of the app.
+pub fn remember_lunadesk(server: &str) {
+    if let Some(key) = server_of(server) {
+        through_lunadesk().lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
+}
+
+/// `host:port` at Lunadesk when the server of `url` is reached through it.
+pub fn lunadesk_authority(url: &str) -> Option<String> {
+    let key = server_of(url)?;
+    through_lunadesk().lock().unwrap_or_else(|e| e.into_inner()).contains(&key).then(|| format!("{}:{}", key.0, key.1))
+}
+
+/// The two halves of a signaling WebSocket, whatever it runs on.
+pub type WsTx = std::pin::Pin<Box<dyn futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error = tokio_tungstenite::tungstenite::Error> + Send>>;
+pub type WsRx = std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, tokio_tungstenite::tungstenite::Error>> + Send>>;
+
+pub fn halves<S>(ws: tokio_tungstenite::WebSocketStream<S>) -> (WsTx, WsRx)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (tx, rx) = futures_util::StreamExt::split(ws);
+    (Box::pin(tx), Box::pin(rx))
+}
+
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -123,18 +156,26 @@ pub fn client_config(pin: &str) -> Result<rustls::ClientConfig, rustls::Error> {
         .with_no_client_auth())
 }
 
-/// Opens the signaling WebSocket `url`: over TLS that also accepts the
-/// certificate a link gave for its server; otherwise as before.
-pub async fn connect_ws(
-    url: &str,
-) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, tokio_tungstenite::tungstenite::Error> {
+/// Opens the signaling WebSocket `url`: through Lunadesk with TLS inside to
+/// the server's pinned certificate when a link said so; over TLS that also
+/// accepts the certificate a link gave for its server; otherwise as before.
+pub async fn connect_ws(url: &str) -> Result<(WsTx, WsRx), tokio_tungstenite::tungstenite::Error> {
+    let other = |e: String| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(e));
+    if let Some(authority) = lunadesk_authority(url) {
+        let pin = pin_for(url).ok_or_else(|| other("no certificate is known for the server".into()))?;
+        let stream = agent::lunadesk::connect_pinned(&authority, &pin).await.map_err(other)?;
+        // Inside, the request names the server as wss:// whatever the link's scheme.
+        let parsed = url::Url::parse(url).map_err(|e| other(e.to_string()))?;
+        let inner = format!("wss://{}{}{}", authority, parsed.path(), parsed.query().map(|q| format!("?{q}")).unwrap_or_default());
+        return Ok(halves(tokio_tungstenite::client_async(inner, stream).await?.0));
+    }
     match pin_for(url) {
         Some(pin) if url.starts_with("wss://") => {
             let config = client_config(&pin).map_err(|e| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(e)))?;
             let connector = tokio_tungstenite::Connector::Rustls(Arc::new(config));
-            Ok(tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector)).await?.0)
+            Ok(halves(tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector)).await?.0))
         }
-        _ => Ok(tokio_tungstenite::connect_async(url).await?.0),
+        _ => Ok(halves(tokio_tungstenite::connect_async(url).await?.0)),
     }
 }
 
@@ -145,11 +186,17 @@ pub async fn connect_ws(
 pub async fn post_json(host: &str, port: u16, path: &str, pin: &str, body: &serde_json::Value, timeout: std::time::Duration) -> Result<(u16, serde_json::Value), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let work = async {
-        let config = client_config(pin).map_err(|e| e.to_string())?;
-        let name_text = host.trim_start_matches('[').trim_end_matches(']').to_string();
-        let server_name = ServerName::try_from(name_text).map_err(|e| e.to_string())?;
-        let tcp = tokio::net::TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port)).await.map_err(|e| e.to_string())?;
-        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(server_name, tcp).await.map_err(|e| e.to_string())?;
+        let mut tls: Box<dyn agent::lunadesk::Io> = match lunadesk_authority(&format!("https://{host}:{port}")) {
+            // Through Lunadesk: TLS inside the tunnel, this certificate only.
+            Some(authority) => agent::lunadesk::connect_pinned(&authority, pin).await?,
+            None => {
+                let config = client_config(pin).map_err(|e| e.to_string())?;
+                let name_text = host.trim_start_matches('[').trim_end_matches(']').to_string();
+                let server_name = ServerName::try_from(name_text).map_err(|e| e.to_string())?;
+                let tcp = tokio::net::TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port)).await.map_err(|e| e.to_string())?;
+                Box::new(tokio_rustls::TlsConnector::from(Arc::new(config)).connect(server_name, tcp).await.map_err(|e| e.to_string())?)
+            }
+        };
         let body = body.to_string();
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: lunaris-client\r\n\r\n{body}",
@@ -196,6 +243,50 @@ fn parse_response(answer: &[u8]) -> Result<(u16, serde_json::Value), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against a running Lunadesk and a Lunaris server linked to it:
+    /// `LUNADESK_LIVE=ws://<name>.localhost:<hub port>` and
+    /// `LUNADESK_LIVE_PIN=<the server certificate's SHA-256>`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_through_lunadesk() {
+        let server = std::env::var("LUNADESK_LIVE").expect("LUNADESK_LIVE");
+        let pin = parse_fingerprint(&std::env::var("LUNADESK_LIVE_PIN").expect("LUNADESK_LIVE_PIN")).expect("a fingerprint");
+        let (host, port) = server_of(&server).unwrap();
+        remember_lunadesk(&server);
+
+        // The right certificate: the server itself answers, inside the tunnel.
+        remember(&server, &pin);
+        let (status, body) = post_json(&host, port, "/api/links/redeem", &pin, &serde_json::json!({ "ticket": "lt_nothing" }), std::time::Duration::from_secs(10)).await.expect("an answer from the server");
+        println!("redeem: {status} {body}");
+        assert!((400..500).contains(&status), "the server refuses a ticket it never made: {status}");
+        match connect_ws(&format!("{server}/ws/client?token=nothing")).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(answer)) => {
+                println!("ws: {}", answer.status());
+                assert!(answer.status().is_client_error());
+            }
+            Err(e) => panic!("the server should have answered: {e}"),
+            Ok(_) => panic!("a made-up token was let in"),
+        }
+
+        // Another certificate: nothing is sent.
+        let wrong = "ab".repeat(32);
+        let refused = post_json(&host, port, "/api/links/redeem", &wrong, &serde_json::json!({ "ticket": "lt_nothing" }), std::time::Duration::from_secs(10)).await;
+        println!("wrong pin: {refused:?}");
+        assert!(refused.is_err_and(|e| e.contains("intercepted")));
+    }
+
+    #[test]
+    fn a_server_reached_through_lunadesk_is_remembered_by_host_and_port() {
+        assert_eq!(lunadesk_authority("wss://calm-lake-1.lunadesk.example/ws/client"), None);
+        remember_lunadesk("wss://Calm-Lake-1.lunadesk.example");
+        assert_eq!(lunadesk_authority("wss://calm-lake-1.lunadesk.example/ws/client?token=x").as_deref(), Some("calm-lake-1.lunadesk.example:443"));
+        assert_eq!(lunadesk_authority("https://calm-lake-1.lunadesk.example:443/api/links/redeem").as_deref(), Some("calm-lake-1.lunadesk.example:443"));
+        assert_eq!(lunadesk_authority("wss://other.lunadesk.example/ws/client"), None);
+        // On one machine the page is plain http: the port tells the hub apart.
+        remember_lunadesk("ws://a.localhost:8788");
+        assert_eq!(lunadesk_authority("http://a.localhost:8788/api/links/redeem").as_deref(), Some("a.localhost:8788"));
+    }
 
     #[test]
     fn a_fingerprint_is_64_hex_digits() {

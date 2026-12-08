@@ -249,6 +249,196 @@ function PortsSection({ token, apiBase, ports, onChanged }: {
 }
 
 /** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
+type Lunadesk = {
+  phase: 'unlinked' | 'pending' | 'expired' | 'denied' | 'failed' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'suspended';
+  service: string;
+  linked: boolean;
+  name?: string | null;
+  url?: string | null;
+  code?: string;
+  verify_url?: string;
+  qr?: string | null;
+  expires_in?: number;
+  error?: string | null;
+  /** Sign-ins at the public address need two-step sign-in (absent on older servers). */
+  require_mfa?: boolean;
+};
+
+const lunadeskPhaseText = (p: Lunadesk['phase']): string => {
+  switch (p) {
+    case 'connected': return t('Connected');
+    case 'connecting': return t('Connecting…');
+    case 'reconnecting': return t('Connecting again…');
+    case 'revoked': return t('Lunadesk no longer accepts this server\'s key');
+    case 'suspended': return t('Suspended by Lunadesk');
+    case 'pending': return t('Waiting for approval');
+    case 'expired': return t('The code expired');
+    case 'denied': return t('The request was denied');
+    case 'failed': return t('Could not link');
+    case 'unlinked': return t('Not linked');
+  }
+};
+
+/** A public address from Lunadesk: linking with a code, the tunnel's state,
+ *  unlinking (server/src/lunadesk.rs). */
+function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => string }) {
+  const [state, setState] = useState<Lunadesk | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [confirmMfaOff, setConfirmMfaOff] = useState(false);
+
+  const load = async () => {
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk`, { headers: { Authorization: `Bearer ${token}` } });
+      if (r.ok) setState(await r.json() as Lunadesk);
+    } catch { /* an older server: the section stays empty */ }
+  };
+  useEffect(() => {
+    const first = window.setTimeout(() => void load(), 0);
+    // The approval and the tunnel's state arrive on their own.
+    const timer = window.setInterval(() => void load(), 3000);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const act = async (what: 'link' | 'cancel' | 'unlink') => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk/${what}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
+      setState(body as Lunadesk);
+      setConfirmUnlink(false);
+    } catch {
+      setError(t('Cannot reach the server'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setRequireMfa = async (on: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk/require-mfa`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ on }),
+      });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
+      setState(body as Lunadesk);
+      setConfirmMfaOff(false);
+    } catch {
+      setError(t('Cannot reach the server'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch { /* no clipboard on a plain-http page: the address can be selected */ }
+  };
+
+  if (!state) return null;
+  const { phase } = state;
+  const waiting = phase === 'unlinked' || phase === 'pending' || phase === 'connecting';
+  const stateClass = phase === 'connected' ? 'running' : waiting ? 'disabled' : 'failing';
+  const minutes = Math.max(1, Math.ceil((state.expires_in ?? 0) / 60));
+  const canStart = phase === 'unlinked' || phase === 'expired' || phase === 'denied' || phase === 'failed' || phase === 'revoked';
+  return (
+    <>
+      <h3 className="ssd-section">Lunadesk</h3>
+      <p className="form-hint server-info-hint">{t('A public https:// address for this server from the Lunadesk service: nothing to install, no port to open on the router. The server connects out to Lunadesk and keeps that connection. Only the page and the signaling go through it: the picture goes directly between the computers. Turn on two-step sign-in for every account before the address is public.')}</p>
+      <dl className="ssd-card ssd-info">
+        <Row label={t('State')}>
+          <span className={`server-gateway-state server-gateway-${stateClass}`}>{lunadeskPhaseText(phase)}</span>
+          {phase === 'reconnecting' && <div className="form-hint">{t('The address does not answer until the server is connected again. Nothing to do: it keeps trying.')}</div>}
+          {phase === 'suspended' && <div className="form-hint">{t('Lunadesk has turned this workspace off, or the account that owns it. The address does not answer until it is turned on again there; this server then connects by itself, with nothing to link again.')}</div>}
+          {phase === 'revoked' && <div className="form-hint">{t('The key was rotated or the link was removed on Lunadesk, or another server was linked to the same workspace. Link this server again to bring the address back.')}</div>}
+          {state.error && (phase === 'failed' || phase === 'reconnecting') && <div className="server-gateway-error">{t(state.error)}</div>}
+        </Row>
+        {state.linked && state.url && phase !== 'pending' && (
+          <Row label={t('Public address')}>
+            <a href={state.url} target="_blank" rel="noreferrer noopener"><code className="server-info-path">{state.url}</code></a>{' '}
+            <button type="button" className="btn-secondary" onClick={() => void copy(state.url!)}>{copied ? t('Copied') : t('Copy')}</button>
+          </Row>
+        )}
+        {state.require_mfa !== undefined && (
+          <Row label={t('Two-step sign-in')}>
+            <span className={`server-gateway-state server-gateway-${state.require_mfa ? 'running' : 'failing'}`}>
+              {state.require_mfa ? t('Required at the public address') : t('Not required at the public address')}
+            </span>
+            <div className="form-hint">
+              {state.require_mfa
+                ? t('Accounts without two-step sign-in cannot sign in at the public address; they turn it on from this network first. Sign-ins on this network, agents and the desktop app are not affected.')
+                : t('A password alone signs in at the public address. Anyone on the internet who guesses or steals a password gets in.')}
+            </div>
+            {state.require_mfa && !confirmMfaOff && (
+              <button type="button" className="btn-secondary" onClick={() => setConfirmMfaOff(true)} disabled={busy}>{t('Do not require')}</button>
+            )}
+            {state.require_mfa && confirmMfaOff && (
+              <div role="group" aria-label={t('Do not require')} style={{ marginTop: 8 }}>
+                <div className="form-hint">{t('Not recommended: accounts with only a password become reachable from the internet. The change is written to the access log.')}</div>
+                <button type="button" className="btn-danger" onClick={() => void setRequireMfa(false)} disabled={busy}>{t('Do not require')}</button>{' '}
+                <button type="button" className="btn-secondary" onClick={() => setConfirmMfaOff(false)} disabled={busy}>{t('Keep it')}</button>
+              </div>
+            )}
+            {!state.require_mfa && (
+              <button type="button" className="btn-primary" onClick={() => void setRequireMfa(true)} disabled={busy}>{t('Require')}</button>
+            )}
+          </Row>
+        )}
+        {phase === 'pending' && state.code && state.verify_url && (
+          <>
+            <Row label={t('Code')}>
+              <code className="server-info-path" style={{ fontSize: '1.4rem', fontWeight: 700, letterSpacing: '0.08em' }}>{state.code}</code>
+              <div className="form-hint">{t('Valid for about %1 min.', String(minutes))}</div>
+            </Row>
+            <Row label={t('Approve')}>
+              {state.qr && <img src={state.qr} alt={t('QR code of the approval page')} width={148} height={148} style={{ display: 'block', background: '#fff', borderRadius: 6, marginBottom: 8 }} />}
+              <a href={state.verify_url} target="_blank" rel="noreferrer noopener">{t('Open the approval page')}</a>
+              <div className="form-hint">{t('Sign in to Lunadesk there and approve only if the code shown matches this one. This page continues on its own.')}</div>
+            </Row>
+          </>
+        )}
+        {state.linked && phase === 'pending' && (
+          <Row label="">
+            <div className="form-hint">{t('This server stays on its current address until the new link is approved.')}</div>
+          </Row>
+        )}
+        <Row label="">
+          {phase === 'pending' ? (
+            <button type="button" className="btn-secondary" onClick={() => void act('cancel')} disabled={busy}>{t('Cancel')}</button>
+          ) : canStart ? (
+            <button type="button" className="btn-primary" onClick={() => void act('link')} disabled={busy}>
+              {phase === 'unlinked' ? t('Connect Lunadesk') : phase === 'revoked' ? t('Link again') : t('Get a new code')}
+            </button>
+          ) : null}
+          {state.linked && phase !== 'pending' && !confirmUnlink && (
+            <>{' '}<button type="button" className="btn-secondary" onClick={() => setConfirmUnlink(true)} disabled={busy}>{t('Unlink')}</button></>
+          )}
+          {confirmUnlink && (
+            <div role="group" aria-label={t('Unlink')} style={{ marginTop: 8 }}>
+              <div className="form-hint">{t('The public address turns off at once. Computers and people on this network are not affected. You can link again later and keep the same address.')}</div>
+              <button type="button" className="btn-danger" onClick={() => void act('unlink')} disabled={busy}>{t('Unlink')}</button>{' '}
+              <button type="button" className="btn-secondary" onClick={() => setConfirmUnlink(false)} disabled={busy}>{t('Keep it')}</button>
+            </div>
+          )}
+          {error && <div className="server-gateway-error">{error}</div>}
+        </Row>
+      </dl>
+    </>
+  );
+}
+
 function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () => string }) {
   const [state, setState] = useState<PublicAccess | null>(null);
   const [mode, setMode] = useState<PublicAccess['mode']>('off');
@@ -582,6 +772,7 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
               <>
                 {/* Read again after a change: a new section with what the server said. */}
                 {info.ports && <PortsSection key={JSON.stringify(info.ports)} token={token} apiBase={apiBase} ports={info.ports} onChanged={() => reload()} />}
+                <LunadeskSection token={token} apiBase={apiBase} />
                 <PublicAccessSection token={token} apiBase={apiBase} />
               </>
             )}

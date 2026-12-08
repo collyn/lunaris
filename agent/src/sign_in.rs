@@ -210,6 +210,7 @@ fn joined_from(origin: &str, pinned: Option<String>, token: &str, install: Optio
             cert = others.get("cert_sha256").and_then(|c| c.as_str()).filter(|c| !c.is_empty()).map(str::to_owned);
         }
     }
+    crate::lunadesk::joined_through(&mut servers, &mut cert, install);
     Joined { servers, cert_sha256: cert, token: token.to_string() }
 }
 

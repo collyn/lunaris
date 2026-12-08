@@ -81,6 +81,9 @@ export function DeviceLoginPanel({ serverUrl, onSignedIn }: {
         if (answer.status === 'approved') {
           setState('loading');
           signedIn.current({ token: answer.token, username: answer.username, role: answer.role });
+        } else if (answer.status === 'denied' && answer.error) {
+          setError(t(answer.error));
+          setState('error');
         } else if (answer.status !== 'waiting') {
           setState(answer.status);
         }

@@ -31,6 +31,7 @@ mod gamepad;
 mod hub;
 mod media_hub;
 mod input;
+pub mod lunadesk;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;
@@ -662,7 +663,7 @@ pub(crate) fn server_ws_url(given: &str) -> String {
         format!("ws://{rest}")
     } else if let Some(rest) = given.strip_prefix("https://") {
         format!("wss://{rest}")
-    } else if given.starts_with("ws://") || given.starts_with("wss://") {
+    } else if given.starts_with("ws://") || given.starts_with("wss://") || given.starts_with(lunadesk::SCHEME) {
         given.to_string()
     } else {
         format!("wss://{given}")
@@ -729,7 +730,6 @@ fn normalize_server_url(given: &str) -> Result<(String, String), String> {
     let url = server_ws_url(given);
     let uri: tokio_tungstenite::tungstenite::http::Uri =
         url.parse().map_err(|e| format!("not a server address: {given} ({e})"))?;
-    let tls = uri.scheme_str() == Some("wss");
     let host = uri
         .host()
         .filter(|h| !h.is_empty())
@@ -741,6 +741,10 @@ fn normalize_server_url(given: &str) -> Result<(String, String), String> {
         return Err(format!("the server address has a path or query: {given}"));
     }
     // As server_stream says it (the key of a pinned certificate).
+    let tls = match uri.scheme_str() {
+        Some("lunadesk") => !lunadesk::outer_plain(&host),
+        scheme => scheme == Some("wss"),
+    };
     let host_port = format!("{}:{}", host, uri.port_u16().unwrap_or(if tls { 443 } else { 80 }));
     Ok((url, host_port))
 }
@@ -1386,6 +1390,9 @@ async fn connect_server_once(
     let install_token = config.install_token.trim().to_string();
     let token = if install_token.is_empty() { config.server_token.clone() } else { String::new() };
 
+    // Through Lunadesk the requests inside name the server as wss://.
+    let base_ws_url = lunadesk::inner_url(&base_ws_url).unwrap_or(base_ws_url);
+
     // Connect to Signaling Server
     let mut server_ws_url = if let Some(support) = codec_support {
         format!(
@@ -1798,7 +1805,11 @@ fn refusal_hint(status: Option<u16>, sent_install_token: bool, sent_server_token
     }
 }
 
-type ServerStream = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>;
+/// The stream the WebSocket to `/ws/agent` runs on: TCP, TLS over TCP, or
+/// (through Lunadesk) TLS over a WebSocket.
+trait ServerIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> ServerIo for T {}
+type ServerStream = Box<dyn ServerIo>;
 
 /// (wss, host, port) of a server address.
 fn server_host_port(ws_url: &str) -> Result<(bool, String, u16), Box<dyn std::error::Error + Send + Sync>> {
@@ -1808,6 +1819,8 @@ fn server_host_port(ws_url: &str) -> Result<(bool, String, u16), Box<dyn std::er
     let tls = match uri.scheme_str() {
         Some("wss") => true,
         Some("ws") => false,
+        // Whether the WebSocket that carries the connection is itself encrypted.
+        Some("lunadesk") => !uri.host().is_some_and(lunadesk::outer_plain),
         _ => return Err(anyhow::anyhow!("bad server address {}", ws_url).into()),
     };
     let host = uri
@@ -1894,8 +1907,11 @@ async fn server_stream(
 ) -> Result<ServerStream, Box<dyn std::error::Error + Send + Sync>> {
     let (tls, host, port) = server_host_port(ws_url)?;
     let _ = tcp.set_nodelay(true);
+    if let Some(authority) = lunadesk::authority(ws_url) {
+        return through_lunadesk(config, authority, &host, tcp).await;
+    }
     if !tls {
-        return Ok(tokio_tungstenite::MaybeTlsStream::Plain(tcp));
+        return Ok(Box::new(tcp));
     }
 
     let verifier = Arc::new(server_tls::RecordingVerifier::new());
@@ -1952,7 +1968,85 @@ async fn server_stream(
             .into());
         }
     }
-    Ok(tokio_tungstenite::MaybeTlsStream::Rustls(stream))
+    Ok(Box::new(stream))
+}
+
+/// The connection to a server reached through Lunadesk (see lunadesk.rs): a
+/// WebSocket to the workspace's address, and inside it TLS with the server
+/// itself, accepted only with the pinned certificate.
+async fn through_lunadesk(
+    config: &mut AgentConfig,
+    authority: &str,
+    host: &str,
+    tcp: tokio::net::TcpStream,
+) -> Result<ServerStream, Box<dyn std::error::Error + Send + Sync>> {
+    if config.server_cert_sha256.trim().is_empty() {
+        return Err(anyhow::anyhow!(
+            "{} is reached through Lunadesk, and no certificate is pinned for the server: not connecting. \
+             Join with a join code from the server's page (it carries the certificate), or set server_cert_sha256 in {}",
+            authority,
+            crate::pairing::config_path()
+        )
+        .into());
+    }
+    let configured = authority;
+    let mut moved: Option<String> = None;
+    let ws = match tokio_tungstenite::client_async_tls(lunadesk::raw_url(authority), tcp).await {
+        Ok((ws, _)) => ws,
+        // The workspace was renamed: its new address, once. Who answers
+        // there must still show the pinned certificate (below).
+        Err(e) => match lunadesk::moved_to(&e, authority) {
+            Some(to) => {
+                let tcp = dial_server(&format!("{}{}", lunadesk::SCHEME, to), std::time::Duration::from_secs(15)).await?;
+                let _ = tcp.set_nodelay(true);
+                let (ws, _) = tokio_tungstenite::client_async_tls(lunadesk::raw_url(&to), tcp)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Lunadesk does not carry the connection to {} (the new address of {}): {}", to, authority, e))?;
+                moved = Some(to);
+                ws
+            }
+            None => return Err(anyhow::anyhow!("Lunadesk does not carry the connection to {}: {}", authority, e).into()),
+        },
+    };
+    let authority = moved.as_deref().unwrap_or(authority);
+    let moved_host = moved.as_deref().map(|to| to.rsplit_once(':').map_or(to, |(h, _)| h).to_string());
+    let host = moved_host.as_deref().unwrap_or(host);
+    let verifier = Arc::new(server_tls::RecordingVerifier::new());
+    let tls_config = server_tls::client_config(verifier.clone())?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|e| anyhow::anyhow!("bad server host name {}: {}", host, e))?;
+    let stream = tokio_rustls::TlsConnector::from(Arc::new(tls_config))
+        .connect(name, lunadesk::WsBytes::new(ws))
+        .await
+        .map_err(|e| anyhow::anyhow!("TLS handshake with the server behind {} failed: {}", authority, e))?;
+    let seen = verifier.take().ok_or_else(|| anyhow::anyhow!("the server behind {} sent no certificate", authority))?;
+    let fingerprint = server_tls::fingerprint(&seen.der);
+    if !lunadesk::pin_matches(&config.server_cert_sha256, &fingerprint) {
+        return Err(anyhow::anyhow!(
+            "the certificate shown through Lunadesk for {} is not the server's (pinned SHA-256 {}, shown {}): \
+             not connecting, the connection may be intercepted",
+            authority,
+            config.server_cert_sha256,
+            fingerprint
+        )
+        .into());
+    }
+    // It is the server, under its new name: that is its address from now on.
+    if let Some(to) = moved.as_deref() {
+        info!("The server's address at Lunadesk changed from {} to {}: saved", configured, to);
+        let mut others: Vec<&mut String> = config.server_urls.iter_mut().collect();
+        others.push(&mut config.server_url);
+        lunadesk::renamed(&mut others, configured, to);
+        let (old, new) = (configured.to_string(), to.to_string());
+        if let Err(e) = crate::pairing::update_config_file(crate::pairing::config_path(), config, move |c| {
+            let mut urls: Vec<&mut String> = c.server_urls.iter_mut().collect();
+            urls.push(&mut c.server_url);
+            lunadesk::renamed(&mut urls, &old, &new);
+        }) {
+            warn!("Could not save the server's new address: {}", e);
+        }
+    }
+    Ok(Box::new(stream))
 }
 
 /// Trust on first use for the server's TLS certificate.

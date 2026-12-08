@@ -324,7 +324,9 @@ fn redeem_body(ticket: &str) -> serde_json::Value {
 fn redeem(server: &str, ticket: &str) -> Result<Redeemed, String> {
     let url = format!("{}/api/links/redeem", http_base(server).ok_or("not a server address")?);
     // The server's own certificate, from the link (server_cert.rs).
-    if let (Some(pin), Some((true, host, port))) = (crate::server_cert::pin_for(&url), server_key(server)) {
+    let through_lunadesk = crate::server_cert::lunadesk_authority(&url).is_some();
+    if let (Some(pin), Some((secure, host, port))) = (crate::server_cert::pin_for(&url), server_key(server)) {
+        if secure || through_lunadesk {
         let ticket = ticket.to_string();
         return std::thread::spawn(move || -> Result<Redeemed, String> {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -336,6 +338,11 @@ fn redeem(server: &str, ticket: &str) -> Result<Redeemed, String> {
         })
         .join()
         .unwrap_or_else(|_| Err("the request failed".into()));
+        }
+    }
+    if through_lunadesk {
+        // Never the plain way: the ticket would be readable by the service.
+        return Err("no certificate is known for the server reached through Lunadesk".into());
     }
     let ticket = ticket.to_string();
     // Its own thread and runtime: a caller's thread may run a runtime
@@ -393,6 +400,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
     let mut source_id: Option<String> = None;
     // The server's own (self-signed) certificate, as the web page knew it.
     let mut cert_pin: Option<String> = None;
+    let mut via_lunadesk = false;
 
     let mut width = 1920; // Default resolution
     let mut height = 1080;
@@ -415,6 +423,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
             // Never `token`: a link carries no sign-in token any more.
             "ticket" => ticket = v.trim().to_string(),
             "cert_sha256" => cert_pin = crate::server_cert::parse_fingerprint(&v),
+            "via" => via_lunadesk = v.trim() == "lunadesk",
             "source_id" => {
                 let value = text(&v);
                 if !value.trim().is_empty() {
@@ -505,8 +514,16 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
     if host_id.is_empty() || !valid_ticket(&ticket) {
         return None;
     }
+    // Through Lunadesk the app talks to the server inside the tunnel, to the
+    // certificate the link gives: a link that names none is not followed.
+    if via_lunadesk && cert_pin.is_none() {
+        return None;
+    }
     if let Some(pin) = &cert_pin {
         crate::server_cert::remember(&server_url, pin);
+    }
+    if via_lunadesk {
+        crate::server_cert::remember_lunadesk(&server_url);
     }
     let args = AppArgs {
         host_id,

@@ -27,6 +27,7 @@ Window {
         "Connected": "Đã kết nối",
         "Not connected": "Chưa kết nối",
         "No server": "Chưa có máy chủ",
+        "Through Lunadesk, encrypted all the way to the server": "Qua Lunadesk, mã hoá tới tận máy chủ",
         "Not running": "Không chạy",
         "Server": "Máy chủ",
         "This computer is managed from": "Máy này được quản lý từ",
@@ -54,6 +55,8 @@ Window {
         "Enter the server address, your username and your password.": "Hãy nhập địa chỉ máy chủ, tên đăng nhập và mật khẩu.",
         "This account has two-step sign-in: enter its code.": "Tài khoản này bật xác thực hai bước: hãy nhập mã.",
         "Connected. This computer shows up on the server's web page in a moment.": "Đã kết nối. Máy này sẽ hiện trên trang web của máy chủ sau giây lát.",
+        "Saved. The agent is connecting to the server…": "Đã lưu. Agent đang kết nối tới máy chủ…",
+        "The agent has not connected to the server yet. It keeps trying.": "Agent chưa kết nối được tới máy chủ. Nó vẫn đang thử lại.",
         "This computer": "Máy này",
         "Start with the computer": "Khởi động cùng máy",
         "The agent starts by itself when you sign in to this computer.": "Agent tự chạy khi bạn đăng nhập vào máy này.",
@@ -100,6 +103,8 @@ Window {
     readonly property bool leaving: status.leaving === true
     readonly property bool connected: status.connected === true
     readonly property string serverUrl: status.server ? status.server : ""
+    // The server is reached through Lunadesk (lunadesk://): TLS inside the tunnel.
+    readonly property bool throughLunadesk: status.through_lunadesk === true
     property bool formOpen: false          // "Use another server"
     property int way: 0                    // 0 sign in, 1 join code
     property bool codeNeeded: false
@@ -172,7 +177,17 @@ Window {
 
     function refresh() {
         try { status = JSON.parse(agentBridge.agentStatus()) } catch (e) { status = ({}) }
+        if (joining && connected) {
+            joining = false; joinEnd.stop();
+            say(t("Connected. This computer shows up on the server's web page in a moment."), false);
+        }
     }
+    // Between a server being saved and the agent, started again, reaching it
+    // (it tries its encoders first): the window says "connecting", not
+    // "connected" above "not connected" (2026-12-08).
+    property bool joining: false
+    Timer { id: joinEnd; interval: 90000
+        onTriggered: { if (win.joining) { win.joining = false; win.say(win.t("The agent has not connected to the server yet. It keeps trying."), true) } } }
     function say(text, bad) { said = text; saidBad = bad === true }
     // The agent takes a moment to start again: looked at a few times more.
     function refreshSoon() { refresh(); soon.count = 0; soon.restart() }
@@ -202,6 +217,7 @@ Window {
         formOpen = false; codeNeeded = false;
         password.text = ""; otp.text = ""; code.text = "";
         say(text, false);
+        joining = true; joinEnd.restart();
         refreshSoon();
     }
     function doConnect() {
@@ -216,7 +232,7 @@ Window {
                 say(t("This account has two-step sign-in: enter its code."), otp.text.trim() !== "");
                 otp.forceActiveFocus();
             } else if (why !== "") say(why, true);
-            else done(t("Connected. This computer shows up on the server's web page in a moment."));
+            else done(t("Saved. The agent is connecting to the server…"));
         });
     }
     function doJoin() {
@@ -226,7 +242,7 @@ Window {
         later(function () {
             var why = agentBridge.join(text);
             if (why !== "") say(why, true);
-            else done(t("Connected. This computer shows up on the server's web page in a moment."));
+            else done(t("Saved. The agent is connecting to the server…"));
         });
     }
     function doLeave() {
@@ -356,7 +372,7 @@ Window {
                         Rectangle { width: 7; height: 7; radius: 4; color: parent.parent.tone; anchors.verticalCenter: parent.verticalCenter }
                         Text { color: parent.parent.tone; font.pixelSize: 12; font.weight: Font.DemiBold
                             text: !win.running ? win.t("Not running") : !win.joined ? win.t("No server")
-                                : win.connected ? win.t("Connected") : win.t("Not connected") }
+                                : win.connected ? win.t("Connected") : win.joining ? win.t("Connecting…") : win.t("Not connected") }
                     }
                 }
             }
@@ -422,6 +438,8 @@ Window {
                         Text { text: win.leaving ? win.t("Leaving the server…") : win.t("This computer is managed from"); color: Theme.textMuted; font.pixelSize: 12 }
                         Text { Layout.fillWidth: true; text: win.serverUrl; visible: text !== ""; elide: Text.ElideMiddle
                             color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { Layout.fillWidth: true; visible: win.throughLunadesk && win.serverUrl !== ""; wrapMode: Text.WordWrap
+                            text: win.t("Through Lunadesk, encrypted all the way to the server"); color: Theme.textMuted; font.pixelSize: 12 }
                     }
                     // Asked once more before it leaves.
                     Rectangle {
@@ -505,7 +523,7 @@ Window {
                         Layout.fillWidth: true
                         visible: win.way === 0
                         spacing: 12
-                        Field { id: address; label: win.t("Server address"); placeholder: "192.168.1.5:8443 · lunaris.example.com"
+                        Field { id: address; label: win.t("Server address"); placeholder: "192.168.1.5:8443 · lunaris.example.com · name.lunadesk.link"
                             input.inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase; onAccepted: username.forceActiveFocus() }
                         Field { id: username; label: win.t("Username"); input.inputMethodHints: Qt.ImhNoAutoUppercase; onAccepted: password.forceActiveFocus() }
                         Field { id: password; label: win.t("Password"); echoMode: TextInput.Password; onAccepted: win.doConnect() }

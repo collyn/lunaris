@@ -33,6 +33,9 @@ test('rows say what happened', () => {
   assert.equal(describeAudit(ev('host_settings', { access_password: 'show', done: true })), 'Viewed the computer\'s access password');
   assert.equal(describeAudit(ev('host_settings', { changed: ['file_access'], done: false })), 'Changed the computer\'s settings: file_access (not done)');
   assert.equal(describeAudit(ev('server_settings', { audit_retention_days: { from: 180, to: 30 } })), 'Keeps the access log for 30 days (was 180)');
+  assert.equal(describeAudit(ev('server_settings', { lunadesk_require_mfa: false })), 'Stopped requiring two-step sign-in at the Lunadesk address');
+  assert.equal(describeAudit(ev('server_settings', { lunadesk_require_mfa: true })), 'Required two-step sign-in at the Lunadesk address');
+  assert.equal(describeAudit(ev('login_failed', { reason: 'two_factor_required' })), 'Sign-in refused at the public address: no two-step sign-in');
   assert.equal(describeAudit(ev('host_wake', { relays: ['Den PC'] })), 'Sent a wake-up (also through Den PC)');
   assert.equal(describeAudit(ev('host_wake', { relays: [] })), 'Sent a wake-up');
   assert.equal(describeAudit(ev('host_restart', { what: 'computer', done: true })), 'Restarted the computer');

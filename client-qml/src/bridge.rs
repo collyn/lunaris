@@ -3731,10 +3731,10 @@ async fn run_webrtc_client_task(
     input_senders: Arc<Mutex<Option<super::input::InputSenders>>>,
     active_decoder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 ) -> Result<(), anyhow::Error> {
-    let ws_stream = if let Some(address) = direct_address(&server_url, &host_id) {
+    let (mut ws_write, mut ws_read) = if let Some(address) = direct_address(&server_url, &host_id) {
         // Straight to the agent: TLS and a password proof, no password in the URL.
         println!("Connecting directly to {}", address);
-        agent::direct::connect(address, "/ws/client", &token, &crate::session_info::client_name_query()).await?.ws
+        crate::server_cert::halves(agent::direct::connect(address, "/ws/client", &token, &crate::session_info::client_name_query()).await?.ws)
     } else {
         let encoded_token: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
         let ws_base = signaling_ws_base(&server_url);
@@ -3748,7 +3748,6 @@ async fn run_webrtc_client_task(
         println!("Connecting to signaling server at: {}/ws/client", ws_base);
         crate::server_cert::connect_ws(ws_url.as_str()).await?
     };
-    let (mut ws_write, mut ws_read) = ws_stream.split();
 
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
     // The chat of this computer goes out on this connection, until it ends.

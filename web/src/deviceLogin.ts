@@ -32,7 +32,7 @@ export const withoutLoginCode = (pathname: string, search: string, hash: string)
 
 export type PollAnswer =
   | { status: 'waiting' }
-  | { status: 'denied' }
+  | { status: 'denied'; error?: string }
   | { status: 'expired' }
   | { status: 'approved'; token: string; username: string; role: string };
 
@@ -41,6 +41,8 @@ export const parsePollAnswer = (data: unknown): PollAnswer => {
   if (d.status === 'approved' && typeof d.token === 'string' && d.token && typeof d.username === 'string') {
     return { status: 'approved', token: d.token, username: d.username, role: typeof d.role === 'string' ? d.role : 'user' };
   }
+  // Refused by the server, not by the approver: its reason is shown.
+  if (d.status === 'denied' && typeof d.error === 'string' && d.error) return { status: 'denied', error: d.error };
   if (d.status === 'waiting' || d.status === 'denied') return { status: d.status };
   return { status: 'expired' };
 };

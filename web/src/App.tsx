@@ -1608,6 +1608,7 @@ function App() {
   /** The server's self-signed certificate (SHA-256), from the last ticket:
    *  the link carries it so the desktop app accepts that certificate. */
   const linkCertRef = useRef<string | null>(null);
+  const linkViaLunadeskRef = useRef(false);
   const requestLinkTicket = async (hostId: string, sourceId?: string): Promise<string | null> => {
     try {
       const response = await fetch(`${getBackendProtocol().http}//${getBackendHost()}/api/links/ticket`, {
@@ -1618,6 +1619,7 @@ function App() {
       if (!response.ok) return null;
       const data = await response.json();
       linkCertRef.current = typeof data?.cert_sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(data.cert_sha256) ? data.cert_sha256 : null;
+      linkViaLunadeskRef.current = data?.via === 'lunadesk' && linkCertRef.current !== null;
       return typeof data?.ticket === 'string' ? data.ticket : null;
     } catch {
       return null;
@@ -1657,7 +1659,10 @@ function App() {
     });
     if (sourceId) params.set('source_id', sourceId);
     // Only for a link to this server's own HTTPS (its self-signed certificate).
-    if (linkCertRef.current && protocol.ws === 'wss:') params.set('cert_sha256', linkCertRef.current);
+    if (linkCertRef.current && (protocol.ws === 'wss:' || linkViaLunadeskRef.current)) params.set('cert_sha256', linkCertRef.current);
+    // Opened at the server's Lunadesk address: the app runs TLS inside the
+    // tunnel, to the server's own certificate.
+    if (linkViaLunadeskRef.current) params.set('via', 'lunadesk');
     setAppLink({ ticket, name, retry: () => { openInDesktopApp(target); } });
     window.location.href = `lunaris://connect?${params.toString()}`;
   };
@@ -2236,7 +2241,8 @@ function App() {
                                         }
                                         setAppLink({ ticket, name: hostToUse.name });
                                         window.location.href = `lunaris://connect?${new URLSearchParams({
-                                          ...(linkCertRef.current && wsProtocol === 'wss:' ? { cert_sha256: linkCertRef.current } : {}),
+                                          ...(linkCertRef.current && (wsProtocol === 'wss:' || linkViaLunadeskRef.current) ? { cert_sha256: linkCertRef.current } : {}),
+                                          ...(linkViaLunadeskRef.current ? { via: 'lunadesk' } : {}),
                                           host_id: hostToUse.id,
                                           server: wsServerUrl,
                                           ticket,

@@ -29,6 +29,9 @@ export interface InstallFetch {
    *  its pins): a command tries them after `scriptOrigin`, so one command
    *  works on every network the server is on. */
   others?: { origins: string[]; spkiSha256: string; certSha256: string } | null;
+  /** Through Lunadesk, while the server is connected to it: the address
+   *  (`lunadesk://host`) and the certificate an agent pins inside the tunnel. */
+  lunadesk?: { address: string; certSha256: string } | null;
 }
 
 const B64_SHA256 = /^[A-Za-z0-9+/]{43}=$/;
@@ -40,13 +43,40 @@ export const parseInstallFetch = (raw: unknown): InstallFetch | null => {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const origin = typeof r.script_origin === 'string' && /^https:\/\/[A-Za-z0-9.:[\]-]+$/.test(r.script_origin) ? r.script_origin : null;
-  if (!origin) return null;
+  if (!origin) {
+    // No HTTPS address for the script (the page is on plain HTTP behind a
+    // proxy), but the server may still be reached through Lunadesk.
+    const via = parseLunadesk(r.lunadesk);
+    return via ? { scriptOrigin: null, spkiSha256: null, certSha256: null, lunadesk: via } : null;
+  }
   const spki = typeof r.spki_sha256 === 'string' && B64_SHA256.test(r.spki_sha256) ? r.spki_sha256 : null;
   const cert = typeof r.cert_sha256 === 'string' && HEX_SHA256.test(r.cert_sha256) ? r.cert_sha256.toUpperCase() : null;
   // Both pins or none: a command for one OS must not go unpinned.
   const first = spki && cert ? { scriptOrigin: origin, spkiSha256: spki, certSha256: cert } : { scriptOrigin: origin, spkiSha256: null, certSha256: null };
   const others = parseOthers(r.others, origin);
-  return others ? { ...first, others } : first;
+  const lunadesk = parseLunadesk(r.lunadesk);
+  return { ...first, ...(others ? { others } : {}), ...(lunadesk ? { lunadesk } : {}) };
+};
+
+const parseLunadesk = (raw: unknown): InstallFetch['lunadesk'] => {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const address = typeof r.address === 'string' && /^lunadesk:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(r.address) ? r.address : null;
+  const cert = typeof r.cert_sha256 === 'string' && HEX_SHA256.test(r.cert_sha256) ? r.cert_sha256.toUpperCase() : null;
+  return address && cert ? { address, certSha256: cert } : null;
+};
+
+/** The server's addresses for an agent, with the one through Lunadesk: last
+ *  (a direct address that answers is used first), and in place of the
+ *  workspace's https address when the page was opened there, so that the
+ *  agent's connection is encrypted to the server itself and not only to the
+ *  service. */
+export const withLunadesk = (servers: string[], fetch?: InstallFetch | null): string[] => {
+  const via = fetch?.lunadesk;
+  if (!via) return servers;
+  const authority = via.address.slice('lunadesk://'.length);
+  const direct = servers.filter((s) => s !== `https://${authority}` && s !== `http://${authority}`);
+  return [...direct, via.address];
 };
 
 const parseOthers = (raw: unknown, first: string): InstallFetch['others'] => {
@@ -231,8 +261,8 @@ export const enrollCommand = (
 export const joinCode = (origin: string, token: string, fetch?: InstallFetch | null): string => {
   const first = fetch?.scriptOrigin ?? normalizeOrigin(origin);
   const others = fetch?.scriptOrigin ? fetch.others : null;
-  const cert = fetch?.certSha256 ?? others?.certSha256 ?? undefined;
-  const json = JSON.stringify({ s: others ? [first, ...others.origins] : [first], c: cert, t: token });
+  const cert = fetch?.certSha256 ?? others?.certSha256 ?? fetch?.lunadesk?.certSha256 ?? undefined;
+  const json = JSON.stringify({ s: withLunadesk(others ? [first, ...others.origins] : [first], fetch), c: cert, t: token });
   // Addresses, hex and the token are ASCII: btoa takes them as they are.
   return `LJ1.${btoa(json).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
 };
