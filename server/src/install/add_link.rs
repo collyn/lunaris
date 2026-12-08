@@ -102,7 +102,18 @@ async fn join_code(token: &str, headers: &HeaderMap, extensions: &axum::http::Ex
     if let Some(others) = install["others"]["origins"].as_array() {
         servers.extend(others.iter().filter_map(|o| o.as_str().map(str::to_owned)));
     }
-    let cert = install["cert_sha256"].as_str().or(install["others"]["cert_sha256"].as_str());
+    // Through Lunadesk (web/src/installCommand.ts, withLunadesk): its
+    // address last, in place of the workspace's https address, with the
+    // certificate pinned inside the tunnel.
+    if let Some(address) = install["lunadesk"]["address"].as_str() {
+        let authority = address.trim_start_matches("lunadesk://");
+        servers.retain(|s| s != &format!("https://{authority}") && s != &format!("http://{authority}"));
+        servers.push(address.to_string());
+    }
+    let cert = install["cert_sha256"]
+        .as_str()
+        .or(install["others"]["cert_sha256"].as_str())
+        .or(install["lunadesk"]["cert_sha256"].as_str());
     let mut json = serde_json::json!({ "s": servers, "t": token });
     if let Some(cert) = cert {
         json["c"] = cert.into();
