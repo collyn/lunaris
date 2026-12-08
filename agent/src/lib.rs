@@ -407,7 +407,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if let Some(ref import_path) = args.import_config {
         let _ = tracing_subscriber::registry()
             .with(tracing_subscriber::EnvFilter::new(
-                std::env::var("RUST_LOG").unwrap_or_else(|_| "info,agent=info,webrtc_sctp=off,dtls=error,rtc_sctp=off,rtc_dtls=error".into()),
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "info,agent=info,webrtc_sctp=off,dtls=error,rtc_sctp=off,rtc_dtls=error,rtc::peer_connection::handler=error".into()),
             ))
             .with(tracing_subscriber::fmt::layer())
             .try_init();
@@ -497,7 +497,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     let _ = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new(
             std::env::var("RUST_LOG").unwrap_or_else(|_| {
-                "info,agent=info,webrtc_sctp=off,dtls=error,rtc_sctp=off,rtc_dtls=error".into()
+                "info,agent=info,webrtc_sctp=off,dtls=error,rtc_sctp=off,rtc_dtls=error,rtc::peer_connection::handler=error".into()
             }),
         ))
         .with(tracing_subscriber::fmt::layer().with_writer(if args.approval_stdio || args.bridge_only {
@@ -2490,6 +2490,12 @@ async fn run_session_logic(
                                 .await
                             {
                                 error!("[SIGNALING] Failed to set remote description: {:?}", e);
+                                // A refused section has ICE credentials of
+                                // its own, which is what the library calls
+                                // a conflict: the cause is the refusal.
+                                if forced_sdp.lines().any(|l| l.starts_with("m=video 0 ")) {
+                                    error!("[SIGNALING] The client refused the video: it decodes none of the codecs offered to it. Nothing can be shown to this client with this codec.");
+                                }
                             } else {
                                 warn!("[SIGNALING] SDP Answer set successfully! WebRTC negotiation in progress.");
                                 match bridge::flexfec_in_answer(&forced_sdp) {

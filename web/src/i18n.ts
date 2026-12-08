@@ -538,6 +538,7 @@ const vi: Record<string, string> = {
   "Test": "Kiểm tra",
   "Controllers need a secure page: open the web console over https (or on localhost).": "Tay cầm chỉ dùng được trên trang bảo mật: mở web console qua https (hoặc localhost).",
   "This browser does not support game controllers.": "Trình duyệt này không hỗ trợ tay cầm.",
+  "This browser cannot play the video of this computer (%1). Choose another codec in the stream settings, or use another browser.": "Trình duyệt này không phát được video của máy này (%1). Hãy chọn codec khác trong cài đặt stream, hoặc dùng trình duyệt khác.",
   "No controller found. Connect one (USB or Bluetooth) and press any button on it.": "Chưa thấy tay cầm. Cắm tay cầm (USB hoặc Bluetooth) rồi bấm một nút bất kỳ.",
   "Controller %1": "Tay cầm %1",
   "unknown layout: buttons may be in other places": "bố cục lạ: nút có thể nằm chỗ khác",

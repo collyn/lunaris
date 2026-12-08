@@ -19,6 +19,7 @@ import { SimpleToolbar } from './SimpleToolbar';
 import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type QualityPreset } from '../quality';
 import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh } from '../streamPrefs';
+import { answerForAgent, fitH264Offer, h264Profiles, refusesVideo } from '../h264Offer';
 import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } from '../pageLocks';
 import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
 import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
@@ -2904,10 +2905,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
     console.log("Offer SDP from agent:", offerSdp);
 
+    // A browser that decodes H.264 Constrained Baseline but not the Baseline
+    // the agent offers (many phones) would refuse the video: h264Offer.ts.
+    const receives = typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities
+      ? RTCRtpReceiver.getCapabilities('video') : null;
+    const fitted = fitH264Offer(offerSdp, h264Profiles(receives?.codecs ?? []));
+    if (fitted.swapped.length > 0) {
+      addLog(`H.264 offered as ${fitted.swapped.map(s => `${s.to} for ${s.from}`).join(', ')}: this browser does not list the offered profile.`);
+    }
+
     // Set remote SDP Offer
     await pc.setRemoteDescription(new RTCSessionDescription({
       type: 'offer',
-      sdp: offerSdp
+      sdp: fitted.sdp
     }));
     addLog("Remote description (Offer) set.");
 
@@ -2952,6 +2962,13 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     console.log("Answer SDP from browser:", answer.sdp);
     await pc.setLocalDescription(answer);
     addLog("Local description (Answer) created and set.");
+    const answerSdp = answer.sdp ?? '';
+    if (refusesVideo(answerSdp)) {
+      // Nothing would be shown, and the agent refuses such an answer.
+      const offered = [...offerSdp.matchAll(/^a=rtpmap:\d+ ([A-Za-z0-9]+)\/90000/gm)].map(m => m[1]).filter(n => !/^(rtx|red|ulpfec|flexfec)/i.test(n));
+      addLog(`This browser refuses the video: it decodes none of ${offered.join(', ') || 'the offered codecs'}.`);
+      setErrorMsg(t('This browser cannot play the video of this computer (%1). Choose another codec in the stream settings, or use another browser.', [...new Set(offered)].join(', ') || '?'));
+    }
 
     // Send SDP Answer to Agent
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -2963,7 +2980,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             target_id: agentId,
             sdp: {
               ty: "answer",
-              sdp: answer.sdp
+              sdp: answerForAgent(answerSdp, fitted.swapped)
             },
             ice_servers: null,
             webtransport_port: null,

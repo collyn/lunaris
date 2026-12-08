@@ -14,6 +14,7 @@
     "test:keyboard": "node --test tests/keyboard.test.ts",
     "test:computer-settings": "node --test tests/computerSettings.test.ts",
     "test:stats": "node --test tests/streamStats.test.ts",
+    "test:h264": "node --test tests/h264Offer.test.ts",
     "test:install": "node --test tests/installCommand.test.ts",
     "test:mfa": "node --test tests/mfa.test.ts",
     "test:setup": "node --test tests/setup.test.ts",
