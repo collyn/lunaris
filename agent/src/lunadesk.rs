@@ -46,6 +46,44 @@ pub(crate) fn inner_url(url: &str) -> Option<String> {
     authority(url).map(|a| format!("wss://{a}"))
 }
 
+/// The header in which the service says where a renamed workspace is now.
+const MOVED_HEADER: &str = "x-lunadesk-moved";
+
+/// The workspace at `authority` was renamed: the authority it has now, as
+/// the service's answer to the WebSocket request says (`308` with
+/// `x-lunadesk-moved`). Only another name in the same domain and on the same
+/// port counts; and whoever is there is still accepted only with the
+/// server's pinned certificate, so this cannot lead to another server.
+pub(crate) fn moved_to(error: &tokio_tungstenite::tungstenite::Error, authority: &str) -> Option<String> {
+    let tokio_tungstenite::tungstenite::Error::Http(answer) = error else { return None };
+    if answer.status().as_u16() != 308 {
+        return None;
+    }
+    moved_within(answer.headers().get(MOVED_HEADER)?.to_str().ok()?, authority)
+}
+
+fn moved_within(to: &str, authority: &str) -> Option<String> {
+    let to = to.trim().to_ascii_lowercase();
+    let authority = authority.to_ascii_lowercase();
+    let (name, domain) = to.split_once('.')?;
+    let (_, old_domain) = authority.split_once('.')?;
+    let named = !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (named && domain == old_domain && to != authority).then_some(to)
+}
+
+/// `urls` with the `lunadesk://` address of `old` (an authority) replaced by
+/// that of `new`; whether any was.
+pub(crate) fn renamed(urls: &mut [&mut String], old: &str, new: &str) -> bool {
+    let mut any = false;
+    for url in urls.iter_mut() {
+        if authority(url).is_some_and(|a| a.eq_ignore_ascii_case(old)) {
+            **url = format!("{SCHEME}{new}");
+            any = true;
+        }
+    }
+    any
+}
+
 /// A WebSocket as a stream of bytes: each write is one binary message, and
 /// the binary messages received are read in order.
 pub(crate) struct WsBytes<S> {
@@ -275,6 +313,34 @@ mod tests {
             joined_through(&mut servers, &mut cert, Some(&bad));
             assert_eq!((servers.len(), cert), (1, None), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_renamed_workspace_is_followed_within_its_domain_only() {
+        assert_eq!(moved_within("shop.lunadesk.link", "calm-lake-1.lunadesk.link").as_deref(), Some("shop.lunadesk.link"));
+        assert_eq!(moved_within("Shop.localhost:8788", "a.localhost:8788").as_deref(), Some("shop.localhost:8788"));
+        for (to, from) in [
+            ("shop.evil.example", "a.lunadesk.link"),
+            ("shop.lunadesk.link:444", "a.lunadesk.link"),
+            ("shop.localhost:8789", "a.localhost:8788"),
+            ("a.lunadesk.link", "a.lunadesk.link"),
+            ("x.y.lunadesk.link", "a.lunadesk.link"),
+            ("sh_op.lunadesk.link", "a.lunadesk.link"),
+            (".lunadesk.link", "a.lunadesk.link"),
+            ("lunadesk.link", "a.lunadesk.link"),
+            ("shop.lunadesk.link/x", "a.lunadesk.link"),
+            ("", "a.lunadesk.link"),
+        ] {
+            assert_eq!(moved_within(to, from), None, "{to} from {from}");
+        }
+    }
+
+    #[test]
+    fn the_saved_addresses_follow_the_new_name() {
+        let (mut first, mut second, mut third) = ("lunadesk://Old.lunadesk.link".to_string(), "wss://192.168.1.5:8443".to_string(), "wss://old.lunadesk.link".to_string());
+        assert!(renamed(&mut [&mut first, &mut second, &mut third], "old.lunadesk.link", "shop.lunadesk.link"));
+        assert_eq!((first.as_str(), second.as_str(), third.as_str()), ("lunadesk://shop.lunadesk.link", "wss://192.168.1.5:8443", "wss://old.lunadesk.link"));
+        assert!(!renamed(&mut [&mut second], "old.lunadesk.link", "shop.lunadesk.link"));
     }
 
     #[tokio::test]

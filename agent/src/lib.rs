@@ -1938,7 +1938,7 @@ async fn server_stream(
 /// WebSocket to the workspace's address, and inside it TLS with the server
 /// itself, accepted only with the pinned certificate.
 async fn through_lunadesk(
-    config: &AgentConfig,
+    config: &mut AgentConfig,
     authority: &str,
     host: &str,
     tcp: tokio::net::TcpStream,
@@ -1952,9 +1952,28 @@ async fn through_lunadesk(
         )
         .into());
     }
-    let (ws, _) = tokio_tungstenite::client_async_tls(lunadesk::raw_url(authority), tcp)
-        .await
-        .map_err(|e| anyhow::anyhow!("Lunadesk does not carry the connection to {}: {}", authority, e))?;
+    let configured = authority;
+    let mut moved: Option<String> = None;
+    let ws = match tokio_tungstenite::client_async_tls(lunadesk::raw_url(authority), tcp).await {
+        Ok((ws, _)) => ws,
+        // The workspace was renamed: its new address, once. Who answers
+        // there must still show the pinned certificate (below).
+        Err(e) => match lunadesk::moved_to(&e, authority) {
+            Some(to) => {
+                let tcp = dial_server(&format!("{}{}", lunadesk::SCHEME, to), std::time::Duration::from_secs(15)).await?;
+                let _ = tcp.set_nodelay(true);
+                let (ws, _) = tokio_tungstenite::client_async_tls(lunadesk::raw_url(&to), tcp)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Lunadesk does not carry the connection to {} (the new address of {}): {}", to, authority, e))?;
+                moved = Some(to);
+                ws
+            }
+            None => return Err(anyhow::anyhow!("Lunadesk does not carry the connection to {}: {}", authority, e).into()),
+        },
+    };
+    let authority = moved.as_deref().unwrap_or(authority);
+    let moved_host = moved.as_deref().map(|to| to.rsplit_once(':').map_or(to, |(h, _)| h).to_string());
+    let host = moved_host.as_deref().unwrap_or(host);
     let verifier = Arc::new(server_tls::RecordingVerifier::new());
     let tls_config = server_tls::client_config(verifier.clone())?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
@@ -1974,6 +1993,21 @@ async fn through_lunadesk(
             fingerprint
         )
         .into());
+    }
+    // It is the server, under its new name: that is its address from now on.
+    if let Some(to) = moved.as_deref() {
+        info!("The server's address at Lunadesk changed from {} to {}: saved", configured, to);
+        let mut others: Vec<&mut String> = config.server_urls.iter_mut().collect();
+        others.push(&mut config.server_url);
+        lunadesk::renamed(&mut others, configured, to);
+        let (old, new) = (configured.to_string(), to.to_string());
+        if let Err(e) = crate::pairing::update_config_file(crate::pairing::config_path(), config, move |c| {
+            let mut urls: Vec<&mut String> = c.server_urls.iter_mut().collect();
+            urls.push(&mut c.server_url);
+            lunadesk::renamed(&mut urls, &old, &new);
+        }) {
+            warn!("Could not save the server's new address: {}", e);
+        }
     }
     Ok(Box::new(stream))
 }
