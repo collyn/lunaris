@@ -38,11 +38,21 @@ Unicode true
 !define MUI_ABORTWARNING
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
-!define MUI_FINISHPAGE_TEXT "Lunaris Agent is installed and runs as the $\"Lunaris Agent$\" Windows service (it starts at boot).$\r$\n$\r$\nJoin a Lunaris server with the install command shown on the server's web page (Computers, Add), or from an elevated prompt: lunaris-agent.exe --system --enroll --server <address> (install token in LUNARIS_INSTALL_TOKEN), then restart the service.$\r$\n$\r$\nlunaris-agent.exe --system status shows its state. Settings, log: %ProgramData%\Lunaris."
+; What the last page says: set in .onInit, and after joining a server.
+!define MUI_FINISHPAGE_TEXT "$FinishText"
+
+; A copy downloaded with a server's "Add computer" link (server/src/install/
+; add_link.rs) carries a join code after its own data: then the agent joins
+; that server at the end of the install, and the pages that ask what to
+; install and where are skipped (the defaults).
+Var HasCode
+Var FinishText
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWithCode
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWithCode
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -51,6 +61,44 @@ Unicode true
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Vietnamese"
+
+LangString FinishPlain ${LANG_ENGLISH} "Lunaris Agent is installed and runs as the $\"Lunaris Agent$\" Windows service (it starts at boot).$\r$\n$\r$\nTo join a Lunaris server: open Lunaris Agent from the Start menu and sign in or paste a join code, or download the installer again with the server's $\"Add computer$\" link.$\r$\n$\r$\nSettings, log: %ProgramData%\Lunaris."
+LangString FinishPlain ${LANG_VIETNAMESE} "Lunaris Agent đã được cài và chạy như dịch vụ Windows $\"Lunaris Agent$\" (tự chạy khi bật máy).$\r$\n$\r$\nĐể nối vào một máy chủ Lunaris: mở Lunaris Agent trong menu Start rồi đăng nhập hoặc dán mã tham gia, hoặc tải lại bộ cài bằng link $\"Thêm máy tính$\" của máy chủ.$\r$\n$\r$\nThiết lập, nhật ký: %ProgramData%\Lunaris."
+LangString FinishJoined ${LANG_ENGLISH} "All done. This computer has joined the Lunaris server and shows up there in a moment.$\r$\n$\r$\nLunaris Agent starts by itself with Windows. Its icon in the tray shows who is connected."
+LangString FinishJoined ${LANG_VIETNAMESE} "Xong. Máy này đã được nối vào máy chủ Lunaris và sẽ hiện ra ở đó trong giây lát.$\r$\n$\r$\nLunaris Agent tự chạy cùng Windows. Biểu tượng của nó ở khay hệ thống cho biết ai đang kết nối."
+LangString FinishJoinFailed ${LANG_ENGLISH} "Lunaris Agent is installed, but this computer could not join the server. The link may have expired: ask for a new one and run the new installer."
+LangString FinishJoinFailed ${LANG_VIETNAMESE} "Đã cài Lunaris Agent nhưng máy này chưa nối được vào máy chủ. Có thể link đã hết hạn: hãy xin link mới và chạy lại bộ cài mới."
+LangString JoiningServer ${LANG_ENGLISH} "Joining the Lunaris server..."
+LangString JoiningServer ${LANG_VIETNAMESE} "Đang nối vào máy chủ Lunaris..."
+LangString JoinFailed ${LANG_ENGLISH} "This computer could not join the Lunaris server:"
+LangString JoinFailed ${LANG_VIETNAMESE} "Máy này chưa nối được vào máy chủ Lunaris:"
+
+Function .onInit
+  StrCpy $FinishText "$(FinishPlain)"
+  ; The join code, if any, is in the last few kB: a line that starts with
+  ; the mark (FileRead stops at line ends and NUL bytes).
+  StrCpy $HasCode 0
+  ClearErrors
+  FileOpen $0 "$EXEPATH" r
+  IfErrors code_done
+  FileSeek $0 -4096 END
+  code_loop:
+    ClearErrors
+    FileRead $0 $1 1024
+    IfErrors code_close
+    StrCpy $2 $1 14
+    StrCmp $2 "#LUNARIS-JOIN " 0 code_loop
+    StrCpy $HasCode 1
+  code_close:
+  FileClose $0
+  code_done:
+FunctionEnd
+
+Function SkipWithCode
+  StrCmp $HasCode 1 0 +2
+    Abort
+FunctionEnd
 
 
 ; The agent's Windows service (LunarisAgentService, `--install-service`, see
@@ -304,6 +352,28 @@ Section "-Service and records"
     nsExec::Exec 'net start LunarisAgentService'
     Pop $0
   svc_done:
+
+  ; Downloaded with an "Add computer" link: the agent joins that server
+  ; (`--join @<this installer>`, exit code 4: no code here after all) and the
+  ; service starts again with it.
+  StrCmp $HasCode 1 0 join_done
+    DetailPrint "$(JoiningServer)"
+    nsExec::ExecToStack '"$INSTDIR\${EXE}" --system --join "@$EXEPATH"'
+    Pop $0
+    Pop $1
+    DetailPrint "$1"
+    StrCmp $0 0 join_ok
+    StrCmp $0 4 join_done
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(JoinFailed)$\r$\n$\r$\n$1" /SD IDOK
+      StrCpy $FinishText "$(FinishJoinFailed)"
+      Goto join_done
+    join_ok:
+      nsExec::Exec 'net stop LunarisAgentService'
+      Pop $0
+      nsExec::Exec 'net start LunarisAgentService'
+      Pop $0
+      StrCpy $FinishText "$(FinishJoined)"
+  join_done:
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.

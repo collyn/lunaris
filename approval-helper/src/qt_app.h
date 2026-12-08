@@ -38,5 +38,8 @@ void manage_update_start();
 QString manage_update_state();
 void manage_update_seen();
 void manage_relaunch();
+// Who is connected (JSON, "" while not known) and disconnecting one.
+QString manage_people();
+void manage_disconnect(const QString &id);
 
 #endif

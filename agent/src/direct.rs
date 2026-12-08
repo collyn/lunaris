@@ -609,6 +609,7 @@ impl Kinds {
         match kind {
             Kind::Control => 1,
             Kind::Files => 2,
+            Kind::Check => 4,
         }
     }
     fn has(self, kind: Kind) -> bool {

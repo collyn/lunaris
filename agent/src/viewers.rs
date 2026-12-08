@@ -2,26 +2,34 @@
 //! `run_session_logic`), for the approval helper's tray: its icon is marked
 //! and the person here is told while anyone watches. The helper asks for it
 //! (`approval_channel::VIEWERS_READY_LINE`) and gets who is there now, then
-//! every change.
+//! every change. The person here can disconnect one of them from the
+//! helper's window ([`disconnect`]): the session logic ends that session.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use approval_channel::Viewers;
+use approval_channel::{Viewer, Viewers};
+use tokio::sync::mpsc;
 
 type Sink = Arc<dyn Fn(Viewers) + Send + Sync>;
 
-/// (the client's connection id, its name as shown), in the order they came.
-static VIEWERS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// Who watches, in the order they came: connection id, name, since.
+static VIEWERS: Mutex<Vec<Viewer>> = Mutex::new(Vec::new());
 static SINK: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
 static TOKEN: AtomicU64 = AtomicU64::new(0);
+/// Where disconnections go: the session logic running now.
+static DISCONNECT: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn snapshot(viewers: &[(String, String)]) -> Viewers {
-    Viewers { names: viewers.iter().map(|(_, name)| name.clone()).collect() }
+fn snapshot(viewers: &[Viewer]) -> Viewers {
+    Viewers { names: viewers.iter().map(|v| v.name.clone()).collect(), people: Some(viewers.to_vec()) }
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Tells the helper, if one listens. Outside the list's lock: a sink only
@@ -40,8 +48,8 @@ pub fn joined(client: &str, name: Option<&str>) {
     let name = name.map(crate::direct::clean_name).unwrap_or_default();
     let now = {
         let mut viewers = lock(&VIEWERS);
-        viewers.retain(|(id, _)| id != client);
-        viewers.push((client.to_string(), name));
+        viewers.retain(|v| v.id != client);
+        viewers.push(Viewer { id: client.to_string(), name, since: now_s() });
         snapshot(&viewers)
     };
     publish(now);
@@ -52,7 +60,7 @@ pub fn left(client: &str) {
     let now = {
         let mut viewers = lock(&VIEWERS);
         let before = viewers.len();
-        viewers.retain(|(id, _)| id != client);
+        viewers.retain(|v| v.id != client);
         if viewers.len() == before {
             return;
         }
@@ -71,6 +79,26 @@ pub fn attach(sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
     token
 }
 
+/// The session logic takes disconnections from now on: what the person
+/// here asks ([`disconnect`]) arrives on the receiver.
+pub fn disconnections() -> mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    *lock(&DISCONNECT) = Some(tx);
+    rx
+}
+
+/// The person here disconnects client `client` (one of those listed); a
+/// client not listed is not touched.
+pub fn disconnect(client: &str) {
+    if !lock(&VIEWERS).iter().any(|v| v.id == client) {
+        tracing::warn!("Disconnect asked for {}, which is not connected", client);
+        return;
+    }
+    if let Some(tx) = lock(&DISCONNECT).as_ref() {
+        let _ = tx.send(client.to_string());
+    }
+}
+
 /// The helper of `token` went away (unless another one attached since).
 pub fn detach(token: u64) {
     let mut sink = lock(&SINK);
@@ -83,12 +111,22 @@ pub fn detach(token: u64) {
 mod tests {
     use super::*;
 
+    /// The list is one for the agent: its tests take turns.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_helper_is_told_who_is_there_and_each_change() {
+        let _turn = lock(&ONE_AT_A_TIME);
         let seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
         joined("t-c1", Some("alice\u{202e}"));
         let s = seen.clone();
-        let token = attach(Box::new(move |v| s.lock().unwrap().push(v.names)));
+        let token = attach(Box::new(move |v| {
+            // The people are the names with their connections.
+            let people = v.people.clone().unwrap();
+            assert_eq!(people.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), v.names);
+            assert!(people.iter().all(|p| p.id.starts_with("t-") && p.since > 1_700_000_000));
+            s.lock().unwrap().push(v.names)
+        }));
         joined("t-c2", None);
         // The same client again (a new session of it) is still one viewer.
         joined("t-c1", Some("alice"));
@@ -116,5 +154,17 @@ mod tests {
         detach(newer);
         left("t-c3");
         assert_eq!(seen.lock().unwrap().last().unwrap(), &vec!["bob".to_string()]);
+    }
+
+    #[test]
+    fn only_a_listed_viewer_is_disconnected() {
+        let _turn = lock(&ONE_AT_A_TIME);
+        let mut asked = disconnections();
+        joined("d-c1", Some("carol"));
+        disconnect("d-unknown");
+        disconnect("d-c1");
+        assert_eq!(asked.try_recv().ok().as_deref(), Some("d-c1"));
+        assert!(asked.try_recv().is_err());
+        left("d-c1");
     }
 }

@@ -10,6 +10,8 @@ export interface CreatedInstallToken extends InstallToken {
   token: string;
   /** How the command fetches the script (null: an older server). */
   install: InstallFetch | null;
+  /** The "Add computer" link's code (`/a/<code>`; servers from 0.9.8). */
+  addCode?: string;
 }
 
 export interface CreateInstallTokenRequest {
@@ -74,7 +76,7 @@ export const installTokensApi = (apiBase: string, authToken: string) => {
       });
       if (!res.ok) throw await failure(res, 'Could not create the install token');
       const data = await res.json();
-      return { ...normalize(data), token: String(data.token ?? ''), install: parseInstallFetch(data.install) };
+      return { ...normalize(data), token: String(data.token ?? ''), install: parseInstallFetch(data.install), addCode: typeof data.add_code === 'string' && /^[0-9A-Z-]{6,16}$/.test(data.add_code) ? data.add_code : undefined };
     },
     async revoke(id: string): Promise<void> {
       const res = await fetch(`${url}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: auth });
@@ -97,7 +99,7 @@ export const installTokensApi = (apiBase: string, authToken: string) => {
       const res = await fetch(`${url}/${encodeURIComponent(id)}/command`, { method: renew ? 'POST' : 'GET', headers: auth, cache: 'no-store' });
       if (!res.ok) throw await failure(res, 'Could not read the install token');
       const data = await res.json();
-      return { ...normalize(data), token: String(data.token ?? ''), install: parseInstallFetch(data.install) };
+      return { ...normalize(data), token: String(data.token ?? ''), install: parseInstallFetch(data.install), addCode: typeof data.add_code === 'string' && /^[0-9A-Z-]{6,16}$/.test(data.add_code) ? data.add_code : undefined };
     },
     /** Removed from the list for good (DELETE .../{id}/forget). */
     async forget(id: string, withComputers = false): Promise<void> {

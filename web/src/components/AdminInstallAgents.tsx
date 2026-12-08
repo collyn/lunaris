@@ -17,6 +17,7 @@ import {
   type TokenStatus,
 } from '../installCommand';
 import { installTokensApi, type CreatedInstallToken } from '../installTokensApi';
+import { OsIcon } from './OsIcon';
 
 interface AdminInstallAgentsProps {
   token: string;
@@ -58,6 +59,9 @@ const copyText = async (text: string): Promise<boolean> => {
     return false;
   }
 };
+
+/** The label of the tokens "Add computer" makes by itself. */
+export const AUTO_TOKEN_LABEL = 'Add computer';
 
 const locale = () => (getLang() === 'vi' ? 'vi-VN' : undefined);
 
@@ -135,7 +139,6 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   const [source, setSource] = useState<'new' | 'existing'>('new');
   const [pickedId, setPickedId] = useState('');
   const [madeNow, setMadeNow] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
   // Revoke or delete (asked first), and extend (with how long).
   const [pendingDelete, setPendingDelete] = useState<InstallToken | null>(null);
   // "Also remove the computers that joined with it" (off unless chosen).
@@ -167,8 +170,8 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   // "Add computer" dialog it is below the fold).
   const revealRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (created) revealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [created]);
+    if (created && view !== 'create') revealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [created, view]);
   const [os, setOs] = useState<InstallOs>(() =>
     navigator.userAgent.includes('Windows') ? 'windows' : navigator.userAgent.includes('Mac OS') ? 'macos' : 'linux');
   const [computerName, setComputerName] = useState('');
@@ -206,6 +209,22 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
 
   const maxUses = parseMaxUses(maxUsesText);
 
+  // "Add computer" asks nothing: a token is made for it (or the one it made
+  // before and nobody used yet is taken again) and its command shown at
+  // once. Another token, a label or a limit: under "More options".
+  const quick = view === 'create';
+  const autoStarted = useRef(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!quick || loading || listError || autoStarted.current || created) return;
+    autoStarted.current = true;
+    const reuse = tokens.find(x => x.label === AUTO_TOKEN_LABEL && x.uses === 0 && x.has_command && tokenStatus(x, Date.now()) === 'active');
+    (reuse ? api.command(reuse.id) : api.create({ label: AUTO_TOKEN_LABEL, valid_hours: 24, max_uses: 1 })).then(
+      (tok) => { setMadeNow(!reuse); setCreated(tok); if (!reuse) load(); },
+      (err) => setAutoError(err instanceof Error ? t(err.message) : t('Connection error')),
+    );
+  }, [quick, loading, listError, created, tokens, api, load]);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -242,21 +261,6 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
     } catch (err) {
       setPendingRenew(null);
       setCommandError(err instanceof Error ? t(err.message) : t('Connection error'));
-    }
-  };
-
-  /** "Cancel" on a token just made: it is deleted. */
-  const cancelCreated = async () => {
-    if (!created) return;
-    setCancelling(true);
-    try {
-      await api.forget(created.id);
-      setCreated(null);
-      load();
-    } catch (err) {
-      setCreateError(err instanceof Error ? t(err.message) : t('Connection error'));
-    } finally {
-      setCancelling(false);
     }
   };
 
@@ -320,12 +324,213 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
     ? `$env:LUNARIS_INSTALL_TOKEN=${psQuote(created.token)}; powershell -ExecutionPolicy Bypass -File .\\agent.ps1${computerName.trim() ? ` -Name ${psQuote(computerName.trim())}` : ''}`
     : '';
 
+  // In "Add computer": the link (servers from 0.9.8), from an address other
+  // computers can reach when this page was opened on the server itself.
+  const linkMode = quick && !!created?.addCode;
+  const loopbackHost = (o: string) => /^https?:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(o);
+  const linkOrigin = !loopbackHost(origin) ? origin
+    : created?.install?.others?.origins.find(o => !loopbackHost(o))
+      ?? (created?.install?.scriptOrigin && !loopbackHost(created.install.scriptOrigin) ? created.install.scriptOrigin : origin);
+  const linkLoopback = loopbackHost(linkOrigin);
+  const addLink = created?.addCode ? `${linkOrigin.replace(/\/+$/, '')}/a/${created.addCode}` : '';
+  // How many computers the link adds: another choice makes a new link (the
+  // one shown before goes when nobody used it).
+  const [relinking, setRelinking] = useState(false);
+  const changeLinkMax = async (max: number | null) => {
+    if (!created || created.max_uses === max || relinking) return;
+    setRelinking(true);
+    setAutoError(null);
+    const old = created;
+    try {
+      const tok = await api.create({ label: AUTO_TOKEN_LABEL, valid_hours: 24, max_uses: max });
+      setMadeNow(true);
+      setCreated(tok);
+      const oldUses = tokens.find(x => x.id === old.id)?.uses ?? old.uses;
+      if (old.label === AUTO_TOKEN_LABEL && oldUses === 0) await api.forget(old.id).catch(() => {});
+      load();
+    } catch (err) {
+      setAutoError(err instanceof Error ? t(err.message) : t('Connection error'));
+    } finally {
+      setRelinking(false);
+    }
+  };
+  // Who joined with it: looked at every few seconds while it is shown.
+  const joinedHere = (created && tokens.find(x => x.id === created.id)?.computers) || [];
+  useEffect(() => {
+    if (!linkMode) return;
+    const id = window.setInterval(() => { load(); }, 3000);
+    return () => window.clearInterval(id);
+  }, [linkMode, load]);
+
   // The command: in place while a token is made, in a window from the list.
   const revealShell = (node: React.ReactNode) => view === 'tokens' ? (
     <div className="host-confirm-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setCreated(null); }}>
       <div className="install-command-window install-embedded" role="dialog" aria-modal="true" aria-labelledby="install-reveal-title">{node}</div>
     </div>
   ) : node;
+  const revealSection = created ? (
+        <section ref={revealRef} className="install-card install-reveal" aria-labelledby="install-reveal-title">
+          <div className="install-reveal-head">
+            <h2 className="install-card-title" id="install-reveal-title">
+              {quick && created.label === AUTO_TOKEN_LABEL ? t('Run this on the computer to add')
+                : view === 'tokens' || !madeNow
+                ? (created.label ? t('Command of install token "%1"', created.label) : t('Command of the install token'))
+                : (created.label ? t('Install token "%1" created', created.label) : t('Install token created'))}
+            </h2>
+            {!quick && <div className="install-reveal-buttons">
+              <button type="button" className="btn-secondary install-done" onClick={() => setCreated(null)}>{view === 'tokens' ? t('Close') : t('Done')}</button>
+            </div>}
+          </div>
+          {view === 'tokens' && (
+            <div className="install-segmented install-extend-choices" role="radiogroup" aria-label={t('How to add it')}>
+              <button type="button" role="radio" aria-checked={!listEnroll} className={!listEnroll ? 'active' : ''} onClick={() => setListEnroll(false)}>{t('Install the agent there')}</button>
+              <button type="button" role="radio" aria-checked={listEnroll} className={listEnroll ? 'active' : ''} onClick={() => setListEnroll(true)}>{t('It has the agent: join it to this server')}</button>
+            </div>
+          )}
+
+          {!quick && <div className="install-warning" role="note">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+            <span>{t('Anyone who has this token can add computers to this server until it expires or is revoked. Its command can be shown again on the Install tokens page.')}</span>
+          </div>}
+
+          {!quick && <div className="install-join">
+            <h4 className="install-join-title">{t('Join code')}</h4>
+            <p className="install-hint">{t('For a computer that already has the Lunaris agent (downloaded and installed by hand): click its tray icon, choose "Join a server" and paste this code. Nothing else is needed: the code holds this server\'s addresses, its certificate and the token.')}</p>
+            <div className="install-command">
+              <code>{code}</code>
+              <CopyButton text={code} label={t('Copy code')} />
+            </div>
+            <p className="install-note">{t('Without a tray icon (no desktop): run lunaris-agent --join followed by the code (with --system for the system service, as root or administrator).')}</p>
+            <h4 className="install-join-title">{t('Or with one command')}</h4>
+          </div>}
+
+          {enroll ? (
+            <>
+              <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
+                {([['windows', 'Windows'], ['macos', 'macOS'], ['linux-desktop', 'Linux (desktop)'], ['linux-headless', 'Linux (no desktop)']] as [EnrollKind, string][]).map(([kind, name]) => (
+                  <button key={kind} type="button" role="tab" aria-selected={enrollKind === kind} className={enrollKind === kind ? 'active' : ''} onClick={() => setEnrollKind(kind)}>
+                    <OsIcon os={kind === 'windows' ? 'windows' : kind === 'macos' ? 'macos' : 'linux'} />{t(name)}
+                  </button>
+                ))}
+              </div>
+              <p className="install-hint">
+                {enrollKind === 'windows'
+                  ? t('Paste into PowerShell opened as Administrator on that computer:')
+                  : enrollKind === 'linux-desktop' || enrollKind === 'macos'
+                    ? t('Paste into a terminal on that computer, as the person who uses its desktop (no sudo):')
+                    : t('Paste into a terminal on that computer (needs sudo):')}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
+                {(['linux', 'windows', 'macos'] as InstallOs[]).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    role="tab"
+                    aria-selected={os === o}
+                    className={os === o ? 'active' : ''}
+                    onClick={() => setOs(o)}
+                  >
+                    <OsIcon os={o} />{o === 'linux' ? 'Linux' : o === 'macos' ? 'macOS' : 'Windows'}
+                  </button>
+                ))}
+              </div>
+
+              <p className="install-hint">
+                {os === 'linux'
+                  ? t('Paste into a terminal on each computer (needs sudo):')
+                  : os === 'macos'
+                    ? t('Paste into Terminal on each Mac, as the person who uses it (no sudo):')
+                    : t('Paste into PowerShell opened as Administrator on each computer:')}
+              </p>
+            </>
+          )}
+          <div className="install-command">
+            <code>{command}</code>
+            <CopyButton text={command} label={t('Copy command')} />
+          </div>
+          {quick && <p className="install-hint">{t('It installs the Lunaris agent, joins it to this server, and the computer shows up in the list by itself.')}</p>}
+
+          <div className="install-options">
+            {!quick && <div className="form-group">
+              <label htmlFor="install-name">{t('Computer name (optional)')}</label>
+              <input
+                id="install-name"
+                type="text"
+                maxLength={64}
+                value={computerName}
+                onChange={(e) => setComputerName(e.target.value)}
+                placeholder={t('Leave empty to use the hostname')}
+              />
+              <small className="install-small">{t('For installing many computers, leave this empty: each agent uses its own hostname.')}</small>
+            </div>}
+            {/* Only HTTPS has a certificate to skip; a pinned one needs no option. */}
+            {!enroll && overHttps && !pinned && (
+              <label className="admin-toggle-label install-toggle">
+                <input type="checkbox" checked={insecure} onChange={(e) => setInsecure(e.target.checked)} />
+                <span>{t('Self-signed certificate')}</span>
+              </label>
+            )}
+          </div>
+
+          {enroll && (
+            <p className="install-note">
+              {t('Nothing is downloaded or installed: the agent there is told this server\'s address and joins it with the token. An agent that was on another server leaves it.')}
+              {created.install?.certSha256 ? ` ${t('It accepts only this server\'s certificate.')}` : ''}
+            </p>
+          )}
+          {created.install?.others && (
+            <p className="install-note">
+              {t('This one command works on every network this server is on: it tries %1 and uses the first that answers.', [scriptOrigin, ...created.install.others.origins].map(o => o.replace(/^https:\/\//, '')).join(', '))}
+              {enroll ? ` ${t('The agent there must be version 0.9.6 or later for that.')}` : ''}
+            </p>
+          )}
+          {enroll && !overHttps && (
+            <p className="install-note">{t('This server has no HTTPS: the agent connects unprotected. Turn HTTPS on (LUNARIS_HTTPS_PORT) for anything but a network you trust.')}</p>
+          )}
+          {!enroll && pinned && (
+            <p className="install-note">{t('The command downloads the script over HTTPS from %1 and accepts only this server\'s certificate, even though it is self-signed.', scriptOrigin)}</p>
+          )}
+          {!enroll && !overHttps && (
+            <div className="install-warning" role="note">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span>{t('This server has no HTTPS: the script is downloaded unprotected and runs as administrator, so anyone on the network could change it. Turn HTTPS on (LUNARIS_HTTPS_PORT) or use this only on a network you trust.')}</span>
+            </div>
+          )}
+          {!enroll && !pinned && overHttps && insecure && os === 'linux' && (
+            <p className="install-note">{t('Adds -k to curl so the script can be downloaded from a server whose certificate is not trusted. Use it only on a network you trust.')}</p>
+          )}
+          {!enroll && !pinned && overHttps && insecure && os === 'windows' && (
+            <div className="install-note">
+              <p>{t('PowerShell on Windows cannot skip the certificate check for this download. Give the server a trusted certificate (for example from Let\'s Encrypt), or add its certificate to "Trusted Root Certification Authorities" on each computer.')}</p>
+              <p>{t('Or download %1 in a browser, then run this as Administrator in the folder where it was saved:', installScriptUrl('windows', scriptOrigin))}</p>
+              <div className="install-command small">
+                <code>{localPsCommand}</code>
+                <CopyButton text={localPsCommand} label={t('Copy command')} />
+              </div>
+            </div>
+          )}
+          {quick && (
+            <div className="install-join install-join-after">
+              <h4 className="install-join-title">{t('The Lunaris agent is there already?')}</h4>
+              <p className="install-hint">{t('Open its window (the Lunaris icon in the tray), choose "Join code", paste this code and press Join:')}</p>
+              <div className="install-command">
+                <code>{code}</code>
+                <CopyButton text={code} label={t('Copy code')} />
+              </div>
+              <p className="install-note">{t('Without a tray icon (no desktop): run lunaris-agent --join followed by the code (with --system for the system service, as root or administrator).')}</p>
+            </div>
+          )}
+        </section>
+  ) : null;
 
   return (
     <div className={embedded ? 'install-page install-embedded' : 'admin-page-container install-page'}>
@@ -338,7 +543,70 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
         </div>
       )}
 
-      {view === 'create' && (() => {
+      {quick && !created && (
+        autoError || listError ? (
+          <div className="install-error" role="alert">{autoError || listError}</div>
+        ) : (
+          <div className="loading-card"><div className="tech-loader"></div><div>{t('Preparing the command…')}</div></div>
+        )
+      )}
+      {linkMode && created && (
+        <section className="install-card add-link-card" aria-labelledby="add-link-title">
+          <h2 className="install-card-title" id="add-link-title">{t('Send this link to the person at the computer to add')}</h2>
+          <p className="install-hint">{t('Or open it on that computer yourself. The page there gives the installer: run it, and the computer shows up here. Nothing to type.')}</p>
+          <div className="add-link-count">
+            <span id="add-link-count-label">{t('Computers this link can add')}</span>
+            <div className="install-segmented" role="radiogroup" aria-labelledby="add-link-count-label">
+              {([1, 5, 10, null] as (number | null)[]).map((max) => (
+                <button key={String(max)} type="button" role="radio" aria-checked={created.max_uses === max}
+                  className={created.max_uses === max ? 'active' : ''} disabled={relinking} onClick={() => changeLinkMax(max)}>
+                  {max === null ? t('No limit') : String(max)}
+                </button>
+              ))}
+            </div>
+          </div>
+          {autoError && <div className="install-error" role="alert">{autoError}</div>}
+          <div className="install-command add-link">
+            <code>{addLink}</code>
+            <CopyButton text={addLink} label={t('Copy link')} />
+          </div>
+          {linkLoopback && <p className="install-note">{t('This page was opened on the server itself: the link uses that address, which other computers cannot reach. Open this page by the server\'s network address for a link to send.')}</p>}
+          <p className={`add-link-wait${joinedHere.length > 0 ? ' done' : ''}`} role="status">
+            {joinedHere.length === 0
+              ? t('Waiting for the new computer…')
+              : created.max_uses !== null && created.max_uses > 1
+                ? t('Added %1 of %2: %3', joinedHere.length, created.max_uses, joinedHere.map(c => c.name).join(', '))
+                : t('Added: %1', joinedHere.map(c => c.name).join(', '))}
+          </p>
+          <p className="install-note">
+            {created.max_uses === 1 ? t('The link adds one computer and works for 24 hours.')
+              : created.max_uses === null ? t('The link adds any number of computers for 24 hours: send it only to people you trust.')
+              : t('The link adds up to %1 computers and works for 24 hours.', created.max_uses)}{' '}
+            {t('On Windows the installer does everything; on a Mac or Linux the page says what to do.')}
+          </p>
+        </section>
+      )}
+      {created && (linkMode ? (
+        <details className="install-more install-other-ways">
+          <summary>{t('Other ways: install command, join code')}</summary>
+          {revealSection}
+        </details>
+      ) : revealShell(revealSection))}
+
+      {quick && (
+        <details className="install-more">
+          <summary>{t('More options')}</summary>
+          <div className="form-group">
+            <label htmlFor="install-name">{t('Computer name (optional)')}</label>
+            <input id="install-name" type="text" maxLength={64} value={computerName}
+              onChange={(e) => setComputerName(e.target.value)} placeholder={t('Leave empty to use the hostname')} />
+            <small className="install-small">{t('For installing many computers, leave this empty: each agent uses its own hostname.')}</small>
+          </div>
+          {created && created.label === AUTO_TOKEN_LABEL && (
+            <p className="install-note">{t('The link, the command and the code hold an install token made for this: whoever has one of them can add computers to this server within 24 hours (as many as chosen). To stop that sooner, revoke it on the Install tokens page.')}</p>
+          )}
+          <h4 className="install-join-title">{t('Use another install token')}</h4>
+      {(() => {
         const usable = tokens.filter(x => tokenStatus(x, now) === 'active');
         const picked = usable.find(x => x.id === pickedId) ?? usable[0];
         return (
@@ -380,8 +648,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
           </>
         );
       })()}
-
-      {view === 'create' && source === 'new' && (
+      {source === 'new' && (
       <form className="install-card install-form" onSubmit={handleCreate}>
         <h2 className="install-card-title">{t('New install token')}</h2>
         <div className="install-form-grid">
@@ -434,169 +701,13 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
         {createError && <div className="install-error" role="alert">{createError}</div>}
       </form>
       )}
-
-      {created && revealShell(
-        <section ref={revealRef} className="install-card install-reveal" aria-labelledby="install-reveal-title">
-          <div className="install-reveal-head">
-            <h2 className="install-card-title" id="install-reveal-title">
-              {view === 'tokens' || !madeNow
-                ? (created.label ? t('Command of install token "%1"', created.label) : t('Command of the install token'))
-                : (created.label ? t('Install token "%1" created', created.label) : t('Install token created'))}
-            </h2>
-            <div className="install-reveal-buttons">
-              {view === 'create' && madeNow && (
-                <button type="button" className="install-revoke-btn" disabled={cancelling} onClick={cancelCreated}
-                  title={t('Deletes this token: nobody can join with it')}>
-                  {cancelling ? t('Deleting...') : t('Cancel and delete it')}
-                </button>
-              )}
-              <button type="button" className="btn-secondary install-done" onClick={() => setCreated(null)}>{view === 'tokens' ? t('Close') : t('Done')}</button>
-            </div>
-          </div>
-          {view === 'tokens' && (
-            <div className="install-segmented install-extend-choices" role="radiogroup" aria-label={t('How to add it')}>
-              <button type="button" role="radio" aria-checked={!listEnroll} className={!listEnroll ? 'active' : ''} onClick={() => setListEnroll(false)}>{t('Install the agent there')}</button>
-              <button type="button" role="radio" aria-checked={listEnroll} className={listEnroll ? 'active' : ''} onClick={() => setListEnroll(true)}>{t('It has the agent: join it to this server')}</button>
-            </div>
-          )}
-
-          <div className="install-warning" role="note">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-              <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
-            </svg>
-            <span>{t('Anyone who has this token can add computers to this server until it expires or is revoked. Its command can be shown again on the Install tokens page.')}</span>
-          </div>
-
-          <div className="install-join">
-            <h4 className="install-join-title">{t('Join code')}</h4>
-            <p className="install-hint">{t('For a computer that already has the Lunaris agent (downloaded and installed by hand): click its tray icon, choose "Join a server" and paste this code. Nothing else is needed: the code holds this server\'s addresses, its certificate and the token.')}</p>
-            <div className="install-command">
-              <code>{code}</code>
-              <CopyButton text={code} label={t('Copy code')} />
-            </div>
-            <p className="install-note">{t('Without a tray icon (no desktop): run lunaris-agent --join followed by the code (with --system for the system service, as root or administrator).')}</p>
-            <h4 className="install-join-title">{t('Or with one command')}</h4>
-          </div>
-
-          {enroll ? (
-            <>
-              <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
-                {([['windows', 'Windows'], ['macos', 'macOS'], ['linux-desktop', 'Linux (desktop)'], ['linux-headless', 'Linux (no desktop)']] as [EnrollKind, string][]).map(([kind, name]) => (
-                  <button key={kind} type="button" role="tab" aria-selected={enrollKind === kind} className={enrollKind === kind ? 'active' : ''} onClick={() => setEnrollKind(kind)}>
-                    {t(name)}
-                  </button>
-                ))}
-              </div>
-              <p className="install-hint">
-                {enrollKind === 'windows'
-                  ? t('Paste into PowerShell opened as Administrator on that computer:')
-                  : enrollKind === 'linux-desktop' || enrollKind === 'macos'
-                    ? t('Paste into a terminal on that computer, as the person who uses its desktop (no sudo):')
-                    : t('Paste into a terminal on that computer (needs sudo):')}
-              </p>
-            </>
-          ) : (
-            <>
-              <div className="install-os-tabs" role="tablist" aria-label={t('Operating system')}>
-                {(['linux', 'windows', 'macos'] as InstallOs[]).map((o) => (
-                  <button
-                    key={o}
-                    type="button"
-                    role="tab"
-                    aria-selected={os === o}
-                    className={os === o ? 'active' : ''}
-                    onClick={() => setOs(o)}
-                  >
-                    {o === 'linux' ? 'Linux' : o === 'macos' ? 'macOS' : 'Windows'}
-                  </button>
-                ))}
-              </div>
-
-              <p className="install-hint">
-                {os === 'linux'
-                  ? t('Paste into a terminal on each computer (needs sudo):')
-                  : os === 'macos'
-                    ? t('Paste into Terminal on each Mac, as the person who uses it (no sudo):')
-                    : t('Paste into PowerShell opened as Administrator on each computer:')}
-              </p>
-            </>
-          )}
-          <div className="install-command">
-            <code>{command}</code>
-            <CopyButton text={command} label={t('Copy command')} />
-          </div>
-
-          <div className="install-options">
-            <div className="form-group">
-              <label htmlFor="install-name">{t('Computer name (optional)')}</label>
-              <input
-                id="install-name"
-                type="text"
-                maxLength={64}
-                value={computerName}
-                onChange={(e) => setComputerName(e.target.value)}
-                placeholder={t('Leave empty to use the hostname')}
-              />
-              <small className="install-small">{t('For installing many computers, leave this empty: each agent uses its own hostname.')}</small>
-            </div>
-            {/* Only HTTPS has a certificate to skip; a pinned one needs no option. */}
-            {!enroll && overHttps && !pinned && (
-              <label className="admin-toggle-label install-toggle">
-                <input type="checkbox" checked={insecure} onChange={(e) => setInsecure(e.target.checked)} />
-                <span>{t('Self-signed certificate')}</span>
-              </label>
-            )}
-          </div>
-
-          {enroll && (
-            <p className="install-note">
-              {t('Nothing is downloaded or installed: the agent there is told this server\'s address and joins it with the token. An agent that was on another server leaves it.')}
-              {created.install?.certSha256 ? ` ${t('It accepts only this server\'s certificate.')}` : ''}
-            </p>
-          )}
-          {created.install?.others && (
-            <p className="install-note">
-              {t('This one command works on every network this server is on: it tries %1 and uses the first that answers.', [scriptOrigin, ...created.install.others.origins].map(o => o.replace(/^https:\/\//, '')).join(', '))}
-              {enroll ? ` ${t('The agent there must be version 0.9.6 or later for that.')}` : ''}
-            </p>
-          )}
-          {enroll && !overHttps && (
-            <p className="install-note">{t('This server has no HTTPS: the agent connects unprotected. Turn HTTPS on (LUNARIS_HTTPS_PORT) for anything but a network you trust.')}</p>
-          )}
-          {!enroll && pinned && (
-            <p className="install-note">{t('The command downloads the script over HTTPS from %1 and accepts only this server\'s certificate, even though it is self-signed.', scriptOrigin)}</p>
-          )}
-          {!enroll && !overHttps && (
-            <div className="install-warning" role="note">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                <line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" />
-              </svg>
-              <span>{t('This server has no HTTPS: the script is downloaded unprotected and runs as administrator, so anyone on the network could change it. Turn HTTPS on (LUNARIS_HTTPS_PORT) or use this only on a network you trust.')}</span>
-            </div>
-          )}
-          {!enroll && !pinned && overHttps && insecure && os === 'linux' && (
-            <p className="install-note">{t('Adds -k to curl so the script can be downloaded from a server whose certificate is not trusted. Use it only on a network you trust.')}</p>
-          )}
-          {!enroll && !pinned && overHttps && insecure && os === 'windows' && (
-            <div className="install-note">
-              <p>{t('PowerShell on Windows cannot skip the certificate check for this download. Give the server a trusted certificate (for example from Let\'s Encrypt), or add its certificate to "Trusted Root Certification Authorities" on each computer.')}</p>
-              <p>{t('Or download %1 in a browser, then run this as Administrator in the folder where it was saved:', installScriptUrl('windows', scriptOrigin))}</p>
-              <div className="install-command small">
-                <code>{localPsCommand}</code>
-                <CopyButton text={localPsCommand} label={t('Copy command')} />
-              </div>
-            </div>
-          )}
-        </section>,
-      )}
-
       {view === 'create' && onManageTokens && (
         <p className="install-manage">
           {tokens.length > 0 ? t('%1 install token(s) exist.', tokens.length) : ''}{' '}
           <button type="button" className="link-btn" onClick={onManageTokens}>{t('Manage install tokens')}</button>
         </p>
+      )}
+        </details>
       )}
 
       {view === 'tokens' && commandError && <div className="install-error" role="alert">{commandError}</div>}

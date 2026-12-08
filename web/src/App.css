@@ -6077,3 +6077,33 @@ select option:disabled { color: var(--text-subtle); }
 /* Add computer: the join code above the commands. */
 .install-join { display: flex; flex-direction: column; gap: 0.5rem; }
 .install-join-title { margin: 0.25rem 0 0; font-size: 14px; font-weight: 600; }
+
+/* "Check the connection" of a computer (ConnectionCheckDialog.tsx). */
+.connection-check-icon.good { color: var(--success); background: rgb(34 197 94 / 0.1); border-color: rgb(34 197 94 / 0.3); }
+.connection-check-icon.fair { color: var(--warning); background: rgb(245 158 11 / 0.1); border-color: rgb(245 158 11 / 0.3); }
+.connection-check-icon.poor,
+.connection-check-icon.failed { color: var(--danger); background: rgb(239 68 68 / 0.1); border-color: rgb(239 68 68 / 0.3); }
+.host-confirm-content p.connection-check-summary { color: var(--text-strong); font-weight: 600; margin: 0.25rem 0 0.5rem; }
+.connection-check-lines dd.connection-check-good { color: var(--success); }
+.connection-check-lines dd.connection-check-fair { color: var(--warning); }
+.connection-check-lines dd.connection-check-poor,
+.connection-check-lines dd.connection-check-failed { color: var(--danger); }
+.connection-check-card .connection-check-note { color: var(--text-muted); font-size: 0.8rem; }
+
+/* "Add computer": the command first; the rest folded away. */
+.install-join-after { margin-top: 0.5rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
+.install-more { border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 0.9rem; }
+.install-more > summary { cursor: pointer; color: var(--text-muted); font-size: 0.9rem; font-weight: 600; }
+.install-more[open] > summary { margin-bottom: 0.75rem; }
+.install-more > * + * { margin-top: 0.75rem; }
+.lunaris-way-switch { align-self: flex-start; margin-top: 0.25rem; font-size: 0.85rem; }
+.add-link-card .add-link code { font-size: 15px; }
+.add-link-wait { margin: 0; display: flex; align-items: center; gap: 0.5rem; color: var(--text-muted); font-weight: 600; }
+.add-link-wait::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--warning, #f59e0b); animation: add-link-pulse 1.4s ease-in-out infinite; }
+.add-link-wait.done { color: var(--success, #16a34a); }
+.add-link-wait.done::before { background: var(--success, #16a34a); animation: none; }
+@keyframes add-link-pulse { 50% { opacity: 0.3; } }
+.add-link-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; font-size: 0.9rem; color: var(--text-muted); }
+.add-link-count .install-segmented { flex: 0 1 auto; }
+.add-link-count .install-segmented button { min-width: 3rem; }
+.install-os-tabs .os-icon { margin-right: 0.4rem; vertical-align: -2px; }

@@ -39,6 +39,8 @@ pub mod qobject {
         fn manage_update_state() -> QString;
         fn manage_update_seen();
         fn manage_relaunch();
+        fn manage_people() -> QString;
+        fn manage_disconnect(id: &QString);
     }
 
     unsafe extern "RustQt" {
@@ -103,6 +105,13 @@ pub mod qobject {
         fn update_seen(self: &ApprovalBridge);
         #[qinvokable]
         fn relaunch(self: &ApprovalBridge);
+
+        // Who is connected to this computer now (JSON, empty while the
+        // agent does not say), and disconnecting one of them.
+        #[qinvokable]
+        fn people(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn disconnect_viewer(self: &ApprovalBridge, id: &QString);
     }
 }
 
@@ -176,5 +185,11 @@ impl qobject::ApprovalBridge {
     }
     pub fn relaunch(&self) {
         qobject::manage_relaunch()
+    }
+    pub fn people(&self) -> QString {
+        qobject::manage_people()
+    }
+    pub fn disconnect_viewer(&self, id: &QString) {
+        qobject::manage_disconnect(id)
     }
 }

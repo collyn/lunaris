@@ -78,6 +78,30 @@ pub extern "C" fn lunaris_helper_viewers() -> *mut std::os::raw::c_char {
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
+/// Who is connected, with the connection ids the window disconnects, as
+/// JSON (`pending::people_json`), a string to give back to
+/// [`lunaris_helper_string_free`]; null while the agent does not say.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_people() -> *mut std::os::raw::c_char {
+    crate::pending::people_json()
+        .and_then(|json| std::ffi::CString::new(json).ok())
+        .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// The person here disconnects the session of connection `id`.
+///
+/// # Safety
+/// `id` must be null or a zero-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn lunaris_helper_disconnect(id: *const std::os::raw::c_char) {
+    if id.is_null() {
+        return;
+    }
+    if let Ok(id) = std::ffi::CStr::from_ptr(id).to_str() {
+        crate::pending::disconnect(id);
+    }
+}
+
 /// Frees a string of [`lunaris_helper_chat_take`] or [`lunaris_helper_viewers`].
 ///
 /// # Safety

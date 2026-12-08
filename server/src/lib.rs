@@ -515,6 +515,9 @@ pub(crate) async fn run_server(
         .route("/install/agent.sh", get(install::agent_sh))
         .route("/install/agent.ps1", get(install::agent_ps1))
         .route("/install/agent-macos.sh", get(install::agent_macos_sh))
+        // "Add computer" as one link (install/add_link.rs).
+        .route("/a/{code}", get(install::add_link::page_handler))
+        .route("/a/{code}/{file}", get(install::add_link::installer_handler))
         .route("/ws/agent", get(agent_ws_handler))
         .route("/ws/client", get(client_ws_handler));
 

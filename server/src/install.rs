@@ -30,6 +30,7 @@ use tracing::{error, info};
 use crate::{auth::AdminUser, security, signaling::SignalingState};
 
 mod sums;
+pub mod add_link;
 
 /// Prefix of install tokens (easy to recognise in logs and leaks).
 pub const TOKEN_PREFIX: &str = "lit_";
@@ -135,6 +136,8 @@ pub async fn create_token(
     state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::INSTALL_TOKEN_CREATED, None, serde_json::json!({ "token_id": id, "label": label }));
     let mut body = token_json(row);
     // (Shown again only through `token_command`.)
+    // The "Add computer" link (add_link.rs) of this token.
+    body["add_code"] = add_link::code_of(&token).into();
     body["token"] = serde_json::Value::String(token);
     body["has_command"] = true.into();
     body["computers"] = serde_json::json!([]);
@@ -279,6 +282,7 @@ pub async fn token_command(
         .map_err(db_error)?;
     info!("Admin {} was shown the command of install token {}", admin.username, id);
     let mut body = token_json(row);
+    body["add_code"] = add_link::code_of(&token).into();
     body["token"] = serde_json::Value::String(token);
     let (via_tls, peer) = request_origin(&extensions);
     let own = own_tls_pins();

@@ -25,6 +25,7 @@ mod buffer;
 mod build_info;
 pub mod direct;
 mod files;
+mod probe;
 mod game_mouse;
 mod gamepad;
 mod hub;
@@ -477,8 +478,18 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
             line
         } else if let Some(file) = code.trim().strip_prefix('@') {
             // From a file (the tray on Windows, where the agent is run as
-            // administrator and has no standard input).
-            std::fs::read_to_string(file).map_err(|e| format!("cannot read the join code from {file}: {e}"))?
+            // administrator and has no standard input), or from the end of
+            // an installer downloaded with a server's "Add computer" link
+            // (the Windows installer runs `--join @<itself>`): exit code 4
+            // when that one carries none.
+            let bytes = std::fs::read(file).map_err(|e| format!("cannot read the join code from {file}: {e}"))?;
+            match JoinCode::in_file(&bytes) {
+                Some(code) => code,
+                None => {
+                    eprintln!("{file} carries no join code");
+                    std::process::exit(4);
+                }
+            }
         } else {
             code
         };
@@ -812,6 +823,25 @@ struct JoinCode {
 
 impl JoinCode {
     const PREFIX: &'static str = "LJ1.";
+    /// What precedes the code at the end of an installer (the server's
+    /// install/add_link.rs).
+    const TRAILER_MARK: &'static [u8] = b"#LUNARIS-JOIN ";
+
+    /// The code a file holds: all of it (a text file), or the last line
+    /// after [`Self::TRAILER_MARK`] in its last 64 KiB (an installer).
+    fn in_file(bytes: &[u8]) -> Option<String> {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            if text.trim_start().starts_with(Self::PREFIX) {
+                return Some(text.to_string());
+            }
+        }
+        let tail = &bytes[bytes.len().saturating_sub(64 << 10)..];
+        let at = tail.windows(Self::TRAILER_MARK.len()).rposition(|w| w == Self::TRAILER_MARK)?;
+        let rest = &tail[at + Self::TRAILER_MARK.len()..];
+        let end = rest.iter().position(|b| *b == b'\r' || *b == b'\n').unwrap_or(rest.len());
+        let code = std::str::from_utf8(&rest[..end]).ok()?.trim();
+        code.starts_with(Self::PREFIX).then(|| code.to_string())
+    }
 
     fn parse(code: &str) -> Result<Self, String> {
         use base64::Engine;
@@ -1649,6 +1679,13 @@ impl ServerGate {
             let _ = self.inbound_tx.send(sig);
             return;
         }
+        if let SignalingMessage::IncomingProbe { .. } = sig {
+            // A connection check shows and changes nothing (probe.rs): it is
+            // not asked about, and its answer and candidates pass.
+            self.accepted.lock().unwrap().insert((client, approval::Kind::Check));
+            let _ = self.inbound_tx.send(sig);
+            return;
+        }
         let kind = approval::kind_of(&sig);
         let pass = {
             let accepted = self.accepted.lock().unwrap();
@@ -2201,8 +2238,31 @@ async fn run_session_logic(
     // beside the stream.
     let mut file_sessions: std::collections::HashMap<String, Arc<dyn PeerConnection>> =
         std::collections::HashMap::new();
+    // Sessions the person here disconnects (the helper's window, viewers.rs).
+    let mut disconnections = crate::viewers::disconnections();
 
-    while let Some(sig) = inbound.recv().await {
+    loop {
+        let sig = tokio::select! {
+            sig = inbound.recv() => match sig {
+                Some(sig) => sig,
+                None => break,
+            },
+            Some(client) = disconnections.recv() => {
+                // Its stream ends (and its file session, if any); the client
+                // is told, as when the computer stops the stream.
+                if close_stream(&mut sessions, &client).await {
+                    info!("The person at this computer disconnected {}", client);
+                    if source_client.as_deref() == Some(client.as_str()) {
+                        source_client = None;
+                    }
+                    if let Some(pc) = file_sessions.remove(&client) {
+                        let _ = pc.close().await;
+                    }
+                    let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: client }));
+                }
+                continue;
+            }
+        };
         // Answers, candidates and ends of file sessions go to them.
         let sig = match sig {
             SignalingMessage::IncomingFileSession { client_id, ref source_id, .. }
@@ -2246,6 +2306,33 @@ async fn run_session_logic(
                         error!("Could not start a file session: {:?}", e);
                         let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::Error {
                             message: format!("Could not start file transfer: {}", e),
+                        }));
+                    }
+                }
+                continue;
+            }
+            // A connection check (probe.rs): kept with the file sessions,
+            // whose answers, candidates and ends are routed the same way.
+            SignalingMessage::IncomingProbe { client_id, ice_servers } => {
+                if let Some(old) = file_sessions.remove(&client_id) {
+                    let _ = old.close().await;
+                }
+                match probe::start(client_id.clone(), agent_tx.clone(), ice_servers).await {
+                    Ok((pc, sdp)) => {
+                        file_sessions.insert(client_id.clone(), pc);
+                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::Sdp {
+                            target_id: client_id,
+                            sdp: RtcSessionDescription { ty: RtcSdpType::Offer, sdp },
+                            ice_servers: None,
+                            webtransport_port: None,
+                            webtransport_cert_hash: None,
+                            webtransport_token: None,
+                        }));
+                    }
+                    Err(e) => {
+                        error!("Could not start a connection check: {:?}", e);
+                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::Error {
+                            message: format!("Could not start the connection check: {}", e),
                         }));
                     }
                 }
@@ -2946,6 +3033,12 @@ mod enroll_tests {
         assert_eq!(JoinCode::parse(&format!("  {a}\n {b}\r\n")).unwrap(), want);
         // Without a certificate (a server behind a reverse proxy).
         assert_eq!(JoinCode::parse(&make(r#"{"s":["https://lunaris.example.com"],"t":"lit_x"}"#)).unwrap().cert_sha256, None);
+        // At the end of an installer, after binary data; a file with none.
+        let mut installer = b"MZ\x90\x00\r\n\x00binary #LUNARIS-JOIN not this".to_vec();
+        installer.extend_from_slice(format!("\r\n#LUNARIS-JOIN {code}\r\n").as_bytes());
+        assert_eq!(JoinCode::in_file(&installer).as_deref(), Some(code.as_str()));
+        assert_eq!(JoinCode::in_file(format!("{code}\n").as_bytes()).as_deref(), Some(format!("{code}\n").as_str()));
+        assert_eq!(JoinCode::in_file(b"MZ\x90\x00 just an installer"), None);
         for bad in ["", "lit_0123456789abcdef", "LJ1.", "LJ1.!!!", &make("{}"), &make(r#"{"s":[],"t":"lit_x"}"#), &make(r#"{"s":["a,b"],"t":"lit_x"}"#), "LJ2.e30"] {
             assert!(JoinCode::parse(bad).is_err(), "{bad}");
         }
@@ -3261,6 +3354,26 @@ mod server_gate_tests {
         gate.pass(SignalingMessage::EndSession { target_id: "g2".into() });
         assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::EndSession { .. })));
         assert!(!gate.asking.lock().unwrap().keys().any(|(c, _)| c == "g2"));
+    }
+
+    /// A connection check is not asked about where sessions are: it passes,
+    /// and so do its answer and candidates; it grants nothing else.
+    #[tokio::test]
+    async fn a_connection_check_is_not_asked_about() {
+        let (gate, _answer, mut server_rx, mut inbound_rx) = gate_with_answer();
+        gate.pass(SignalingMessage::IncomingProbe { client_id: "p1".into(), ice_servers: None });
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::IncomingProbe { .. })));
+        gate.pass(answer_msg("p1"));
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::IceCandidate { .. })));
+        assert!(server_rx.try_recv().is_err(), "nobody was asked");
+        // A session of the same client is asked about all the same.
+        gate.pass(session("p1"));
+        assert!(matches!(server_rx.try_recv(), Ok(AgentMessage::Signaling(SignalingMessage::AccessRequest { .. }))));
+        assert!(inbound_rx.try_recv().is_err());
+        // Its end forgets the check.
+        gate.pass(SignalingMessage::EndSession { target_id: "p1".into() });
+        assert!(matches!(inbound_rx.try_recv(), Ok(SignalingMessage::EndSession { .. })));
+        assert!(!gate.accepted.lock().unwrap().iter().any(|(c, _)| c == "p1"));
     }
 
     #[tokio::test]

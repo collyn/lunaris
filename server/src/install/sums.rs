@@ -154,7 +154,7 @@ fn split_url(url: &str) -> Result<(String, String), String> {
     Ok((host, path.to_string()))
 }
 
-async fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
+pub(super) async fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let (host, path) = split_url(&url)?;

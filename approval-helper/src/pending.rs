@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question, Viewers};
+use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question, Viewer, Viewers};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The questions waiting for an answer, oldest first.
@@ -24,6 +24,9 @@ const CHAT_KEEP: usize = 500;
 /// Who is connected to this computer, as the agent last said (None: it did
 /// not say, or nobody is).
 static VIEWERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The same with connection ids, from an agent that takes disconnections
+/// (None: no agent, or an older one; empty: nobody is connected).
+static PEOPLE: Mutex<Option<Vec<Viewer>>> = Mutex::new(None);
 
 /// The agent said what the tray offers. One that passes on the chat, or
 /// says who is connected, is told that this helper shows it.
@@ -47,7 +50,28 @@ pub fn chat_available() -> bool {
 
 /// The agent said who is connected now.
 pub fn on_viewers(viewers: Viewers) {
+    *PEOPLE.lock().unwrap_or_else(|e| e.into_inner()) = viewers.people;
     *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(viewers.names).filter(|names| !names.is_empty());
+}
+
+/// Who is connected, for the management window, as JSON:
+/// `[{"id":"…","name":"…","since":1765000000}]`; None while the agent does
+/// not say it (none connected, or one before 0.9.8: nobody can be
+/// disconnected from here).
+pub fn people_json() -> Option<String> {
+    PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| serde_json::to_string(p).ok())
+}
+
+/// The person here disconnects the session of connection `id` (only one
+/// the agent listed, of an agent that takes it).
+pub fn disconnect(id: &str) {
+    let listed = PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.iter().any(|v| v.id == id));
+    if !listed {
+        return;
+    }
+    if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = remote.send(HelperRequest::Disconnect(id.to_string()));
+    }
 }
 
 /// The names of who is connected now, one per session (an empty name: not
@@ -141,6 +165,7 @@ pub fn set_remote(remote: Option<UnboundedSender<HelperRequest>>) {
         *INFO.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // Without an agent nobody is known to be connected.
         *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *PEOPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = remote;
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -186,11 +211,20 @@ mod tests {
         // ... and that it shows who is connected.
         assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));
         assert_eq!(viewers(), None);
-        on_viewers(Viewers { names: vec!["alice".into(), String::new()] });
+        on_viewers(Viewers { names: vec!["alice".into(), String::new()], people: None });
         assert_eq!(viewers(), Some(vec!["alice".to_string(), String::new()]));
+        // An older agent: nobody can be disconnected from here.
+        assert_eq!(people_json(), None);
+        disconnect("c1");
         on_viewers(Viewers::default());
         assert_eq!(viewers(), None);
-        on_viewers(Viewers { names: vec!["bob".into()] });
+        // A new agent lists its sessions; only a listed one is disconnected.
+        let bob = Viewer { id: "c2".into(), name: "bob".into(), since: 1_765_000_000 };
+        on_viewers(Viewers { names: vec!["bob".into()], people: Some(vec![bob]) });
+        assert_eq!(people_json().as_deref(), Some(r#"[{"id":"c2","name":"bob","since":1765000000}]"#));
+        disconnect("c9");
+        disconnect("c2");
+        assert_eq!(rx.recv().await, Some(HelperRequest::Disconnect("c2".into())));
         assert!(chat_available());
         assert_eq!(take_chat_json(), None);
         on_chat(ChatEntry { id: "m1".into(), text: "hi".into(), from: "alice".into(), sent_at: 3, ..Default::default() });
@@ -206,6 +240,7 @@ mod tests {
         assert_eq!(web_url(), None);
         assert!(!chat_available());
         assert_eq!(viewers(), None, "nobody is known to be connected without an agent");
+        assert_eq!(people_json(), None);
         answer(7, true);
         assert!(rx.recv().await.is_none());
     }

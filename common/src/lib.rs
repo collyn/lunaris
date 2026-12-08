@@ -702,6 +702,20 @@ pub enum SignalingMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<String>,
     },
+    /// Client: a connection check with `host_id` (agent/src/probe.rs): a
+    /// WebRTC connection of its own, set up like a file session's, whose
+    /// `probe` channel the agent echoes. Nothing is shown or changed, so the
+    /// person at the computer is not asked. Sent on its own signaling
+    /// connection; agents before 0.9.8 do not answer it.
+    RequestProbe {
+        host_id: String,
+    },
+    /// Server -> agent: a client wants a connection check.
+    IncomingProbe {
+        client_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ice_servers: Option<Vec<RtcIceServer>>,
+    },
     /// Server/hub -> agent: a client wants a file-transfer connection.
     IncomingFileSession {
         client_id: String,

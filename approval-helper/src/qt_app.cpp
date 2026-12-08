@@ -70,6 +70,8 @@ char *lunaris_helper_chat_take();
 void lunaris_helper_string_free(char *s);
 void lunaris_helper_chat_send(const char *text, const char *file_path);
 char *lunaris_helper_viewers();
+char *lunaris_helper_people();
+void lunaris_helper_disconnect(const char *id);
 }
 
 namespace {
@@ -846,4 +848,22 @@ void manage_relaunch() {
         g_lock->unlock();
     QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
     QApplication::quit();
+}
+
+// ---- Who is connected, for the management window ----
+
+// JSON of `pending::people_json` ("" while the agent does not say: no
+// agent, or one before 0.9.8).
+QString manage_people() {
+    char *raw = lunaris_helper_people();
+    if (!raw)
+        return QString();
+    const QString json = QString::fromUtf8(raw);
+    lunaris_helper_string_free(raw);
+    return json;
+}
+
+void manage_disconnect(const QString &id) {
+    const QByteArray utf8 = id.toUtf8();
+    lunaris_helper_disconnect(utf8.constData());
 }

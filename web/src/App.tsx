@@ -38,6 +38,8 @@ import { typeLogo } from './typeLogos';
 import { UpdateBanner, useServerUpdate } from './components/UpdateBanner';
 import { BrandMark } from './components/BrandMark';
 import AgentUpdateDialog from './components/AgentUpdateDialog';
+import ConnectionCheckDialog from './components/ConnectionCheckDialog';
+import { agentAnswersCheck } from './connectionCheck';
 import { agentUpdateState, installKindLabel, type AgentBuild } from './agentUpdate';
 import { gameMouseInfo } from './gameMouse';
 import { parseInstallFetch, type InstallFetch } from './installCommand';
@@ -75,6 +77,8 @@ interface Host {
 
 /** Its agent takes invite links' guests (server/src/invites.rs). */
 const takesGuests = (host: Host) => host.agent?.guests === true && !host.gateway && !host.address;
+/** The connection check (connectionCheck.ts): an agent of its own, through this server. */
+const checksConnection = (host: Host) => !host.gateway && !host.address && agentAnswersCheck(host.agent?.version);
 
 /** One field of a connector's form ("kind": text, port, secret, or choice:
  *  one of `options`). */
@@ -173,6 +177,7 @@ const ICON_STAR = cardIcon(<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.
 const ICON_UPDATE = cardIcon(<><path d="M12 19V5" /><polyline points="5 12 12 5 19 12" /></>);
 const ICON_MORE = cardIcon(<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>);
 const ICON_INVITE = cardIcon(<><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>);
+const ICON_PULSE = cardIcon(<path d="M2 12h3l3-8 4 16 3-8h7" />);
 const ICON_KEY = cardIcon(<><circle cx="7.5" cy="15.5" r="4.5" /><path d="M10.7 12.3 21 2M16 7l3 3M18 5l2 2" /></>);
 const ICON_INFO = cardIcon(<><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></>, 18);
 
@@ -932,7 +937,7 @@ function App() {
   // A Lunaris computer is added by installing the agent there (an install
   // token and one command; administrators) or, when it already runs one, by
   // its address. One dialog for both (it used to be a page of its own too).
-  const [lunarisWay, setLunarisWay] = useState<'install' | 'enroll' | 'address'>('install');
+  const [lunarisWay, setLunarisWay] = useState<'install' | 'address'>('install');
   // Simple mode: the dialog shows the one usual way until "Other ways" is chosen.
   const [addOther, setAddOther] = useState(false);
   const [sourceName, setSourceName] = useState('');
@@ -1037,6 +1042,7 @@ function App() {
   const [menuCard, setMenuCard] = useState<string | null>(null);
   // The invite links dialog of a computer.
   const [inviteHost, setInviteHost] = useState<Host | null>(null);
+  const [checkHost, setCheckHost] = useState<Host | null>(null);
   // The lunaris:// link that was just opened: followed until the desktop app
   // takes it, or it is clear that none did (AppLinkDialog).
   const [appLink, setAppLink] = useState<{ ticket: string; name: string; retry?: () => void } | null>(null);
@@ -1107,9 +1113,7 @@ function App() {
     id: '',
     name: 'Lunaris',
     note: userRole === 'admin' && lunarisWay === 'install'
-      ? 'Install lunaris-agent on that computer with one command: it connects to this server by itself and shows up in the list.'
-      : userRole === 'admin' && lunarisWay === 'enroll'
-      ? 'That computer already has lunaris-agent: one command there joins it to this server (it leaves the server it was on). Its settings stay.'
+      ? 'Send a link to the person at that computer: they open it, run the installer, and the computer shows up in the list.'
       : 'The server connects to lunaris-agent on that computer (direct access on). `lunaris-agent status --show-password` there shows its addresses and password.',
   }]).concat(connectorTypes.map(c => ({ id: c.id, name: c.name, note: c.note || '' })));
   const dialogType = dialogTypes.find(type => type.id === addType);
@@ -2709,6 +2713,17 @@ function App() {
                                       {ICON_UPDATE}
                                     </button>
                                   )}
+                                  {isOnline && host && checksConnection(host) && (
+                                    <button
+                                      type="button"
+                                      className="host-action-btn"
+                                      title={t('Check the connection')}
+                                      aria-label={t('Check the connection')}
+                                      onClick={() => setCheckHost(host)}
+                                    >
+                                      {ICON_PULSE}
+                                    </button>
+                                  )}
                                   {host && userRole === 'admin' && takesGuests(host) && (
                                     <button
                                       type="button"
@@ -2783,6 +2798,15 @@ function App() {
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); if (host) setFilesHost(host); else if (source) setFilesSource(source); }}>
                                         <span className="card-menu-icon">{ICON_FILES}</span>
                                         <span className="method-option-text"><span className="method-option-name">{t('Send and receive files')}</span></span>
+                                      </button>
+                                    )}
+                                    {isOnline && host && checksConnection(host) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); setCheckHost(host); }}>
+                                        <span className="card-menu-icon">{ICON_PULSE}</span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Check the connection')}</span>
+                                          <span className="method-option-sub">{t('Path, round trip and losses from this device')}</span>
+                                        </span>
                                       </button>
                                     )}
                                     {host && userRole === 'admin' && takesGuests(host) && (
@@ -2960,6 +2984,14 @@ function App() {
           apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
           onRetry={appLink.retry}
           onClose={() => setAppLink(null)}
+        />
+      )}
+      {checkHost && token && (
+        <ConnectionCheckDialog
+          hostId={checkHost.id}
+          name={checkHost.name}
+          wsUrl={`${getBackendProtocol().ws}//${getBackendHost()}/ws/client?token=${encodeURIComponent(token)}`}
+          onClose={() => setCheckHost(null)}
         />
       )}
       {inviteHost && token && (
@@ -3183,33 +3215,16 @@ function App() {
                       )}
                     </p>
                   )}
-                  {!sourceDialog && !addTo && userRole === 'admin' && !simpleAdd && (
-                    <div className="option-cards lunaris-ways" role="radiogroup" aria-label={t('How to add it')}>
-                      <button type="button" role="radio" aria-checked={lunarisWay === 'install'}
-                        className={`option-card${lunarisWay === 'install' ? ' selected' : ''}`} onClick={() => { setLunarisWay('install'); setAddHostError(''); }}>
-                        <span className="option-card-text">
-                          <span className="option-card-name">{t('Install the agent there')}</span>
-                          <span className="option-card-note">{t('A new computer: one command installs and connects it')}</span>
-                        </span>
-                      </button>
-                      <button type="button" role="radio" aria-checked={lunarisWay === 'enroll'}
-                        className={`option-card${lunarisWay === 'enroll' ? ' selected' : ''}`} onClick={() => { setLunarisWay('enroll'); setAddHostError(''); }}>
-                        <span className="option-card-text">
-                          <span className="option-card-name">{t('It has the agent: join it to this server')}</span>
-                          <span className="option-card-note">{t('One command there, nothing is installed again')}</span>
-                        </span>
-                      </button>
-                      <button type="button" role="radio" aria-checked={lunarisWay === 'address'}
-                        className={`option-card${lunarisWay === 'address' ? ' selected' : ''}`} onClick={() => setLunarisWay('address')}>
-                        <span className="option-card-text">
-                          <span className="option-card-name">{t('The server connects to it')}</span>
-                          <span className="option-card-note">{t('By its address and password (direct access on)')}</span>
-                        </span>
-                      </button>
-                    </div>
-                  )}
                   {installWay && (
-                    <AdminInstallAgents key={lunarisWay} token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded enroll={lunarisWay === 'enroll'} view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} />
+                    <AdminInstallAgents token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} />
+                  )}
+                  {/* Rarely wanted: the server reaching an agent by its
+                      address (direct access on there). */}
+                  {!sourceDialog && !addTo && userRole === 'admin' && !simpleAdd && (
+                    <button type="button" className="link-btn lunaris-way-switch"
+                      onClick={() => { setLunarisWay(lunarisWay === 'address' ? 'install' : 'address'); setAddHostError(''); }}>
+                      {lunarisWay === 'address' ? t('Back: install the agent with one command') : t('Or let this server connect to it by its address and password')}
+                    </button>
                   )}
                   {simpleAdd && (
                     <button type="button" className="simple-add-other" onClick={() => setAddOther(true)}>

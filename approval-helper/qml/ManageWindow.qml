@@ -65,6 +65,16 @@ Window {
         "Leave this server?": "Rời máy chủ này?",
         "The server removes this computer from its list and nobody can connect to it through that server any more. To add it again you sign in or use a new join code. The agent's other settings stay.": "Máy chủ sẽ xóa máy này khỏi danh sách và không ai còn kết nối được vào nó qua máy chủ đó. Muốn thêm lại, bạn đăng nhập hoặc dùng mã tham gia mới. Các thiết lập khác của agent được giữ nguyên.",
         "Leave": "Rời",
+        "Connected now": "Đang kết nối",
+        "Nobody is connected to this computer.": "Không ai đang kết nối vào máy này.",
+        "Someone (name not known)": "Một người (không rõ tên)",
+        "just now": "vừa vào",
+        "for %1 min": "đã %1 phút",
+        "for %1 h %2 min": "đã %1 giờ %2 phút",
+        "Disconnect": "Ngắt",
+        "Disconnect now": "Ngắt ngay",
+        "%1 was disconnected. They can connect again: to stop that, change their access on the server's web page.": "Đã ngắt %1. Người đó vẫn kết nối lại được: muốn chặn, hãy đổi quyền truy cập của họ trên trang web của máy chủ.",
+        "Someone": "Một người",
         "This computer is leaving the server.": "Máy này đang rời máy chủ.",
         "Leaving the server…": "Đang rời máy chủ…",
         "Version %1 is available": "Đã có phiên bản %1",
@@ -133,6 +143,32 @@ Window {
     // helper asks GitHub at most every six hours).
     Timer { interval: win.visible ? 1500 : 60000; repeat: true; running: true; triggeredOnStart: false; onTriggered: win.readUpdate() }
     Timer { id: relaunch; interval: 4000; onTriggered: agentBridge.relaunch() }
+
+    // ---- Who is connected now (agents from 0.9.8 say it; none: null) ----
+    property var people: null
+    property string peopleText: ""
+    property string confirmDisconnect: ""
+    // Moves the "for 5 min" texts along.
+    property int tick: 0
+    function readPeople() {
+        var text = agentBridge.people();
+        if (text === peopleText) return;
+        peopleText = text;
+        if (text === "") { people = null; return }
+        try { people = JSON.parse(text) } catch (e) { people = null }
+        // Someone asked about is gone: the question goes with them.
+        if (confirmDisconnect !== "" && !(people || []).some(function (p) { return p.id === confirmDisconnect }))
+            confirmDisconnect = "";
+    }
+    Timer { interval: 1500; repeat: true; running: win.visible; triggeredOnStart: true; onTriggered: win.readPeople() }
+    Timer { interval: 20000; repeat: true; running: win.visible; onTriggered: win.tick++ }
+    function ago(since, tick) {
+        var s = Math.max(0, Math.floor(Date.now() / 1000) - since);
+        if (s < 60) return t("just now");
+        var m = Math.floor(s / 60);
+        if (m < 60) return t("for %1 min").replace("%1", m);
+        return t("for %1 h %2 min").replace("%1", Math.floor(m / 60)).replace("%2", m % 60);
+    }
 
     function refresh() {
         try { status = JSON.parse(agentBridge.agentStatus()) } catch (e) { status = ({}) }
@@ -507,6 +543,40 @@ Window {
                             Btn { label: win.busy ? win.t("Joining…") : win.t("Join"); kind: "primary"
                                 on: !win.busy && code.text.trim() !== ""; onClicked: win.doJoin() }
                         }
+                    }
+                }
+            }
+
+            // Who is connected now, each can be disconnected.
+            Card {
+                visible: win.running && win.people !== null
+                Heading { text: win.t("Connected now") }
+                Text { visible: (win.people || []).length === 0; text: win.t("Nobody is connected to this computer.")
+                    color: Theme.textMuted; font.pixelSize: 12 }
+                Repeater {
+                    model: win.people || []
+                    delegate: RowLayout {
+                        id: person
+                        required property var modelData
+                        readonly property string shownName: modelData.name !== "" ? modelData.name : win.t("Someone (name not known)")
+                        readonly property bool asked: win.confirmDisconnect === modelData.id
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Rectangle { width: 8; height: 8; radius: 4; color: Theme.success; Layout.alignment: Qt.AlignVCenter }
+                        ColumnLayout { Layout.fillWidth: true; spacing: 2
+                            Text { Layout.fillWidth: true; elide: Text.ElideRight; text: person.shownName
+                                color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                            Text { text: win.ago(person.modelData.since, win.tick); color: Theme.textMuted; font.pixelSize: 12 }
+                        }
+                        Btn { visible: person.asked; label: win.t("Cancel"); onClicked: win.confirmDisconnect = "" }
+                        Btn { kind: "danger"; label: person.asked ? win.t("Disconnect now") : win.t("Disconnect")
+                            onClicked: {
+                                if (!person.asked) { win.confirmDisconnect = person.modelData.id; return }
+                                agentBridge.disconnectViewer(person.modelData.id);
+                                win.confirmDisconnect = "";
+                                var name = person.modelData.name !== "" ? person.modelData.name : win.t("Someone");
+                                win.say(win.t("%1 was disconnected. They can connect again: to stop that, change their access on the server's web page.").replace("%1", name), false);
+                            } }
                     }
                 }
             }

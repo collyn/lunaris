@@ -64,6 +64,9 @@ pub enum Kind {
     Control,
     /// Transfer files.
     Files,
+    /// A connection check (probe.rs): an echo, nothing shown or changed.
+    /// Never asked about; it only lets the check's answer and candidates in.
+    Check,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +277,9 @@ impl approval_channel::Answerer for HelperQuestions {
     fn viewers_attach(&self, sink: Box<dyn Fn(approval_channel::Viewers) + Send + Sync>) -> u64 {
         crate::viewers::attach(sink)
     }
+    fn disconnect(&self, id: &str) {
+        crate::viewers::disconnect(id)
+    }
     fn viewers_detach(&self, token: u64) {
         crate::viewers::detach(token)
     }
@@ -421,6 +427,8 @@ async fn ask_within(
         kind: match kind {
             Kind::Control => "control",
             Kind::Files => "files",
+            // Never asked about (the gate lets it through): no words of its own.
+            Kind::Check => "check",
         },
         timeout_s: timeout.as_secs(),
     };

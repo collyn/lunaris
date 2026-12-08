@@ -217,7 +217,7 @@ pub async fn start_for_source(
     offer(pc).await
 }
 
-async fn offer(pc: Arc<dyn PeerConnection>) -> anyhow::Result<(Arc<dyn PeerConnection>, String)> {
+pub(crate) async fn offer(pc: Arc<dyn PeerConnection>) -> anyhow::Result<(Arc<dyn PeerConnection>, String)> {
     let offer = pc.create_offer(None).await?;
     pc.set_local_description(offer.clone()).await?;
     Ok((pc, offer.sdp))
@@ -229,6 +229,34 @@ async fn open_channel(
     agent_tx: &mpsc::UnboundedSender<common::AgentMessage>,
     servers: Option<Vec<common::RtcIceServer>>,
 ) -> anyhow::Result<(Arc<dyn PeerConnection>, Arc<dyn DataChannel>, mpsc::Receiver<RTCDataChannelMessage>)> {
+    let pc = peer(client_id, agent_tx, servers).await?;
+    let channel = pc
+        .create_data_channel("files", Some(RTCDataChannelInit { ordered: true, ..Default::default() }))
+        .await?;
+    // Bounded: a peer sending faster than the disk takes it waits here
+    // instead of filling memory.
+    let (tx, rx) = mpsc::channel::<RTCDataChannelMessage>(QUEUE);
+    let reader = channel.clone();
+    tokio::spawn(async move {
+        while let Some(event) = reader.poll().await {
+            if let DataChannelEvent::OnMessage(msg) = event {
+                if tx.send(msg).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    Ok((pc, channel, rx))
+}
+
+/// A connection to `client_id` set up as a file session's (the connection
+/// check, probe.rs, uses the same): its ICE candidates go out through
+/// `agent_tx`.
+pub(crate) async fn peer(
+    client_id: &str,
+    agent_tx: &mpsc::UnboundedSender<common::AgentMessage>,
+    servers: Option<Vec<common::RtcIceServer>>,
+) -> anyhow::Result<Arc<dyn PeerConnection>> {
     let settings = SettingEngineBuilder::new()
         .with_include_loopback_candidate(true)
         .with_network_types(vec![
@@ -247,24 +275,7 @@ async fn open_channel(
             .build()
             .await?,
     );
-
-    let channel = pc
-        .create_data_channel("files", Some(RTCDataChannelInit { ordered: true, ..Default::default() }))
-        .await?;
-    // Bounded: a peer sending faster than the disk takes it waits here
-    // instead of filling memory.
-    let (tx, rx) = mpsc::channel::<RTCDataChannelMessage>(QUEUE);
-    let reader = channel.clone();
-    tokio::spawn(async move {
-        while let Some(event) = reader.poll().await {
-            if let DataChannelEvent::OnMessage(msg) = event {
-                if tx.send(msg).await.is_err() {
-                    break;
-                }
-            }
-        }
-    });
-    Ok((pc, channel, rx))
+    Ok(pc)
 }
 
 // ---------------------------------------------------------------- requests

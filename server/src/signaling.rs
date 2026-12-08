@@ -1650,6 +1650,36 @@ async fn handle_client_signaling(
                 }
             }
         }
+        // A connection check (agent/src/probe.rs) on its own client
+        // WebSocket: routed as a file session is (its answer, candidates and
+        // end, and its end when the connection or the access goes), but not
+        // written to the audit log: nothing is seen or moved.
+        SignalingMessage::RequestProbe { host_id } => {
+            let agent_tx = state.agents.read().unwrap().get(&host_id).cloned();
+            let Some(agent_tx) = agent_tx else {
+                state.send_to_conn(
+                    conn_id,
+                    ServerToClientMessage::Signaling(SignalingMessage::Error {
+                        message: "No agent connected for this host. Please ensure the agent is running.".to_string(),
+                    }),
+                );
+                return;
+            };
+            info!("Client {} checks its connection with host {}", client_id, host_id);
+            let ice_servers = state.ice_servers_for_agent(&host_id).await;
+            let previous = state.file_sessions.write().unwrap().insert(conn_id.to_string(), host_id.clone());
+            // A file session this connection had ends (on that host or another).
+            state.audit.files_ended(conn_id, crate::audit::reason::SWITCHED);
+            if let Some(previous) = previous {
+                if let Some(tx) = state.agents.read().unwrap().get(&previous) {
+                    let _ = tx.send(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { target_id: conn_id.to_string() }));
+                }
+            }
+            let _ = agent_tx.send(ServerToAgentMessage::Signaling(SignalingMessage::IncomingProbe {
+                client_id: conn_id.to_string(),
+                ice_servers: Some(ice_servers),
+            }));
+        }
         SignalingMessage::EndSession { .. } if state.file_sessions.read().unwrap().contains_key(conn_id) => {
             let host_id = state.file_sessions.write().unwrap().remove(conn_id).unwrap_or_default();
             state.audit.files_ended(conn_id, crate::audit::reason::CLOSED);
@@ -2224,6 +2254,7 @@ fn addressed_host(sig: &SignalingMessage) -> Option<&str> {
     match sig {
         SignalingMessage::RequestSession { host_id, .. }
         | SignalingMessage::RequestFileSession { host_id, .. }
+        | SignalingMessage::RequestProbe { host_id }
         | SignalingMessage::ChatMessage { host_id, .. } => Some(host_id),
         SignalingMessage::Sdp { target_id, .. }
         | SignalingMessage::IceCandidate { target_id, .. }
@@ -2989,6 +3020,64 @@ mod tests {
     /// A file session for one of a host's sources names it to the agent;
     /// clients and agents from before the field mean, and are told, "the
     /// host's own files" exactly as before.
+    #[tokio::test]
+    async fn a_connection_check_reaches_the_agent_for_users_with_access_only() {
+        let state = state().await;
+        for (id, role) in [("a", "admin"), ("b", "user")] {
+            sqlx::query("INSERT INTO users (id, username, password_hash, role, is_active) VALUES (?, ?, 'x', ?, 1)")
+                .bind(id)
+                .bind(id)
+                .bind(role)
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO hosts (id, name, status) VALUES ('h1', 'H1', 'Online')").execute(&state.db).await.unwrap();
+        let (agent_tx, mut agent_rx) = crate::queue::channel::<ServerToAgentMessage>();
+        state.agents.write().unwrap().insert("h1".into(), agent_tx);
+        let mut clients = Vec::new();
+        for (conn, user) in [("c1", "a"), ("c2", "b")] {
+            let (tx, rx) = crate::queue::channel::<ServerToClientMessage>();
+            state.clients.write().unwrap().insert(conn.into(), tx);
+            state.client_connections.write().unwrap().insert(conn.into(), user.into());
+            state.audit.conn_opened(conn, user, None);
+            clients.push(rx);
+        }
+
+        // As it is on the wire.
+        let check: SignalingMessage = serde_json::from_str(r#"{"type":"RequestProbe","payload":{"host_id":"h1"}}"#).unwrap();
+        handle_client_signaling(check.clone(), "a", "c1", state.clone()).await;
+        match agent_rx.rx_try() {
+            Some(ServerToAgentMessage::Signaling(SignalingMessage::IncomingProbe { client_id, ice_servers })) => {
+                assert_eq!(client_id, "c1");
+                assert!(ice_servers.is_some());
+            }
+            _ => panic!("the agent got no IncomingProbe"),
+        }
+        // The agent's offer and candidates reach the client; its end reaches the agent.
+        assert!(state.conn_talks_to("c1", "h1"));
+        assert_eq!(host_status(&state, "h1").await, "Online");
+
+        // Someone without access to the computer: refused, the agent hears nothing.
+        handle_client_signaling(check, "b", "c2", state.clone()).await;
+        assert!(agent_rx.rx_try().is_none());
+        match clients[1].rx_try() {
+            Some(ServerToClientMessage::Signaling(SignalingMessage::Error { message })) => assert!(message.contains("access")),
+            _ => panic!("no refusal"),
+        }
+
+        // The connection goes: the agent ends the check.
+        state.end_connection_sessions("c1");
+        assert!(matches!(agent_rx.rx_try(), Some(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { target_id })) if target_id == "c1"));
+        assert!(!state.conn_talks_to("c1", "h1"));
+
+        // Nothing of it is in the audit log.
+        state.audit.conn_closed("c1");
+        state.audit.flush(&state.db).await;
+        let rows = crate::audit::query(&state.db, &crate::audit::Filter { limit: Some(50), ..Default::default() }, 50).await.unwrap();
+        assert!(rows.iter().all(|r| !r.kind.starts_with("files") && !r.kind.starts_with("session")), "{:?}", rows.iter().map(|r| &r.kind).collect::<Vec<_>>());
+    }
+
     #[tokio::test]
     async fn a_file_session_names_its_source_and_older_peers_still_work() {
         let state = state().await;

@@ -174,6 +174,42 @@ pub struct AgentInfo {
 pub struct Viewers {
     #[serde(default)]
     pub names: Vec<String>,
+    /// The same sessions with their connection ids, which the helper can
+    /// disconnect ([`HelperRequest::Disconnect`]). Agents before 0.9.8 leave
+    /// it out: they take no disconnect line (and would end the channel on
+    /// one), so a helper offers it only when this is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<Viewer>>,
+}
+
+/// One session watching this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// The client's connection id (what [`disconnect_line`] names).
+    pub id: String,
+    /// Who it is, as the server says; empty when not known.
+    #[serde(default)]
+    pub name: String,
+    /// When it came (Unix seconds).
+    #[serde(default)]
+    pub since: u64,
+}
+
+const DISCONNECT_PREFIX: &str = "@lunaris-viewer-disconnect ";
+/// The longest connection id a disconnect line carries.
+const MAX_VIEWER_ID: usize = 200;
+
+/// Disconnect the session of connection `id`, helper to agent.
+pub fn disconnect_line(id: &str) -> String {
+    format!("{DISCONNECT_PREFIX}{id}")
+}
+
+/// The connection id of a line of [`disconnect_line`]; None for anything
+/// else, or an id no connection has (blank, too long, spaces or controls).
+pub fn parse_disconnect_line(line: &str) -> Option<String> {
+    let id = line.trim_end_matches(['\r', '\n']).strip_prefix(DISCONNECT_PREFIX)?;
+    let fine = !id.is_empty() && id.len() <= MAX_VIEWER_ID && !id.chars().any(|c| c.is_whitespace() || c.is_control());
+    fine.then(|| id.to_string())
 }
 
 /// The helper shows who is connected: the agent says so from now on.
@@ -284,6 +320,9 @@ pub enum HelperRequest {
     /// This helper shows who is connected ([`VIEWERS_READY_LINE`]); only to
     /// an agent whose [`AgentInfo::viewers`] is set.
     ViewersReady,
+    /// The person here disconnects the session of this connection id; only
+    /// to an agent whose [`Viewers::people`] came.
+    Disconnect(String),
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -311,6 +350,8 @@ pub trait Answerer: Send + Sync + 'static {
     }
     /// The helper of `viewers_attach`'s `token` went away.
     fn viewers_detach(&self, _token: u64) {}
+    /// The person here disconnects the session of connection `id`.
+    fn disconnect(&self, _id: &str) {}
     /// A helper answers from now on: each question and withdrawal goes to
     /// `sink` (which must not block). Returns what [`Answerer::detach`]
     /// takes.
@@ -408,6 +449,11 @@ where
             }
             if let Some(send) = parse_chat_send_line(&line) {
                 answerer.chat_send(send);
+                continue;
+            }
+            if let Some(id) = parse_disconnect_line(&line) {
+                info!("Approval helper: the person here disconnects {}", id);
+                answerer.disconnect(&id);
                 continue;
             }
             if line.trim() == VIEWERS_READY_LINE {
@@ -517,6 +563,7 @@ where
                 HelperRequest::ChatReady => CHAT_READY_LINE.to_string(),
                 HelperRequest::Chat(send) => chat_send_line(&send),
                 HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
+                HelperRequest::Disconnect(id) => disconnect_line(&id),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1180,6 +1227,7 @@ mod tests {
         chat_sink: Mutex<Option<Box<dyn Fn(ChatEntry) + Send + Sync>>>,
         chat_sent: Mutex<Vec<ChatSend>>,
         viewers_sink: Mutex<Option<Box<dyn Fn(Viewers) + Send + Sync>>>,
+        disconnected: Mutex<Vec<String>>,
     }
 
     impl Questions {
@@ -1226,13 +1274,16 @@ mod tests {
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
-            sink(Viewers { names: vec!["alice".into()] });
+            sink(Viewers { names: vec!["alice".into()], people: None });
             *self.viewers_sink.lock().unwrap() = Some(sink);
             9
         }
         fn viewers_detach(&self, token: u64) {
             assert_eq!(token, 9);
             *self.viewers_sink.lock().unwrap() = None;
+        }
+        fn disconnect(&self, id: &str) {
+            self.disconnected.lock().unwrap().push(id.to_string());
         }
         fn restart(&self) {
             self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -1397,7 +1448,13 @@ mod tests {
         while viewers.lock().unwrap().len() < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(*viewers.lock().unwrap(), vec![Viewers { names: vec!["alice".into()] }, Viewers::default()]);
+        assert_eq!(*viewers.lock().unwrap(), vec![Viewers { names: vec!["alice".into()], people: None }, Viewers::default()]);
+        // The person here disconnects one of them.
+        atx.send(HelperRequest::Disconnect("c-7f3a".into())).unwrap();
+        while questions.disconnected.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*questions.disconnected.lock().unwrap(), vec!["c-7f3a".to_string()]);
 
         // The helper goes away (its answers' sender dropped): detached.
         drop(atx);
@@ -1429,8 +1486,28 @@ mod tests {
             r#"@lunaris-agent-info {"viewers":true}"#
         );
         // Who is connected: its line, and what an older helper would not know.
-        let viewers = Viewers { names: vec!["alice".into(), String::new()] };
+        let viewers = Viewers { names: vec!["alice".into(), String::new()], people: None };
         assert_eq!(viewers_line(&viewers), r#"@lunaris-viewers {"names":["alice",""]}"#);
+        // With the people a new agent sends (an older helper reads the names).
+        let people = Viewers {
+            names: vec!["alice".into()],
+            people: Some(vec![Viewer { id: "c1".into(), name: "alice".into(), since: 1_765_000_000 }]),
+        };
+        assert_eq!(
+            viewers_line(&people),
+            r#"@lunaris-viewers {"names":["alice"],"people":[{"id":"c1","name":"alice","since":1765000000}]}"#
+        );
+        assert_eq!(parse_viewers_line(&viewers_line(&people)), Some(people));
+        // Nobody there, from a new agent: told apart from an old agent.
+        let nobody = Viewers { names: vec![], people: Some(vec![]) };
+        assert_eq!(parse_viewers_line(&viewers_line(&nobody)).unwrap().people, Some(vec![]));
+        // Disconnect lines: only an id a connection can have.
+        assert_eq!(parse_disconnect_line(&disconnect_line("c-7f3a")), Some("c-7f3a".to_string()));
+        assert_eq!(parse_disconnect_line("@lunaris-viewer-disconnect c1\n"), Some("c1".to_string()));
+        assert_eq!(parse_disconnect_line("@lunaris-viewer-disconnect "), None);
+        assert_eq!(parse_disconnect_line("@lunaris-viewer-disconnect a b"), None);
+        assert_eq!(parse_disconnect_line(&disconnect_line(&"x".repeat(201))), None);
+        assert_eq!(parse_disconnect_line(RESTART_LINE), None);
         assert_eq!(parse_viewers_line(&viewers_line(&viewers)), Some(viewers));
         assert_eq!(parse_viewers_line("@lunaris-viewers {}"), Some(Viewers::default()));
         assert_eq!(parse_viewers_line("@lunaris-chat {}"), None);
