@@ -71,8 +71,15 @@ struct Request {
     ip: String,
     ip_key: String,
     agent: String,
+    /// Asked for through the Lunadesk public address: the account must have
+    /// two-step sign-in, like a password sign-in there (lunadesk.rs).
+    public: bool,
     answer: Answer,
 }
+
+/// Said to the approver and to the device when the device asked through the
+/// public address and the account has no two-step sign-in.
+const PUBLIC_NEEDS_MFA: &str = "This device asked through the server's public address, which needs two-step sign-in, and this account does not have it yet. Turn on two-step sign-in in your account settings, then sign the device in again.";
 
 static REQUESTS: Lazy<Mutex<HashMap<String, Request>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 /// Codes typed that were wrong, per approver: ten in five minutes, then a pause.
@@ -178,6 +185,7 @@ pub struct StartRequest {
 // POST /api/auth/device/start
 pub async fn start(
     ConnectInfo(addrs): ConnectInfo<ConnAddrs>,
+    via_lunadesk: Option<axum::Extension<crate::lunadesk::ViaLunadesk>>,
     headers: HeaderMap,
     body: Option<Json<StartRequest>>,
 ) -> Response {
@@ -191,6 +199,7 @@ pub async fn start(
         .take(300)
         .collect();
     let base = body.and_then(|Json(b)| b.base).unwrap_or_default();
+    let public = crate::lunadesk::came_through(addrs.remote, via_lunadesk.is_some());
     let now = Instant::now();
     let poll = format!("{POLL_PREFIX}{}", security::random_hex(32));
     let code = {
@@ -217,6 +226,7 @@ pub async fn start(
                 ip,
                 ip_key,
                 agent,
+                public,
                 answer: Answer::Waiting,
             },
         );
@@ -255,7 +265,7 @@ pub async fn poll(State(state): State<Arc<SignalingState>>, Json(req): Json<Poll
             None => None,
             Some(code) => match map[&code].answer.clone() {
                 // The sign-in is handed out once.
-                Answer::Approved { .. } => map.remove(&code).map(|r| (r.answer, (r.ip, r.agent))),
+                Answer::Approved { .. } => map.remove(&code).map(|r| (r.answer, (r.ip, r.agent, r.public))),
                 Answer::Denied => {
                     map.remove(&code);
                     Some((Answer::Denied, Default::default()))
@@ -268,7 +278,7 @@ pub async fn poll(State(state): State<Arc<SignalingState>>, Json(req): Json<Poll
         None => Json(serde_json::json!({ "status": "expired" })).into_response(),
         Some((Answer::Waiting, _)) => Json(serde_json::json!({ "status": "waiting" })).into_response(),
         Some((Answer::Denied, _)) => Json(serde_json::json!({ "status": "denied" })).into_response(),
-        Some((Answer::Approved { user_id, username }, (ip, agent))) => {
+        Some((Answer::Approved { user_id, username }, (ip, agent, public))) => {
             // Made now, from the account as it is now.
             let row: Option<(String, i64, i64)> =
                 match sqlx::query_as("SELECT COALESCE(role, 'user'), is_active, token_version FROM users WHERE id = ?")
@@ -286,6 +296,11 @@ pub async fn poll(State(state): State<Arc<SignalingState>>, Json(req): Json<Poll
             let Some((role, _, version)) = row.filter(|(_, active, _)| *active != 0) else {
                 return Json(serde_json::json!({ "status": "denied" })).into_response();
             };
+            // Through the public address: as for a password sign-in there.
+            if public && !has_mfa(&state, &user_id).await {
+                state.audit.login_failed(&username, Some(ip), "two_factor_required");
+                return Json(serde_json::json!({ "status": "denied", "error": PUBLIC_NEEDS_MFA, "code": "two_factor_required" })).into_response();
+            }
             let sign_in = crate::auth::SignIn { ip: Some(ip.clone()), user_agent: agent, method: "qr".into() };
             let token = match crate::auth::start_session(&state.db, &user_id, &username, &role, version, &sign_in).await {
                 Ok(t) => t,
@@ -385,18 +400,32 @@ pub async fn approve(
     } else {
         None
     };
+    // Known before the code is looked up (the database cannot be asked
+    // inside it): would this account be refused a sign-in through the public address?
+    let refused_if_public = req.approve && !has_mfa(&state, &user.user_id).await;
+    let mut refused = false;
     let answer = if req.approve {
         Answer::Approved { user_id: user.user_id.clone(), username: user.username.clone() }
     } else {
         Answer::Denied
     };
     let device = match lookup(&user, &code, |c, r, now| {
-        r.answer = answer;
+        if refused_if_public && r.public {
+            refused = true;
+        } else {
+            r.answer = answer;
+        }
         describe(c, r, now, &by_ip)
     }) {
         Ok(d) => d,
         Err(e) => return e,
     };
+    if refused {
+        if let Some(a) = approve_attempt {
+            a.succeed();
+        }
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": PUBLIC_NEEDS_MFA, "code": "two_factor_required" }))).into_response();
+    }
     // Every approval counts against the account's allowance.
     if let Some(a) = approve_attempt {
         a.fail();
@@ -415,6 +444,12 @@ pub async fn approve(
         }),
     );
     Json(serde_json::json!({ "ok": true, "approved": req.approve })).into_response()
+}
+
+/// Two-step sign-in is on for the account, or not needed: the rule is off.
+/// A database error counts as "not on" (refused rather than let through).
+async fn has_mfa(state: &SignalingState, user_id: &str) -> bool {
+    !crate::lunadesk::requires_mfa(&state.db).await || matches!(crate::mfa::is_enabled(&state.db, user_id).await, Ok(true))
 }
 
 #[cfg(test)]

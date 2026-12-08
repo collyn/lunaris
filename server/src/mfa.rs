@@ -1080,6 +1080,66 @@ mod tests {
         assert_eq!(s, StatusCode::FORBIDDEN);
     }
 
+    /// A device asks for a sign-in code, through Lunadesk or on this network.
+    async fn device_start(ip: &str, through_lunadesk: bool) -> (String, String) {
+        let via = through_lunadesk.then_some(axum::Extension(crate::lunadesk::ViaLunadesk));
+        let (s, v) = body(crate::device_login::start(ConnectInfo(addrs(ip)), via, Default::default(), None).await).await;
+        assert_eq!(s, StatusCode::OK);
+        (v["code"].as_str().unwrap().to_string(), v["poll_token"].as_str().unwrap().to_string())
+    }
+
+    /// Alice, signed in on this network (a kept session), answers the code.
+    async fn device_approve(state: &Arc<SignalingState>, code: &str) -> (StatusCode, serde_json::Value) {
+        let (version,): (i64,) = sqlx::query_as("SELECT token_version FROM users WHERE id = 'u1'").fetch_one(&state.db).await.unwrap();
+        let sign_in = crate::auth::SignIn { ip: Some("10.0.0.1".into()), user_agent: String::new(), method: "password".into() };
+        let token = crate::auth::start_session(&state.db, "u1", "alice", "user", version, &sign_in).await.unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let req = serde_json::from_value(serde_json::json!({ "approve": true })).unwrap();
+        body(crate::device_login::approve(alice(), State(state.clone()), ConnectInfo(addrs("10.0.0.1")), headers, Path(code.to_string()), Json(req)).await).await
+    }
+
+    async fn device_poll(state: &Arc<SignalingState>, poll: &str) -> serde_json::Value {
+        let req = serde_json::from_value(serde_json::json!({ "poll_token": poll })).unwrap();
+        body(crate::device_login::poll(State(state.clone()), Json(req)).await).await.1
+    }
+
+    #[tokio::test]
+    async fn a_device_through_the_public_address_needs_two_factor_too() {
+        let state = state_with_alice().await;
+        // Asked through Lunadesk: the approver is told at once, the device gets nothing.
+        let (code, poll) = device_start("203.0.113.21", true).await;
+        let (s, v) = device_approve(&state, &code).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(v["code"], "two_factor_required");
+        assert_eq!(device_poll(&state, &poll).await["status"], "waiting");
+
+        // Asked on this network: unchanged.
+        let (code, poll) = device_start("10.0.0.22", false).await;
+        assert_eq!(device_approve(&state, &code).await.0, StatusCode::OK);
+        let v = device_poll(&state, &poll).await;
+        assert_eq!(v["status"], "approved");
+        assert!(v["token"].is_string());
+
+        // Approved while the rule was off, handed out after it was turned on: refused then.
+        lunadesk_require_mfa(&state, false).await;
+        let (code, poll) = device_start("203.0.113.23", true).await;
+        assert_eq!(device_approve(&state, &code).await.0, StatusCode::OK);
+        lunadesk_require_mfa(&state, true).await;
+        let v = device_poll(&state, &poll).await;
+        assert_eq!((v["status"].as_str(), v["code"].as_str()), (Some("denied"), Some("two_factor_required")));
+        assert!(v.get("token").is_none());
+        let rows = audit_rows(&state, crate::audit::kind::LOGIN_FAILED).await;
+        assert!(rows.iter().any(|r| r.detail["reason"] == "two_factor_required"));
+
+        // With two-step sign-in on, a device through Lunadesk is signed in.
+        turn_on(&state).await;
+        next_step(&state).await;
+        let (code, poll) = device_start("203.0.113.24", true).await;
+        assert_eq!(device_approve(&state, &code).await.0, StatusCode::OK);
+        assert_eq!(device_poll(&state, &poll).await["status"], "approved");
+    }
+
     #[tokio::test]
     async fn login_without_two_factor_is_unchanged() {
         let state = state_with_alice().await;

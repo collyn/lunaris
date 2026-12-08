@@ -407,6 +407,7 @@ const vi: Record<string, string> = {
   'Check that the code matches and approve: this device then signs in as you.': 'Kiểm tra mã trùng khớp rồi bấm Đồng ý: thiết bị này sẽ đăng nhập bằng tài khoản của bạn.',
   'Waiting for an approval… (%1)': 'Đang chờ đồng ý… (%1)',
   'The sign-in was refused on the other device.': 'Thiết bị kia đã từ chối đăng nhập.',
+  'This device asked through the server\'s public address, which needs two-step sign-in, and this account does not have it yet. Turn on two-step sign-in in your account settings, then sign the device in again.': 'Thiết bị này xin đăng nhập qua địa chỉ công khai của server, nơi cần xác thực hai bước, mà tài khoản này chưa bật. Hãy bật xác thực hai bước trong phần cài đặt tài khoản, rồi đăng nhập lại cho thiết bị.',
   'The code has expired.': 'Mã đã hết hạn.',
   'Get a new code': 'Lấy mã mới',
   "This page is open at this computer's own address: another device cannot open the QR code's link. Type the code there instead.": 'Trang này đang mở bằng địa chỉ nội bộ của chính máy này: thiết bị khác không mở được link trong mã QR. Hãy gõ mã ở thiết bị kia.',
