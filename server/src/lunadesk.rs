@@ -61,7 +61,11 @@ const KEY_TUNNEL: &str = "lunadesk_tunnel_url";
 /// How long relay credentials handed to a peer open new allocations.
 const RELAY_CREDENTIAL_LIFETIME: Duration = Duration::from_secs(2 * 3600);
 
-/// The service's relay for this workspace: its addresses and the workspace's
+/// How often a connected server reads the service's relays again.
+const RELAY_REFRESH_EVERY: Duration = Duration::from_secs(600);
+
+/// The service's relays for this workspace (the ones nearest to this server):
+/// their addresses and the workspace's
 /// relay key, from which this server makes credentials for each hand-out.
 #[derive(Clone, Debug, PartialEq)]
 struct Relay {
@@ -70,7 +74,8 @@ struct Relay {
     key: String,
 }
 
-/// Known while the server is linked; read again each time the tunnel comes up.
+/// Known while the server is linked; read each time the tunnel comes up and
+/// every ten minutes while it is.
 static RELAY: Lazy<Mutex<Option<Relay>>> = Lazy::new(|| Mutex::new(None));
 
 fn set_relay(relay: Option<Relay>) {
@@ -504,7 +509,20 @@ async fn run_once(run: &Run, rx: &mut watch::Receiver<Option<Run>>) -> Ended {
     };
     info!("Lunadesk: the tunnel is up");
     set_tunnel(Tunnel::Connected);
-    tokio::spawn(refresh_relay(run.key.clone()));
+    // The service's relays change (one is added, one goes away): read again now and then.
+    struct StopWithTunnel(tokio::task::JoinHandle<()>);
+    impl Drop for StopWithTunnel {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let key = run.key.clone();
+    let _relay_refresh = StopWithTunnel(tokio::spawn(async move {
+        loop {
+            refresh_relay(key.clone()).await;
+            tokio::time::sleep(RELAY_REFRESH_EVERY).await;
+        }
+    }));
 
     let mut config = yamux::Config::default();
     config.set_max_num_streams(256);
