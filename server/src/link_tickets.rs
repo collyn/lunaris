@@ -404,7 +404,7 @@ mod tests {
 
     async fn ask_source(state: &Arc<SignalingState>, uid: &str, host: &str, source: Option<&str>) -> (StatusCode, serde_json::Value) {
         let req = TicketRequest { host_id: host.into(), source_id: source.map(str::to_string) };
-        body(create_ticket(user(uid), State(state.clone()), Json(req)).await).await
+        body(create_ticket(user(uid), State(state.clone()), axum::http::HeaderMap::new(), Json(req)).await).await
     }
 
     async fn body(r: Response) -> (StatusCode, serde_json::Value) {
