@@ -58,6 +58,68 @@ const KEY_NAME: &str = "lunadesk_name";
 const KEY_URL: &str = "lunadesk_url";
 const KEY_TUNNEL: &str = "lunadesk_tunnel_url";
 
+/// How long relay credentials handed to a peer open new allocations.
+const RELAY_CREDENTIAL_LIFETIME: Duration = Duration::from_secs(2 * 3600);
+
+/// The service's relay for this workspace: its addresses and the workspace's
+/// relay key, from which this server makes credentials for each hand-out.
+#[derive(Clone, Debug, PartialEq)]
+struct Relay {
+    urls: Vec<String>,
+    user: String,
+    key: String,
+}
+
+/// Known while the server is linked; read again each time the tunnel comes up.
+static RELAY: Lazy<Mutex<Option<Relay>>> = Lazy::new(|| Mutex::new(None));
+
+fn set_relay(relay: Option<Relay>) {
+    *RELAY.lock().unwrap_or_else(|e| e.into_inner()) = relay;
+}
+
+/// The `relay` object of the service's answers; None when there is no relay
+/// or the answer is not what a relay looks like.
+fn relay_from(value: &Value) -> Option<Relay> {
+    let urls: Vec<String> = value["urls"]
+        .as_array()?
+        .iter()
+        .filter_map(|u| u.as_str())
+        .filter(|u| (u.starts_with("turn:") || u.starts_with("turns:")) && u.len() <= 200 && !u.contains(char::is_whitespace))
+        .map(str::to_string)
+        .take(4)
+        .collect();
+    let plain = |field: &str| value[field].as_str().filter(|v| !v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).map(str::to_string);
+    let (user, key) = (plain("user")?, plain("key")?);
+    (!urls.is_empty()).then_some(Relay { urls, user, key })
+}
+
+/// Credentials for one hand-out: username "<unix expiry>:<user>:<label>",
+/// password base64(HMAC-SHA1(key, username)).
+fn relay_entry(relay: &Relay, now: u64, label: &str) -> common::RtcIceServer {
+    use common::base64::Engine;
+    let username = format!("{}:{}:{}", now + RELAY_CREDENTIAL_LIFETIME.as_secs(), relay.user, label);
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, relay.key.as_bytes());
+    let credential = common::base64::engine::general_purpose::STANDARD.encode(ring::hmac::sign(&key, username.as_bytes()).as_ref());
+    common::RtcIceServer { urls: relay.urls.clone(), username: Some(username), credential: Some(credential) }
+}
+
+/// The service's relay with new credentials, for one peer of one session;
+/// None when the server is not linked or the service has no relay.
+pub fn relay_ice_server() -> Option<common::RtcIceServer> {
+    let relay = RELAY.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    Some(relay_entry(&relay, now, &crate::security::random_hex(8)))
+}
+
+/// Asks the service for the workspace's relay (the tunnel just came up).
+async fn refresh_relay(key: String) {
+    match call(Method::GET, &format!("{}/v1/workspace/config", service_url()), Some(&key), None).await {
+        Ok((200, body)) => set_relay(relay_from(&body["relay"])),
+        Ok((status, _)) => debug!("Lunadesk: the workspace's settings: the service answered {status}"),
+        Err(e) => debug!("Lunadesk: the workspace's settings: {e}"),
+    }
+}
+
 /// The first byte of a stream the hub opens: plain HTTP for this server's HTTP port.
 const KIND_HTTP: u8 = 1;
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -396,6 +458,7 @@ async fn supervise() {
             Ended::Revoked => {
                 warn!("Lunadesk: the service refused this server's key; link it again on the Server page");
                 set_tunnel(Tunnel::Revoked);
+                set_relay(None);
                 if rx.changed().await.is_err() {
                     return;
                 }
@@ -441,6 +504,7 @@ async fn run_once(run: &Run, rx: &mut watch::Receiver<Option<Run>>) -> Ended {
     };
     info!("Lunadesk: the tunnel is up");
     set_tunnel(Tunnel::Connected);
+    tokio::spawn(refresh_relay(run.key.clone()));
 
     let mut config = yamux::Config::default();
     config.set_max_num_streams(256);
@@ -510,6 +574,7 @@ async fn poll_link(state: Arc<SignalingState>, admin: (String, String), poll_tok
         }
         info!("Lunadesk: linked by {} as {}", admin.1, address);
         state.audit.action(&admin.0, &admin.1, crate::audit::kind::SERVER_SETTINGS, None, json!({ "lunadesk": "linked", "address": address }));
+        set_relay(relay_from(&body["relay"]));
         set_link(Link::None);
         SHARED.wish.send_replace(Some(Run { key, tunnel_url }));
         return;
@@ -618,6 +683,7 @@ pub async fn cancel_link(_admin: crate::auth::AdminUser, State(state): State<Arc
 pub async fn unlink(admin: crate::auth::AdminUser, State(state): State<Arc<SignalingState>>) -> impl IntoResponse {
     stop_poller();
     set_link(Link::None);
+    set_relay(None);
     SHARED.wish.send_replace(None);
     let before = saved(&state.db).await;
     for key in [KEY_KEY, KEY_WORKSPACE, KEY_NAME, KEY_URL, KEY_TUNNEL] {
@@ -641,6 +707,22 @@ pub async fn unlink(admin: crate::auth::AdminUser, State(state): State<Arc<Signa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_credentials_are_made_from_the_workspace_key() {
+        let relay = relay_from(&json!({ "urls": ["turn:relay.lunadesk.net:3478?transport=udp", "http://not-a-relay", 7], "user": "ws-1.2", "key": "abc_DEF-123" })).unwrap();
+        assert_eq!(relay.urls, vec!["turn:relay.lunadesk.net:3478?transport=udp".to_string()]);
+        let entry = relay_entry(&relay, 1_800_000_000, "a1b2");
+        assert_eq!(entry.username.as_deref(), Some("1800007200:ws-1.2:a1b2"));
+        // base64 of a SHA-1 tag.
+        assert_eq!(entry.credential.as_ref().unwrap().len(), 28);
+        assert_ne!(entry.credential, relay_entry(&relay, 1_800_000_000, "other").credential);
+
+        assert!(relay_from(&Value::Null).is_none());
+        assert!(relay_from(&json!({ "urls": [], "user": "ws.1", "key": "k" })).is_none());
+        assert!(relay_from(&json!({ "urls": ["turn:r:3478"], "user": "ws 1", "key": "k" })).is_none());
+        assert!(relay_from(&json!({ "urls": ["turn:r:3478"], "user": "ws.1" })).is_none());
+    }
 
     #[test]
     fn addresses_are_parsed() {

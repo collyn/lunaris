@@ -430,13 +430,15 @@ impl SignalingState {
     }
 
     /// ICE servers for an agent: the configured ones plus the built-in relay
-    /// at the address the agent reaches the server on.
+    /// at the address the agent reaches the server on, and the relay of
+    /// Lunadesk when the server is linked (lunadesk.rs).
     pub async fn ice_servers_for_agent(&self, agent_id: &str) -> Vec<common::RtcIceServer> {
         let mut servers = self.fetch_ice_servers().await;
         if let Some(turn) = &self.turn {
             let agent_ip = self.agent_local_ips.read().unwrap().get(agent_id).copied();
             servers.extend(turn.ice_server_for(agent_ip, None));
         }
+        servers.extend(crate::lunadesk::relay_ice_server());
         servers
     }
 
@@ -449,6 +451,7 @@ impl SignalingState {
             let agent_ip = self.agent_local_ips.read().unwrap().get(agent_id).copied();
             servers.extend(turn.ice_server_for(client_ip, agent_ip));
         }
+        servers.extend(crate::lunadesk::relay_ice_server());
         servers
     }
 
