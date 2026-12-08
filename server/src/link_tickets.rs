@@ -177,6 +177,7 @@ async fn purge_expired(db: &SqlitePool, now: i64) -> Result<(), sqlx::Error> {
 pub async fn create_ticket(
     user: AuthenticatedUser,
     State(state): State<Arc<SignalingState>>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<TicketRequest>,
 ) -> Response {
     let host_id = req.host_id.trim();
@@ -212,6 +213,14 @@ pub async fn create_ticket(
             // server's HTTPS port (client-qml server_cert.rs).
             if let Some(cert) = crate::tls::served_cert_sha256().filter(|_| crate::tls::self_signed()) {
                 body["cert_sha256"] = cert.into();
+            }
+            // The page was opened at this server's Lunadesk address: the app
+            // connects there with TLS inside the tunnel, to this server's
+            // own certificate whatever signed it (client-qml server_cert.rs).
+            let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
+            if let (Some(cert), true) = (crate::tls::served_cert_sha256(), crate::lunadesk::is_own_address(host).await) {
+                body["cert_sha256"] = cert.into();
+                body["via"] = "lunadesk".into();
             }
             (StatusCode::OK, Json(body)).into_response()
         }

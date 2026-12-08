@@ -30,7 +30,7 @@ mod gamepad;
 mod hub;
 mod media_hub;
 mod input;
-mod lunadesk;
+pub mod lunadesk;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;

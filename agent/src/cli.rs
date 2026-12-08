@@ -356,6 +356,8 @@ pub fn status_json(config_path: &str) -> Res<()> {
         "joined": config.as_ref().map(|c| joined(c) || (connected && !c.leave_server)),
         "leaving": config.as_ref().map(|c| c.leave_server),
         "server": config.as_ref().filter(|c| joined(c) || connected).and_then(|c| crate::approval::web_url_of(&c.server_url)),
+        // Reached through Lunadesk, with TLS to the server inside the tunnel.
+        "through_lunadesk": config.as_ref().is_some_and(|c| (joined(c) || connected) && crate::lunadesk::authority(&crate::server_ws_url(&c.server_url)).is_some()),
         "name": config.as_ref().map(|c| c.name.clone()).filter(|n| !n.trim().is_empty()),
         "autostart": autostart_enabled(config_path),
     });

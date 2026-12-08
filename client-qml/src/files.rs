@@ -299,11 +299,13 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
         .then(|| server_url.strip_prefix("ws://").or_else(|| server_url.strip_prefix("wss://")))
         .flatten()
         .map(|a| a.trim_end_matches('/').to_string());
-    let ws = if let Some(address) = direct {
-        agent::direct::connect(&address, "/ws/client", &token, &crate::session_info::client_name_query())
+    let (mut ws_tx, mut ws_rx) = if let Some(address) = direct {
+        crate::server_cert::halves(
+            agent::direct::connect(&address, "/ws/client", &token, &crate::session_info::client_name_query())
             .await
             .map_err(|e| format!("cannot reach the computer: {}", e))?
-            .ws
+            .ws,
+        )
     } else {
         let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
         let ws_url = format!("{}/ws/client?token={}{}", crate::bridge::signaling_ws_base(&server_url), encoded, crate::session_info::client_name_query());
@@ -312,7 +314,6 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
             .map_err(|_| "cannot reach the server".to_string())?
             .map_err(|e| format!("cannot reach the server: {}", e))?
     };
-    let (mut ws_tx, mut ws_rx) = ws.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<SignalingMessage>();
     tokio::spawn(async move {
         while let Some(sig) = out_rx.recv().await {

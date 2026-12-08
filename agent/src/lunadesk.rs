@@ -89,6 +89,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsBytes<S> {
         // Well under the service's limit for one message.
         let n = buf.len().min(64 * 1024);
         Pin::new(&mut self.ws).start_send(Message::Binary(Bytes::copy_from_slice(&buf[..n]))).map_err(other)?;
+        // Sent on at once, as a TCP socket does: a writer that then waits
+        // for the answer without flushing would wait for ever.
+        if let Poll::Ready(Err(e)) = Pin::new(&mut self.ws).poll_flush(cx) {
+            return Poll::Ready(Err(other(e)));
+        }
         Poll::Ready(Ok(n))
     }
 
@@ -105,6 +110,117 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsBytes<S> {
 pub(crate) fn pin_matches(pinned: &str, fingerprint: &str) -> bool {
     let pinned = pinned.trim();
     !pinned.is_empty() && pinned.eq_ignore_ascii_case(fingerprint)
+}
+
+/// The stream of a connection made through Lunadesk.
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// SHA-256 of a certificate, lower-case hex.
+pub fn fingerprint(der: &[u8]) -> String {
+    crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, der).as_ref())
+}
+
+/// Accepts exactly one certificate, by its SHA-256. Nothing else: not what
+/// the system's roots would accept for the name.
+#[derive(Debug)]
+struct OnlyPinned {
+    pin: String,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for OnlyPinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if pin_matches(&self.pin, &fingerprint(end_entity.as_ref())) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// A connection to the Lunaris server behind the workspace address
+/// `authority` (`host[:port]`), for the desktop app: a WebSocket to `/_raw`
+/// there, and inside it TLS with the server itself, which must show the
+/// certificate with SHA-256 `pin`. What is written to the stream is read by
+/// that server only.
+pub async fn connect_pinned(authority: &str, pin: &str) -> Result<Box<dyn Io>, String> {
+    if pin.trim().is_empty() {
+        return Err("no certificate is known for the server: not connecting through Lunadesk".into());
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| format!("bad address {authority}"))?),
+        None => (authority, if outer_plain(authority) { 80 } else { 443 }),
+    };
+    let tcp = tokio::net::TcpStream::connect((host, port)).await.map_err(|e| format!("{authority}: {e}"))?;
+    let _ = tcp.set_nodelay(true);
+    let (ws, _) = tokio_tungstenite::client_async_tls(raw_url(authority), tcp)
+        .await
+        .map_err(|e| format!("Lunadesk does not carry the connection to {authority}: {e}"))?;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = std::sync::Arc::new(OnlyPinned { pin: pin.trim().to_string(), algorithms: provider.signature_verification_algorithms });
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| format!("bad host name {host}: {e}"))?;
+    let stream = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        .connect(name, WsBytes::new(ws))
+        .await
+        .map_err(|e| format!("the server behind {authority} did not show its own certificate ({e}): not connecting, the connection may be intercepted"))?;
+    Ok(Box::new(stream))
+}
+
+/// The addresses to join with when the server says it is reached through
+/// Lunadesk (`install.lunadesk`): its `lunadesk://` address last, and in
+/// place of the workspace's own https address, so that the agent's
+/// connection is encrypted to the server itself. With the certificate to
+/// pin for it.
+pub(crate) fn joined_through(servers: &mut Vec<String>, cert: &mut Option<String>, install: Option<&serde_json::Value>) {
+    let Some(via) = install.and_then(|i| i.get("lunadesk")) else { return };
+    let (Some(address), Some(pin)) = (via.get("address").and_then(|a| a.as_str()), via.get("cert_sha256").and_then(|c| c.as_str())) else { return };
+    let Some(authority) = authority(address).filter(|a| a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'))) else { return };
+    if pin.len() != 64 || !pin.chars().all(|c| c.is_ascii_hexdigit()) {
+        return;
+    }
+    // A pin from the connection signed in on is the server's own: it stays.
+    if cert.as_deref().is_some_and(|c| !c.eq_ignore_ascii_case(pin)) {
+        return;
+    }
+    servers.retain(|s| s.trim_end_matches('/') != format!("https://{authority}") && s.trim_end_matches('/') != format!("http://{authority}"));
+    servers.push(format!("{SCHEME}{authority}"));
+    *cert = Some(pin.to_string());
 }
 
 #[cfg(test)]
@@ -136,6 +252,31 @@ mod tests {
         assert!(!pin_matches(&"cd".repeat(32), &fp));
     }
 
+    #[test]
+    fn signing_in_at_the_workspace_address_joins_through_the_tunnel() {
+        let pin = "ab".repeat(32);
+        let install = serde_json::json!({ "lunadesk": { "address": "lunadesk://calm-lake-1234.lunadesk.link", "cert_sha256": pin } });
+        // Signed in at the public address (a certificate the system trusts: none pinned).
+        let (mut servers, mut cert) = (vec!["https://calm-lake-1234.lunadesk.link".to_string()], None);
+        joined_through(&mut servers, &mut cert, Some(&install));
+        assert_eq!(servers, ["lunadesk://calm-lake-1234.lunadesk.link"]);
+        assert_eq!(cert.as_deref(), Some(pin.as_str()));
+        // Signed in at the server's own address: that one first, the tunnel after it.
+        let (mut servers, mut cert) = (vec!["https://192.168.1.5:8443".to_string()], Some(pin.to_uppercase()));
+        joined_through(&mut servers, &mut cert, Some(&install));
+        assert_eq!(servers, ["https://192.168.1.5:8443", "lunadesk://calm-lake-1234.lunadesk.link"]);
+        // Another certificate was pinned on the way in: the tunnel is not added.
+        let (mut servers, mut cert) = (vec!["https://192.168.1.5:8443".to_string()], Some("cd".repeat(32)));
+        joined_through(&mut servers, &mut cert, Some(&install));
+        assert_eq!(servers, ["https://192.168.1.5:8443"]);
+        // Nothing said, or said badly: as before.
+        for bad in [serde_json::json!({}), serde_json::json!({ "lunadesk": { "address": "https://x", "cert_sha256": pin } }), serde_json::json!({ "lunadesk": { "address": "lunadesk://a b", "cert_sha256": pin } }), serde_json::json!({ "lunadesk": { "address": "lunadesk://a.example", "cert_sha256": "zz" } })] {
+            let (mut servers, mut cert) = (vec!["https://a.example".to_string()], None);
+            joined_through(&mut servers, &mut cert, Some(&bad));
+            assert_eq!((servers.len(), cert), (1, None), "{bad}");
+        }
+    }
+
     #[tokio::test]
     async fn bytes_cross_a_websocket_in_order() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -152,8 +293,8 @@ mod tests {
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/_raw")).await.unwrap();
         let mut io = WsBytes::new(ws);
         let sent: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        // No flush: what is written leaves by itself.
         io.write_all(&sent).await.unwrap();
-        io.flush().await.unwrap();
         let mut back = vec![0u8; 1000];
         io.read_exact(&mut back).await.unwrap();
         assert_eq!(back, sent[..1000]);

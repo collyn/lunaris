@@ -375,6 +375,12 @@ pub async fn agent_address() -> Option<String> {
     agent_address_of(saved(SHARED.db.get()?).await.url.as_deref()?)
 }
 
+/// Whether `host` (a request's Host header) is this server's address at the
+/// service, while the tunnel is up.
+pub async fn is_own_address(host: &str) -> bool {
+    agent_address().await.is_some_and(|a| a.strip_prefix("lunadesk://").is_some_and(|own| own.eq_ignore_ascii_case(host.trim())))
+}
+
 fn agent_address_of(url: &str) -> Option<String> {
     let authority = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
     let ok = !authority.is_empty() && authority.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':'));

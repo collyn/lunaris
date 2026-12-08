@@ -27,6 +27,7 @@ Window {
         "Connected": "Đã kết nối",
         "Not connected": "Chưa kết nối",
         "No server": "Chưa có máy chủ",
+        "Through Lunadesk, encrypted all the way to the server": "Qua Lunadesk, mã hoá tới tận máy chủ",
         "Not running": "Không chạy",
         "Server": "Máy chủ",
         "This computer is managed from": "Máy này được quản lý từ",
@@ -90,6 +91,8 @@ Window {
     readonly property bool leaving: status.leaving === true
     readonly property bool connected: status.connected === true
     readonly property string serverUrl: status.server ? status.server : ""
+    // The server is reached through Lunadesk (lunadesk://): TLS inside the tunnel.
+    readonly property bool throughLunadesk: status.through_lunadesk === true
     property bool formOpen: false          // "Use another server"
     property int way: 0                    // 0 sign in, 1 join code
     property bool codeNeeded: false
@@ -386,6 +389,8 @@ Window {
                         Text { text: win.leaving ? win.t("Leaving the server…") : win.t("This computer is managed from"); color: Theme.textMuted; font.pixelSize: 12 }
                         Text { Layout.fillWidth: true; text: win.serverUrl; visible: text !== ""; elide: Text.ElideMiddle
                             color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { Layout.fillWidth: true; visible: win.throughLunadesk && win.serverUrl !== ""; wrapMode: Text.WordWrap
+                            text: win.t("Through Lunadesk, encrypted all the way to the server"); color: Theme.textMuted; font.pixelSize: 12 }
                     }
                     // Asked once more before it leaves.
                     Rectangle {
@@ -469,7 +474,7 @@ Window {
                         Layout.fillWidth: true
                         visible: win.way === 0
                         spacing: 12
-                        Field { id: address; label: win.t("Server address"); placeholder: "192.168.1.5:8443 · lunaris.example.com"
+                        Field { id: address; label: win.t("Server address"); placeholder: "192.168.1.5:8443 · lunaris.example.com · name.lunadesk.link"
                             input.inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase; onAccepted: username.forceActiveFocus() }
                         Field { id: username; label: win.t("Username"); input.inputMethodHints: Qt.ImhNoAutoUppercase; onAccepted: password.forceActiveFocus() }
                         Field { id: password; label: win.t("Password"); echoMode: TextInput.Password; onAccepted: win.doConnect() }
