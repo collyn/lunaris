@@ -32,6 +32,7 @@ mod takeover;
 mod install;
 mod link_tickets;
 mod links;
+mod lunadesk;
 mod mfa;
 mod paths;
 mod ports;
@@ -379,6 +380,8 @@ pub(crate) async fn run_server(
     // Access from the internet through a Cloudflare Tunnel, when an
     // administrator turned it on (public_tunnel.rs).
     public_tunnel::start(&pool, ports::current().http).await;
+    // The public address from Lunadesk, when the server is linked (lunadesk.rs).
+    lunadesk::start(&pool).await;
 
     let cors = cors_layer(cors_origins_from_env());
 
@@ -437,6 +440,11 @@ pub(crate) async fn run_server(
             "/api/admin/server/public-access",
             get(public_tunnel::get_public_access).put(public_tunnel::put_public_access),
         )
+        // A public address from Lunadesk (lunadesk.rs).
+        .route("/api/admin/server/lunadesk", get(lunadesk::get_status))
+        .route("/api/admin/server/lunadesk/link", post(lunadesk::start_link))
+        .route("/api/admin/server/lunadesk/cancel", post(lunadesk::cancel_link))
+        .route("/api/admin/server/lunadesk/unlink", post(lunadesk::unlink))
         .route(
             "/api/admin/hosts/{id}/settings",
             get(host_settings::get_settings).put(host_settings::put_settings),
@@ -556,6 +564,7 @@ pub(crate) async fn run_server(
     // Its standard input closes, then it is killed if it is still there.
     gateway_state.gateway.shutdown().await;
     public_tunnel::shutdown();
+    lunadesk::shutdown();
     served?;
 
     Ok(())
