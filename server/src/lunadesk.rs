@@ -57,6 +57,9 @@ const KEY_WORKSPACE: &str = "lunadesk_workspace";
 const KEY_NAME: &str = "lunadesk_name";
 const KEY_URL: &str = "lunadesk_url";
 const KEY_TUNNEL: &str = "lunadesk_tunnel_url";
+/// "0": a password alone signs in at the public address too. Anything else,
+/// or nothing saved: an account there needs two-step sign-in.
+const KEY_REQUIRE_MFA: &str = "lunadesk_require_mfa";
 
 /// How long relay credentials handed to a peer open new allocations.
 const RELAY_CREDENTIAL_LIFETIME: Duration = Duration::from_secs(2 * 3600);
@@ -357,12 +360,44 @@ async fn serve_stream(mut stream: yamux::Stream) {
         _ => return,
     }
     let port = crate::ports::current().http;
-    let Ok(mut local) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
-        debug!("Lunadesk: cannot reach this server's own port {port}");
+    let Ok(socket) = tokio::net::TcpSocket::new_v4() else { return };
+    if socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into()).is_err() {
         return;
-    };
-    let _ = local.set_nodelay(true);
-    let _ = tokio::io::copy_bidirectional(&mut stream.compat(), &mut local).await;
+    }
+    let Ok(local_port) = socket.local_addr().map(|a| a.port()) else { return };
+    // Before connecting: the listener may accept at once.
+    HTTP_PEERS.lock().unwrap_or_else(|e| e.into_inner()).insert(local_port);
+    if let Ok(mut local) = socket.connect((std::net::Ipv4Addr::LOCALHOST, port).into()).await {
+        let _ = local.set_nodelay(true);
+        let _ = tokio::io::copy_bidirectional(&mut stream.compat(), &mut local).await;
+    } else {
+        debug!("Lunadesk: cannot reach this server's own port {port}");
+    }
+    HTTP_PEERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&local_port);
+}
+
+/// The local ports of this server's own connections to its HTTP port that
+/// carry requests to the public address.
+static HTTP_PEERS: Lazy<Mutex<std::collections::HashSet<u16>>> = Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// Put on a request that came in on a raw stream (tls.rs): its connection
+/// no longer looks like loopback.
+#[derive(Clone, Copy, Debug)]
+pub struct ViaLunadesk;
+
+/// Whether a request came in through the service: on one of this server's
+/// own connections for an HTTP stream, or marked by the HTTPS listener as a
+/// raw stream. Not by its Host header, which the visitor chooses.
+pub fn came_through(remote: std::net::SocketAddr, marked: bool) -> bool {
+    marked
+        || (crate::security::canonical_ip(remote.ip()).is_loopback()
+            && HTTP_PEERS.lock().unwrap_or_else(|e| e.into_inner()).contains(&remote.port()))
+}
+
+/// Whether sign-ins at the public address must end with a second factor
+/// (on unless an administrator turned it off).
+pub async fn requires_mfa(db: &sqlx::SqlitePool) -> bool {
+    !matches!(crate::db::setting(db, KEY_REQUIRE_MFA).await, Ok(Some(v)) if v == "0")
 }
 
 /// `lunadesk://<host>`: the address agents reach this server at through the
@@ -778,6 +813,7 @@ async fn status_json(db: &sqlx::SqlitePool) -> Value {
         "name": saved.name,
         "url": saved.url,
         "workspace": saved.workspace,
+        "require_mfa": requires_mfa(db).await,
     });
     let (phase, error) = match (&link, linked) {
         (Link::Pending { code, verify_url, expires }, _) => {
@@ -860,6 +896,26 @@ pub async fn cancel_link(_admin: crate::auth::AdminUser, State(state): State<Arc
     Json(status_json(&state.db).await)
 }
 
+#[derive(serde::Deserialize)]
+pub struct RequireMfa {
+    on: bool,
+}
+
+// POST /api/admin/server/lunadesk/require-mfa: whether sign-ins at the public
+// address need two-step sign-in. Sign-ins on this network are not affected.
+pub async fn set_require_mfa(admin: crate::auth::AdminUser, State(state): State<Arc<SignalingState>>, Json(body): Json<RequireMfa>) -> impl IntoResponse {
+    let before = requires_mfa(&state.db).await;
+    if let Err(e) = crate::db::set_setting(&state.db, KEY_REQUIRE_MFA, if body.on { "1" } else { "0" }).await {
+        warn!("Lunadesk: require-mfa: {e}");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Internal Database Error" }))).into_response();
+    }
+    if before != body.on {
+        info!("Lunadesk: two-step sign-in at the public address turned {} by {}", if body.on { "on" } else { "off" }, admin.username);
+        state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::SERVER_SETTINGS, None, json!({ "lunadesk_require_mfa": body.on }));
+    }
+    Json(status_json(&state.db).await).into_response()
+}
+
 // POST /api/admin/server/lunadesk/unlink: the public address turns off at once.
 pub async fn unlink(admin: crate::auth::AdminUser, State(state): State<Arc<SignalingState>>) -> impl IntoResponse {
     stop_poller();
@@ -932,6 +988,20 @@ mod tests {
         assert_eq!(safe_link("https://app.lunadesk.net/link?code=BCDF-GHJK").as_deref(), Some("https://app.lunadesk.net/link?code=BCDF-GHJK"));
         assert!(safe_link("javascript:alert(1)").is_none());
         assert!(safe_link("data:text/html,x").is_none());
+    }
+
+    #[test]
+    fn requests_through_the_tunnel_are_known_by_their_connection() {
+        let port = 47_123;
+        let at = |ip: &str| format!("{ip}:{port}").parse::<std::net::SocketAddr>().unwrap();
+        assert!(!came_through(at("127.0.0.1"), false));
+        assert!(came_through(at("203.0.113.9"), true), "a raw stream, marked by the HTTPS listener");
+        HTTP_PEERS.lock().unwrap().insert(port);
+        assert!(came_through(at("127.0.0.1"), false));
+        assert!(came_through(at("[::ffff:127.0.0.1]"), false));
+        assert!(!came_through(at("192.168.1.5"), false), "the same port from another machine");
+        HTTP_PEERS.lock().unwrap().remove(&port);
+        assert!(!came_through(at("127.0.0.1"), false));
     }
 
     #[test]

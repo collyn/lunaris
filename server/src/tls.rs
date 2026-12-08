@@ -198,7 +198,9 @@ pub async fn serve(app: Router, listening: Listening) {
         // A connection of this server to itself that carries a Lunadesk raw
         // stream: the peer is the visitor the service saw. Not loopback any
         // more, so nothing the visitor says in X-Forwarded-For is believed.
-        let remote = match crate::lunadesk::raw_peer(remote.port()).filter(|_| remote.ip().is_loopback()) {
+        let raw = crate::lunadesk::raw_peer(remote.port()).filter(|_| remote.ip().is_loopback());
+        let via_lunadesk = raw.is_some();
+        let remote = match raw {
             Some(visitor) => std::net::SocketAddr::new(visitor, 0),
             None => remote,
         };
@@ -217,6 +219,9 @@ pub async fn serve(app: Router, listening: Listening) {
             let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
                 req.extensions_mut().insert(ConnectInfo(ConnAddrs { local, remote }));
                 req.extensions_mut().insert(ViaTls);
+                if via_lunadesk {
+                    req.extensions_mut().insert(crate::lunadesk::ViaLunadesk);
+                }
                 app.clone().oneshot(req)
             });
             if let Err(e) = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())

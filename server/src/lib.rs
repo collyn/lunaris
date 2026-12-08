@@ -446,6 +446,7 @@ pub(crate) async fn run_server(
         .route("/api/admin/server/lunadesk/link", post(lunadesk::start_link))
         .route("/api/admin/server/lunadesk/cancel", post(lunadesk::cancel_link))
         .route("/api/admin/server/lunadesk/unlink", post(lunadesk::unlink))
+        .route("/api/admin/server/lunadesk/require-mfa", post(lunadesk::set_require_mfa))
         .route(
             "/api/admin/hosts/{id}/settings",
             get(host_settings::get_settings).put(host_settings::put_settings),
@@ -680,9 +681,14 @@ fn too_many_attempts() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
+/// Answer to a password sign-in at the public address (lunadesk.rs) by an
+/// account without two-step sign-in, while the server asks for it there.
+const PUBLIC_NEEDS_MFA: &str = "This server asks for two-step sign-in at its public address, and this account does not have it yet. Sign in at the server's local address first, turn on two-step sign-in in your account settings, then sign in here again.";
+
 async fn login_handler(
     State(state): State<Arc<SignalingState>>,
     ConnectInfo(addrs): ConnectInfo<signaling::ConnAddrs>,
+    via_lunadesk: Option<axum::Extension<lunadesk::ViaLunadesk>>,
     headers: axum::http::HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
@@ -760,6 +766,15 @@ async fn login_handler(
     // Two-factor sign-in on: no session yet, only the step that asks for the code.
     match mfa::is_enabled(&state.db, &user_id).await {
         Ok(true) => return Ok(mfa::challenge(&state, &user_id, &payload.username)),
+        // At the public address a password alone is not enough (the
+        // administrator may allow it: Server, Lunadesk).
+        Ok(false) if lunadesk::came_through(addrs.remote, via_lunadesk.is_some()) && lunadesk::requires_mfa(&state.db).await => {
+            state.audit.login_failed(&payload.username, audit_ip, "two_factor_required");
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": PUBLIC_NEEDS_MFA, "code": "two_factor_required" })),
+            ));
+        }
         Ok(false) => {}
         Err(e) => {
             error!("Database error: {}", e);
@@ -1119,7 +1134,7 @@ mod tests {
             headers.insert("x-forwarded-for", x.parse().unwrap());
         }
         let req = LoginRequest { username: user.into(), password: pw.into() };
-        match login_handler(State(state.clone()), ConnectInfo(addrs), headers, Json(req)).await {
+        match login_handler(State(state.clone()), ConnectInfo(addrs), None, headers, Json(req)).await {
             Ok(r) => r.into_response().status(),
             Err((code, _)) => code,
         }
@@ -1283,12 +1298,12 @@ mod tests {
             let ip = format!("[2001:db8:5:6::{:x}]", i + 1);
             let addrs = signaling::ConnAddrs { local: None, remote: format!("{ip}:5000").parse().unwrap() };
             let req = LoginRequest { username: "carol".into(), password: "wrong".into() };
-            let r = login_handler(State(state.clone()), ConnectInfo(addrs), Default::default(), Json(req)).await;
+            let r = login_handler(State(state.clone()), ConnectInfo(addrs), None, Default::default(), Json(req)).await;
             assert_eq!(r.err().unwrap().0, StatusCode::UNAUTHORIZED);
         }
         let addrs = signaling::ConnAddrs { local: None, remote: "[2001:db8:5:6::ffff]:5000".parse().unwrap() };
         let req = LoginRequest { username: "alice".into(), password: "right-pw".into() };
-        let r = login_handler(State(state.clone()), ConnectInfo(addrs), Default::default(), Json(req)).await;
+        let r = login_handler(State(state.clone()), ConnectInfo(addrs), None, Default::default(), Json(req)).await;
         assert_eq!(r.err().unwrap().0, StatusCode::TOO_MANY_REQUESTS);
     }
 

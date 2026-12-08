@@ -95,6 +95,7 @@ export const describeAudit = (e: AuditEvent): string => {
       return t('Signed in');
     }
     case 'login_failed':
+      if (str(d.reason) === 'two_factor_required') return t('Sign-in refused at the public address: no two-step sign-in');
       return str(d.reason) === 'two_factor' ? t('Sign-in failed: wrong two-factor code') : t('Sign-in failed: wrong username or password');
     case 'link_opened': return t('Opened the computer in the desktop app');
     case 'session_start': return d.took_over === true ? t('Session started (took the computer over)') : t('Session started');
@@ -168,6 +169,9 @@ export const describeAudit = (e: AuditEvent): string => {
     case 'backup_downloaded': return t('Downloaded a backup of the server');
     case 'server_settings': {
       if (d.gateway !== undefined) return t('Turned the server gateway %1', str(d.gateway));
+      if (d.lunadesk_require_mfa !== undefined) {
+        return d.lunadesk_require_mfa === true ? t('Required two-step sign-in at the Lunadesk address') : t('Stopped requiring two-step sign-in at the Lunadesk address');
+      }
       if (d.turn_server_added !== undefined) return t('Added TURN server %1', str(d.turn_server_added));
       if (d.turn_server_removed !== undefined) return t('Removed a TURN server');
       const r = d.audit_retention_days as Record<string, unknown> | undefined;

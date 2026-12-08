@@ -260,6 +260,8 @@ type Lunadesk = {
   qr?: string | null;
   expires_in?: number;
   error?: string | null;
+  /** Sign-ins at the public address need two-step sign-in (absent on older servers). */
+  require_mfa?: boolean;
 };
 
 const lunadeskPhaseText = (p: Lunadesk['phase']): string => {
@@ -285,6 +287,7 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
   const [error, setError] = useState('');
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [confirmMfaOff, setConfirmMfaOff] = useState(false);
 
   const load = async () => {
     try {
@@ -309,6 +312,26 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
       if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
       setState(body as Lunadesk);
       setConfirmUnlink(false);
+    } catch {
+      setError(t('Cannot reach the server'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setRequireMfa = async (on: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk/require-mfa`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ on }),
+      });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
+      setState(body as Lunadesk);
+      setConfirmMfaOff(false);
     } catch {
       setError(t('Cannot reach the server'));
     } finally {
@@ -346,6 +369,31 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
           <Row label={t('Public address')}>
             <a href={state.url} target="_blank" rel="noreferrer noopener"><code className="server-info-path">{state.url}</code></a>{' '}
             <button type="button" className="btn-secondary" onClick={() => void copy(state.url!)}>{copied ? t('Copied') : t('Copy')}</button>
+          </Row>
+        )}
+        {state.require_mfa !== undefined && (
+          <Row label={t('Two-step sign-in')}>
+            <span className={`server-gateway-state server-gateway-${state.require_mfa ? 'running' : 'failing'}`}>
+              {state.require_mfa ? t('Required at the public address') : t('Not required at the public address')}
+            </span>
+            <div className="form-hint">
+              {state.require_mfa
+                ? t('Accounts without two-step sign-in cannot sign in at the public address; they turn it on from this network first. Sign-ins on this network, agents and the desktop app are not affected.')
+                : t('A password alone signs in at the public address. Anyone on the internet who guesses or steals a password gets in.')}
+            </div>
+            {state.require_mfa && !confirmMfaOff && (
+              <button type="button" className="btn-secondary" onClick={() => setConfirmMfaOff(true)} disabled={busy}>{t('Do not require')}</button>
+            )}
+            {state.require_mfa && confirmMfaOff && (
+              <div role="group" aria-label={t('Do not require')} style={{ marginTop: 8 }}>
+                <div className="form-hint">{t('Not recommended: accounts with only a password become reachable from the internet. The change is written to the access log.')}</div>
+                <button type="button" className="btn-danger" onClick={() => void setRequireMfa(false)} disabled={busy}>{t('Do not require')}</button>{' '}
+                <button type="button" className="btn-secondary" onClick={() => setConfirmMfaOff(false)} disabled={busy}>{t('Keep it')}</button>
+              </div>
+            )}
+            {!state.require_mfa && (
+              <button type="button" className="btn-primary" onClick={() => void setRequireMfa(true)} disabled={busy}>{t('Require')}</button>
+            )}
           </Row>
         )}
         {phase === 'pending' && state.code && state.verify_url && (
