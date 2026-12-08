@@ -303,6 +303,8 @@ const vi: Record<string, string> = {
   'Access from the internet': 'Truy cập từ Internet',
   // ---- Lunadesk (ServerInfo.tsx, server/src/lunadesk.rs) ----
   'Lunadesk no longer accepts this server\'s key': 'Lunadesk không còn nhận khoá của server này',
+  'Suspended by Lunadesk': 'Bị Lunadesk tạm ngưng',
+  'Lunadesk has turned this workspace off, or the account that owns it. The address does not answer until it is turned on again there; this server then connects by itself, with nothing to link again.': 'Lunadesk đã tắt workspace này, hoặc tài khoản sở hữu nó. Địa chỉ không phản hồi cho tới khi được bật lại ở đó; khi ấy server tự kết nối, không cần liên kết lại.',
   'Waiting for approval': 'Đang chờ duyệt',
   'The code expired': 'Mã đã hết hạn',
   'The request was denied': 'Yêu cầu đã bị từ chối',

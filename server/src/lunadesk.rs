@@ -127,6 +127,8 @@ async fn refresh_relay(key: String) {
 
 /// The first byte of a stream the hub opens: plain HTTP for this server's HTTP port.
 const KIND_HTTP: u8 = 1;
+/// How often a server whose workspace is suspended asks whether it still is.
+const SUSPENDED_RETRY: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -359,6 +361,8 @@ enum Tunnel {
     /// The service refused the key (rotated, unlinked there, or another
     /// server took the workspace): nothing is tried until it is linked again.
     Revoked,
+    /// The service has suspended the workspace: asked again now and then.
+    Suspended,
 }
 
 #[derive(Clone)]
@@ -438,6 +442,9 @@ enum Ended {
     Changed,
     Gone,
     Revoked,
+    /// The key is good, but the service has suspended the workspace (or blocked
+    /// its owner's account): it comes back by itself when that ends.
+    Suspended,
     Failed(String),
 }
 
@@ -453,7 +460,7 @@ async fn supervise() {
             }
             continue;
         };
-        if !matches!(*SHARED.tunnel.lock().unwrap_or_else(|e| e.into_inner()), Tunnel::Reconnecting(_)) {
+        if !matches!(*SHARED.tunnel.lock().unwrap_or_else(|e| e.into_inner()), Tunnel::Reconnecting(_) | Tunnel::Suspended) {
             set_tunnel(Tunnel::Connecting);
         }
         let started = Instant::now();
@@ -466,6 +473,17 @@ async fn supervise() {
                 set_relay(None);
                 if rx.changed().await.is_err() {
                     return;
+                }
+            }
+            Ended::Suspended => {
+                if !matches!(*SHARED.tunnel.lock().unwrap_or_else(|e| e.into_inner()), Tunnel::Suspended) {
+                    warn!("Lunadesk: the service has suspended this workspace; the address is off until it is resumed there");
+                }
+                set_tunnel(Tunnel::Suspended);
+                set_relay(None);
+                tokio::select! {
+                    r = rx.changed() => if r.is_err() { return },
+                    _ = tokio::time::sleep(SUSPENDED_RETRY) => {}
                 }
             }
             Ended::Failed(why) => {
@@ -495,6 +513,7 @@ async fn run_once(run: &Run, rx: &mut watch::Receiver<Option<Run>>) -> Ended {
         match tokio_tungstenite::client_async(request, io).await {
             Ok((ws, _)) => Ok(ws),
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == StatusCode::UNAUTHORIZED => Err(Ended::Revoked),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => Err(Ended::Suspended),
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(Ended::Failed(format!("the hub answered {}", response.status()))),
             Err(e) => Err(Ended::Failed(e.to_string())),
         }
@@ -633,6 +652,7 @@ async fn status_json(db: &sqlx::SqlitePool) -> Value {
             Tunnel::Connected => ("connected", None),
             Tunnel::Reconnecting(why) => ("reconnecting", Some(why)),
             Tunnel::Revoked => ("revoked", None),
+            Tunnel::Suspended => ("suspended", None),
             Tunnel::Off | Tunnel::Connecting => ("connecting", None),
         },
     };

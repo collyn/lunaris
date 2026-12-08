@@ -250,7 +250,7 @@ function PortsSection({ token, apiBase, ports, onChanged }: {
 
 /** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
 type Lunadesk = {
-  phase: 'unlinked' | 'pending' | 'expired' | 'denied' | 'failed' | 'connecting' | 'connected' | 'reconnecting' | 'revoked';
+  phase: 'unlinked' | 'pending' | 'expired' | 'denied' | 'failed' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'suspended';
   service: string;
   linked: boolean;
   name?: string | null;
@@ -268,6 +268,7 @@ const lunadeskPhaseText = (p: Lunadesk['phase']): string => {
     case 'connecting': return t('Connecting…');
     case 'reconnecting': return t('Connecting again…');
     case 'revoked': return t('Lunadesk no longer accepts this server\'s key');
+    case 'suspended': return t('Suspended by Lunadesk');
     case 'pending': return t('Waiting for approval');
     case 'expired': return t('The code expired');
     case 'denied': return t('The request was denied');
@@ -337,6 +338,7 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
         <Row label={t('State')}>
           <span className={`server-gateway-state server-gateway-${stateClass}`}>{lunadeskPhaseText(phase)}</span>
           {phase === 'reconnecting' && <div className="form-hint">{t('The address does not answer until the server is connected again. Nothing to do: it keeps trying.')}</div>}
+          {phase === 'suspended' && <div className="form-hint">{t('Lunadesk has turned this workspace off, or the account that owns it. The address does not answer until it is turned on again there; this server then connects by itself, with nothing to link again.')}</div>}
           {phase === 'revoked' && <div className="form-hint">{t('The key was rotated or the link was removed on Lunadesk, or another server was linked to the same workspace. Link this server again to bring the address back.')}</div>}
           {state.error && (phase === 'failed' || phase === 'reconnecting') && <div className="server-gateway-error">{t(state.error)}</div>}
         </Row>
