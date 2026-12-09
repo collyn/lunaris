@@ -38,6 +38,21 @@ fn install_kind_of(windows: bool, in_docker: bool, exe: &str, deb_installed: boo
     }
 }
 
+/// How this program was installed (see install_kind_of).
+pub(crate) fn install_kind() -> &'static str {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    install_kind_of(
+        cfg!(windows),
+        std::path::Path::new("/.dockerenv").exists(),
+        &exe,
+        std::path::Path::new("/var/lib/dpkg/info/lunaris-server.list").exists(),
+    )
+}
+
 fn install_json() -> serde_json::Value {
     let exe = std::env::current_exe()
         .ok()
@@ -77,6 +92,8 @@ pub fn info_json(admin: bool) -> serde_json::Value {
     if admin {
         out["update"] = update_json(update_notice::checks(), update_notice::last());
         out["install"] = install_json();
+        // Whether "Update now" works here, and the last update (self_update.rs).
+        out["self_update"] = crate::self_update::json();
         out["ports"] = crate::ports::json();
         out["data_dir"] = data_dir_text().into();
     }
@@ -110,6 +127,34 @@ pub async fn check_update(
     }
     update_notice::check_on_request().await;
     Ok(info(user, state).await)
+}
+
+/// POST /api/admin/server/update {"version"?}: starts updating this server
+/// to that release (the latest known one when none is named). Answers the
+/// server's info, with the update's state.
+pub async fn start_update(
+    admin: crate::auth::AdminUser,
+    state: axum::extract::State<std::sync::Arc<crate::signaling::SignalingState>>,
+    body: Option<Json<serde_json::Value>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let named = body.as_ref().and_then(|b| b.get("version")).and_then(|v| v.as_str()).map(str::to_string);
+    let version = match named.or_else(|| update_notice::last().and_then(|l| l.latest.map(|(v, _)| v))) {
+        Some(v) => v,
+        None => return (axum::http::StatusCode::CONFLICT, Json(serde_json::json!({ "error": "No newer release is known yet: check for updates first." }))).into_response(),
+    };
+    let result = crate::self_update::start(&version).await;
+    state.audit.action(
+        &admin.user_id,
+        &admin.username,
+        crate::audit::kind::SERVER_UPDATE,
+        None,
+        serde_json::json!({ "version": version, "started": result.is_ok() }),
+    );
+    match result {
+        Ok(_) => Json(info_json(true)).into_response(),
+        Err(e) => (axum::http::StatusCode::CONFLICT, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
 }
 
 #[cfg(test)]

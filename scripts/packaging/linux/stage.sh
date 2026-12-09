@@ -28,6 +28,11 @@ case "$KIND" in
         # Unattended screen capture on Wayland (no portal prompt): the root
         # capture service, see docs/linux-capture-service.md.
         install -Dm644 "$ROOT/scripts/linux-host/lunaris-capture.service" "$DEST/usr/lib/systemd/system/lunaris-capture.service"
+        # Updates from the server's web page without root in the agent: the
+        # request folder and the root service that installs (update_helper.rs).
+        install -Dm644 "$HERE/lunaris-agent-update.path" "$DEST/usr/lib/systemd/system/lunaris-agent-update.path"
+        install -Dm644 "$HERE/lunaris-agent-update.service" "$DEST/usr/lib/systemd/system/lunaris-agent-update.service"
+        install -Dm644 "$HERE/lunaris-agent-update.tmpfiles" "$DEST/usr/lib/tmpfiles.d/lunaris-agent-update.conf"
         ;;
     client)
         # The stream window only: no uinput access (that is the agent's).

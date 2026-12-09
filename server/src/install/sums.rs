@@ -71,7 +71,7 @@ pub async fn verified_sums(version: &str) -> Option<Arc<Vec<u8>>> {
     }
 }
 
-async fn fetch_and_verify(version: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_and_verify(version: &str) -> Result<Vec<u8>, String> {
     let base = format!("{}v{version}/", updater::DOWNLOAD_PREFIX);
     let sums = get(&format!("{base}{}", verify::SUMS_NAME), SUMS_CAP).await?;
     let sig = get(&format!("{base}{}", verify::SIG_NAME), SIG_CAP).await?;
@@ -154,7 +154,7 @@ fn split_url(url: &str) -> Result<(String, String), String> {
     Ok((host, path.to_string()))
 }
 
-pub(super) async fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let (host, path) = split_url(&url)?;

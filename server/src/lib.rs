@@ -27,6 +27,7 @@ mod host_update;
 mod ice_servers;
 mod backup;
 mod server_info;
+mod self_update;
 mod import;
 mod takeover;
 mod install;
@@ -251,6 +252,8 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
         Some("backup") => backup::run_backup(rest),
         Some("restore") => backup::run_restore(rest),
         Some("reset-ports") => ports::run_reset(rest),
+        // The root service lunaris-server-update runs this (self_update.rs).
+        Some("apply-update") => self_update::apply_command(),
         #[cfg(windows)]
         Some("prepare-data-dir") => service::prepare_data_dir_command(),
         #[cfg(windows)]
@@ -426,6 +429,8 @@ pub(crate) async fn run_server(
         // Version, update, ports and data folder (server_info.rs).
         .route("/api/server/info", get(server_info::info))
         .route("/api/admin/server/update-check", post(server_info::check_update))
+        // Update this server to a newer release from the page (self_update.rs).
+        .route("/api/admin/server/update", post(server_info::start_update))
         // The server's data as one file, and back (backup.rs).
         .route("/api/admin/server/backup", get(backup::download))
         .route(

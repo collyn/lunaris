@@ -29,7 +29,7 @@ use tracing::{error, info};
 
 use crate::{auth::AdminUser, security, signaling::SignalingState};
 
-mod sums;
+pub(crate) mod sums;
 pub mod add_link;
 
 /// Prefix of install tokens (easy to recognise in logs and leaks).

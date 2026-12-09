@@ -1,0 +1,15 @@
+# Updates of the Lunaris server asked for on its web page: the server, which
+# runs without root, writes update-request.json into its data folder and this
+# starts lunaris-server-update.service (server/src/self_update.rs).
+# `systemctl disable --now lunaris-server-update.path` turns it off (or
+# LUNARIS_SELF_UPDATE=off in /etc/lunaris/server.env).
+[Unit]
+Description=Lunaris server: watch for update requests
+Documentation=https://github.com/collyn/lunaris
+
+[Path]
+PathExists=/var/lib/lunaris/update-request.json
+Unit=lunaris-server-update.service
+
+[Install]
+WantedBy=paths.target

@@ -40,6 +40,7 @@ pub mod rustdesk;
 pub mod settings;
 mod share;
 mod self_update;
+mod update_helper;
 mod sign_in;
 mod single;
 mod status;
@@ -266,6 +267,10 @@ enum Command {
         /// With --check: one line of JSON
         #[arg(long, requires = "check")]
         json: bool,
+        /// Root only: install what the agents of this computer asked for
+        /// (the package's lunaris-agent-update service runs this)
+        #[arg(long, hide = true, conflicts_with = "check")]
+        from_requests: bool,
     },
     /// Take this computer off its Lunaris server: the server removes it
     /// from its list, and the agent forgets the server (its address,
@@ -429,7 +434,10 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         Some(Command::Status { json: true, .. }) => return cli::status_json(&config_path),
         Some(Command::Status { show_password, .. }) => return cli::status(&config_path, *show_password).await,
         Some(Command::Leave) => return cli::leave(&config_path),
-        Some(Command::Update { check, json }) => {
+        Some(Command::Update { from_requests: true, .. }) => {
+            return std::thread::spawn(update_helper::serve).join().map_err(|_| "the update failed")?.map_err(Into::into);
+        }
+        Some(Command::Update { check, json, .. }) => {
             let (check, json, config_path) = (*check, *json, config_path.clone());
             // Blocking HTTP: on a thread of its own, not the runtime's.
             return std::thread::spawn(move || cli::update(&config_path, check, json)).join().map_err(|_| "the update failed")?;

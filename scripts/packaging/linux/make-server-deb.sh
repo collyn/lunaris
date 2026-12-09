@@ -34,6 +34,9 @@ root="$work/$NAME"
 install -Dm755 "$BIN" "$root/usr/bin/$NAME"
 install -Dm644 "$HERE/lunaris-server.service" "$root/usr/lib/systemd/system/lunaris-server.service"
 install -Dm644 "$HERE/lunaris-server.sysusers" "$root/usr/lib/sysusers.d/lunaris-server.conf"
+# Updates from the web page: the root service a request starts (self_update.rs).
+install -Dm644 "$HERE/lunaris-server-update.path" "$root/usr/lib/systemd/system/lunaris-server-update.path"
+install -Dm644 "$HERE/lunaris-server-update.service" "$root/usr/lib/systemd/system/lunaris-server-update.service"
 install -Dm644 "$ROOT/LICENSE" "$root/usr/share/doc/$NAME/copyright"
 
 mkdir -p "$root/DEBIAN"
@@ -149,6 +152,17 @@ if command -v systemctl >/dev/null 2>&1; then
             systemctl restart lunaris-server.service >/dev/null 2>&1 || true
         fi
     fi
+    # Updates from the web page (server/src/self_update.rs): on with a new
+    # install and once on an upgrade from before them; afterwards the
+    # admin's choice stays. (Never restarted here: this may be running
+    # inside lunaris-server-update.service.)
+    if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.9.9; then
+        if [ -d /run/systemd/system ]; then
+            systemctl enable --now lunaris-server-update.path >/dev/null 2>&1 || true
+        else
+            systemctl enable lunaris-server-update.path >/dev/null 2>&1 || true
+        fi
+    fi
 fi
 
 if [ -z "$2" ] || [ "$had_db" = no ]; then
@@ -179,6 +193,7 @@ set -e
 # Stopped, not disabled: a reinstall starts it again (purge drops the link).
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl stop lunaris-server.service >/dev/null 2>&1 || true
+    systemctl disable --now lunaris-server-update.path >/dev/null 2>&1 || true
 fi
 exit 0
 EOF

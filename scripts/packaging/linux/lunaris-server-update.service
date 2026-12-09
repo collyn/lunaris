@@ -1,0 +1,15 @@
+# Installs the Lunaris server release asked for on the web page, as root:
+# only a release newer than the installed server, only its .deb, only when
+# the release's Ed25519-signed checksum list vouches for the file
+# (server/src/self_update.rs). Started by lunaris-server-update.path.
+[Unit]
+Description=Lunaris server: install a requested update
+Documentation=https://github.com/collyn/lunaris
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=LUNARIS_DATA_DIR=/var/lib/lunaris
+ExecStart=/usr/bin/lunaris-server apply-update
+TimeoutStartSec=20min

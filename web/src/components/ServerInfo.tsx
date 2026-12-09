@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { SettingsLayout, type SettingsCategory } from './SettingsLayout';
 import { useLunadesk, type Lunadesk } from '../lunadesk';
-import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, updateSteps, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
+import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, updateSteps, updating, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
 
 /** GET /api/server/info (server/src/server_info.rs). */
 const useServerInfo = (token: string | null, apiBase: () => string) => {
@@ -44,8 +44,94 @@ const useServerInfo = (token: string | null, apiBase: () => string) => {
       .catch(() => setError(t('Cannot reach the server')))
       .finally(() => setChecking(false));
   };
-  return { info, error, loading, reload, checking, checkUpdate };
+  return { info, error, loading, reload, checking, checkUpdate, setInfo };
 };
+
+/** "Update now" (POST /api/admin/server/update, self_update.rs): the server
+ *  installs a newer release itself, and the page follows it through the
+ *  restart. */
+function UpdateNow({ token, apiBase, info, onInfo }: { token: string; apiBase: () => string; info: ServerInfo; onInfo: (i: ServerInfo) => void }) {
+  const self = info.selfUpdate;
+  const latest = info.update?.available ? info.update.latest : undefined;
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState('');
+  // When the page was opened: an update of the last day is still told.
+  const [opened] = useState(() => Date.now());
+  const busy = updating(self);
+  // While it runs: the info again every few seconds. The server restarts on
+  // the way: a request that fails then is only waited out.
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setInterval(() => {
+      fetch(`${apiBase()}/api/server/info`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => (r.ok ? r.json() : null))
+        .then(body => { const next = body && parseServerInfo(body); if (next) onInfo(next); })
+        .catch(() => { /* restarting */ });
+    }, 3000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, token]);
+  const start = () => {
+    if (!latest || !window.confirm(t('Update this server to Lunaris %1 now? It restarts: whoever is connected is cut off for a moment, and the computers come back by themselves.', latest))) return;
+    setStarting(true);
+    setError('');
+    fetch(`${apiBase()}/api/admin/server/update`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: latest }),
+    })
+      .then(async (r) => {
+        const body = await r.json().catch(() => null);
+        if (r.status === 404 || r.status === 405) { setError(t('This server is from before updates from this page: update it once as below.')); return; }
+        if (!r.ok) { setError(typeof body?.error === 'string' ? t(body.error) : t('The update could not be started')); return; }
+        const next = parseServerInfo(body);
+        if (next) onInfo(next);
+      })
+      .catch(() => setError(t('Cannot reach the server')))
+      .finally(() => setStarting(false));
+  };
+  const state = self?.state;
+  const recent = state && opened - state.at < 24 * 3600 * 1000;
+  const phaseText: Record<string, string> = {
+    requested: t('Waiting for the server\'s update service…'),
+    checking: t('Downloading Lunaris %1 and checking its signature…', state?.version ?? ''),
+    installing: t('Installing Lunaris %1: the server restarts…', state?.version ?? ''),
+  };
+  let body: ReactNode = null;
+  if (busy && state) {
+    body = (
+      <div className="server-self-update busy" role="status">
+        <span className="spin-dot" aria-hidden="true" />
+        <span className="server-self-update-text">{phaseText[state.phase]}</span>
+      </div>
+    );
+  } else if (state?.phase === 'done' && recent && state.version === info.version) {
+    const stale = webVersion() && webVersion() !== info.version;
+    body = (
+      <div className="server-self-update done" role="status">
+        <span className="server-self-update-text">{t('Updated to Lunaris %1.', state.version)}</span>
+        {stale && <button type="button" className="btn-primary" onClick={() => window.location.reload()}>{t('Reload the page')}</button>}
+        <span className="form-hint">{t('Next, the computers: Agent and updates in each computer\'s ⋯ menu updates its agent to this version.')}</span>
+      </div>
+    );
+  } else if (latest && self?.supported) {
+    body = (
+      <div className="server-self-update">
+        {state?.phase === 'failed' && recent && <div className="form-error">{t('The last update did not work: %1', state.error ? t(state.error) : '?')}</div>}
+        <span className="server-self-update-text">{t('Lunaris %1 is ready to install. The server downloads it, checks its signature, installs it and restarts.', latest)}</span>
+        <button type="button" className="btn-primary" onClick={start} disabled={starting}>{starting ? t('Starting…') : t('Update now')}</button>
+      </div>
+    );
+  } else if (latest && self?.why) {
+    body = <p className="form-hint server-info-hint">{t(self.why)}</p>;
+  }
+  return (
+    <>
+      {error && <div className="form-error">{error}</div>}
+      {body}
+    </>
+  );
+}
 
 const Row = ({ label, children }: { label: string; children: ReactNode }) => (
   <div className="ssd-info-row">
@@ -674,7 +760,7 @@ export function AdminRemoteAccess({ token, apiBase, onGuide }: { token: string; 
 }
 
 export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string; apiBase: () => string; focusUpdate?: number }) {
-  const { info, error, loading, reload, checking, checkUpdate } = useServerInfo(token, apiBase);
+  const { info, error, loading, reload, checking, checkUpdate, setInfo } = useServerInfo(token, apiBase);
   const update = info?.update;
   const [category, setCategory] = useState<ServerCategory>('version');
   // Opened from the banner's "How to update": that category, scrolled to
@@ -684,7 +770,7 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
     if (!focusUpdate || !hasInfo) return;
     const timer = window.setTimeout(() => {
       setCategory('version');
-      window.setTimeout(() => document.getElementById('server-update-howto')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+      window.setTimeout(() => (document.querySelector('.server-self-update') ?? document.getElementById('server-update-howto'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [focusUpdate, hasInfo]);
@@ -733,8 +819,9 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
                     </Row>
                   ) : null}
                 </dl>
-                <p className="form-hint server-info-hint">{t('The server never updates itself: update the package, the Docker image or the service the way it was installed.')}</p>
-                <HowToUpdate info={info} />
+                <UpdateNow token={token} apiBase={apiBase} info={info} onInfo={setInfo} />
+                {!info.selfUpdate && <p className="form-hint server-info-hint">{t('The server never updates itself: update the package, the Docker image or the service the way it was installed.')}</p>}
+                {!info.selfUpdate?.supported && <HowToUpdate info={info} />}
               </>
             )}
 

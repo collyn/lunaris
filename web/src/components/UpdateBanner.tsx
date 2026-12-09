@@ -30,17 +30,19 @@ export function useServerUpdate(token: string | null, isAdmin: boolean, apiBase:
     writeDismissed(notice.latest);
     setDismissed(notice.latest);
   };
-  return { notice, available: updateAvailable(info), dismiss };
+  return { notice, available: updateAvailable(info), dismiss, canUpdate: !!info?.selfUpdate?.supported };
 }
 
 type Props = {
   notice: NonNullable<ReturnType<typeof useServerUpdate>['notice']>;
   onDismiss: () => void;
   onOpenServer: () => void;
+  /** The server can install it itself (Server page → Update now). */
+  canUpdate?: boolean;
 };
 
 /** "Lunaris X is available" across the top of the administrators' pages. */
-export function UpdateBanner({ notice, onDismiss, onOpenServer }: Props) {
+export function UpdateBanner({ notice, onDismiss, onOpenServer, canUpdate }: Props) {
   return (
     <div className="update-banner" role="status">
       <svg className="update-banner-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -57,7 +59,7 @@ export function UpdateBanner({ notice, onDismiss, onOpenServer }: Props) {
             {t('What is new')}
           </a>
         )}
-        <button type="button" className="btn-secondary update-banner-btn" onClick={onOpenServer}>{t('How to update')}</button>
+        <button type="button" className="btn-secondary update-banner-btn" onClick={onOpenServer}>{canUpdate ? t('Update now') : t('How to update')}</button>
         <button type="button" className="update-banner-close" onClick={onDismiss}
           aria-label={t('Hide until the next release')} title={t('Hide until the next release')}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">

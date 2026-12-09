@@ -1,0 +1,16 @@
+# Updates of the agent asked for from the Lunaris server's web page (or by
+# `lunaris-agent update` without root): the agent, which runs without root,
+# writes a request in /run/lunaris-agent-update and this starts
+# lunaris-agent-update.service, which installs that release when it is a
+# newer, rightly signed release of the project (agent/src/update_helper.rs).
+# `systemctl disable --now lunaris-agent-update.path` turns this off.
+[Unit]
+Description=Lunaris agent: watch for update requests
+Documentation=https://github.com/collyn/lunaris
+
+[Path]
+DirectoryNotEmpty=/run/lunaris-agent-update
+Unit=lunaris-agent-update.service
+
+[Install]
+WantedBy=paths.target

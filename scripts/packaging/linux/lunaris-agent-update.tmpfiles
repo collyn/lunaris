@@ -1,0 +1,3 @@
+# Where agents leave update requests: anyone may add a file, nobody may list
+# or change another's (sticky, no read). See lunaris-agent-update.path.
+d /run/lunaris-agent-update 1733 root root -

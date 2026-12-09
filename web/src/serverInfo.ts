@@ -15,7 +15,37 @@ export type ServerInfo = {
   gateway?: GatewayInfo;
   /** Administrators only: how this server was installed (server_info.rs install_kind_of). */
   install?: { kind: InstallKind; arch: string };
+  /** Administrators only: whether "Update now" works here, and the last update (self_update.rs). */
+  selfUpdate?: SelfUpdate;
 };
+
+export type SelfUpdatePhase = 'requested' | 'checking' | 'installing' | 'done' | 'failed';
+export type SelfUpdate = {
+  supported: boolean;
+  /** Why not, in words. */
+  why?: string;
+  state?: { version: string; phase: SelfUpdatePhase; error?: string; at: number };
+};
+const PHASES: SelfUpdatePhase[] = ['requested', 'checking', 'installing', 'done', 'failed'];
+
+/** An update is on its way (the page waits for it). */
+export function updating(s: SelfUpdate | undefined): boolean {
+  const p = s?.state?.phase;
+  return p === 'requested' || p === 'checking' || p === 'installing';
+}
+
+export function parseSelfUpdate(v: unknown): SelfUpdate | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const out: SelfUpdate = { supported: o.supported === true, why: str(o.why) };
+  if (o.state && typeof o.state === 'object') {
+    const s = o.state as Record<string, unknown>;
+    const phase = PHASES.find(p => p === s.phase);
+    const version = str(s.version);
+    if (phase && version) out.state = { version, phase, error: str(s.error), at: num(s.at) ?? 0 };
+  }
+  return out;
+}
 
 export type InstallKind = 'docker' | 'windows' | 'deb' | 'package' | 'service' | 'manual';
 const INSTALL_KINDS: InstallKind[] = ['docker', 'windows', 'deb', 'package', 'service', 'manual'];
@@ -107,6 +137,8 @@ export function parseServerInfo(body: unknown): ServerInfo | null {
     const kind = INSTALL_KINDS.find(k => k === i.kind);
     if (kind) info.install = { kind, arch: str(i.arch) || 'x86_64' };
   }
+  const selfUpdate = parseSelfUpdate(b.self_update);
+  if (selfUpdate) info.selfUpdate = selfUpdate;
   return info;
 }
 

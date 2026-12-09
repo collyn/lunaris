@@ -66,6 +66,9 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 UMask=0077
+# Its update requests (lunaris-agent-update.path): the only place it writes
+# outside its own folder.
+ReadWritePaths=-/run/lunaris-agent-update
 
 [Install]
 WantedBy=multi-user.target

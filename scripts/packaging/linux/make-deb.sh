@@ -97,6 +97,14 @@ if [ "$1" = configure ]; then
             fi
             systemctl try-restart lunaris-agent-system.service >/dev/null 2>&1 || true
         fi
+        # Updates from the server's web page (agent/src/update_helper.rs):
+        # on with a new install and once on an upgrade from before them;
+        # afterwards the admin's choice stays. (Never restarted here: this
+        # may be running inside lunaris-agent-update.service.)
+        systemd-tmpfiles --create lunaris-agent-update.conf >/dev/null 2>&1 || true
+        if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.9.9; then
+            systemctl enable --now lunaris-agent-update.path >/dev/null 2>&1 || true
+        fi
     fi
 fi
 EOF
@@ -104,7 +112,7 @@ EOF
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now lunaris-capture.service lunaris-agent-system.service >/dev/null 2>&1 || true
+    systemctl disable --now lunaris-capture.service lunaris-agent-system.service lunaris-agent-update.path >/dev/null 2>&1 || true
 fi
 EOF
     cat > "$root/DEBIAN/postrm" <<'EOF'

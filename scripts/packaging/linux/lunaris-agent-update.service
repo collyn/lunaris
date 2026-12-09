@@ -1,0 +1,14 @@
+# Installs the agent's release asked for in /run/lunaris-agent-update, as
+# root: only a release newer than the installed agent, only its .deb, only
+# when the release's Ed25519-signed checksum list vouches for the file
+# (agent/src/update_helper.rs). Started by lunaris-agent-update.path.
+[Unit]
+Description=Lunaris agent: install a requested update
+Documentation=https://github.com/collyn/lunaris
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/lunaris-agent update --from-requests
+TimeoutStartSec=20min

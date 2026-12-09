@@ -2,7 +2,7 @@
 // Run: npm run test:server-info
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressAfterPortChange, DEFAULT_LINKS, gatewayRunning, parseGateway, parseServerInfo, portsError, webVersion } from '../src/serverInfo.ts';
+import { addressAfterPortChange, DEFAULT_LINKS, gatewayRunning, parseGateway, parseServerInfo, portsError, updating, webVersion } from '../src/serverInfo.ts';
 
 test('what everyone gets', () => {
   const info = parseServerInfo({ version: '0.6.6', links: { website: 'https://example.test/', issues: 'javascript:alert(1)' } })!;
@@ -96,4 +96,18 @@ test('the page moves with the port it was opened on', () => {
   assert.equal(addressAfterPortChange({ protocol: 'http:', hostname: 'localhost', port: '5173' }, before, { http: 9000, https: null }), null);
   // An IPv6 host keeps its brackets, the default port counts as 80.
   assert.equal(addressAfterPortChange({ protocol: 'http:', hostname: '[fe80::1]', port: '' }, { http: 80, https: null }, { http: 8090, https: null }), 'http://[fe80::1]:8090/');
+});
+
+test('the self-update state is read safely', () => {
+  const info = parseServerInfo({
+    version: '0.9.9', links: {},
+    self_update: { supported: true, state: { version: '0.10.0', phase: 'installing', at: 5 } },
+  })!;
+  assert.deepEqual(info.selfUpdate, { supported: true, why: undefined, state: { version: '0.10.0', phase: 'installing', error: undefined, at: 5 } });
+  assert.equal(updating(info.selfUpdate), true);
+  const off = parseServerInfo({ version: '0.9.9', links: {}, self_update: { supported: false, why: 'no', state: { version: '1.0.0', phase: 'weird' } } })!;
+  assert.equal(off.selfUpdate?.why, 'no');
+  assert.equal(off.selfUpdate?.state, undefined);
+  assert.equal(updating(off.selfUpdate), false);
+  assert.equal(parseServerInfo({ version: '0.9.8', links: {} })!.selfUpdate, undefined);
 });

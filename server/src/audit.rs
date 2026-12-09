@@ -77,6 +77,8 @@ pub mod kind {
     pub const HOST_RENAMED: &str = "host_renamed";
     pub const HOST_KEY_RESET: &str = "host_key_reset";
     pub const HOST_UPDATE: &str = "host_update";
+    /// The server was updated from its web page (self_update.rs).
+    pub const SERVER_UPDATE: &str = "server_update";
     /// Wake-on-LAN packets were sent for the computer.
     pub const HOST_WAKE: &str = "host_wake";
     /// The computer, or its agent, was restarted from the web.

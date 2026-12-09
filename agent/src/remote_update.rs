@@ -50,9 +50,16 @@ fn refuse(code: &'static str, text: impl Into<String>) -> Refusal {
     Refusal { code, text: text.into() }
 }
 
-/// Whether an agent installed as `install` can install a release by itself here.
+/// Whether an agent installed as `install` can install a release by itself
+/// here: the Windows service, or a Linux .deb with the package's root update
+/// service (update_helper.rs).
 pub fn can_install(install: &str) -> bool {
-    cfg!(windows) && install == common::INSTALL_WINDOWS
+    can_install_with(install, crate::update_helper::available())
+}
+
+fn can_install_with(install: &str, linux_helper: bool) -> bool {
+    (cfg!(windows) && install == common::INSTALL_WINDOWS)
+        || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && install == common::INSTALL_DEB && linux_helper)
 }
 
 /// What `AgentBuild.remote_update` says: this computer allows it and this
@@ -64,7 +71,7 @@ pub fn offered() -> bool {
 
 /// "0.8.3" from "0.8.3" or "v0.8.3": three numbers and nothing else, as it
 /// goes into the download address.
-fn release_version(wanted: &str) -> Option<String> {
+pub(crate) fn release_version(wanted: &str) -> Option<String> {
     let v = wanted.trim().trim_start_matches('v');
     let parts: Vec<&str> = v.split('.').collect();
     let numbers = parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()));
@@ -291,6 +298,9 @@ pub(crate) fn run_installer_task(installer: &Path) -> Result<(), String> {
     start_installer()
 }
 
+/// How long a Linux agent waits for its update service (the server waits 15 minutes).
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(12 * 60);
+
 /// One update at a time; stays set once the installer was started (this
 /// program ends within moments).
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -315,6 +325,21 @@ fn update(wanted: &str, trusted: bool, config_path: &str, who: &str) -> Result<S
     let version = check_request(env!("CARGO_PKG_VERSION"), wanted, allowed, can_install(&crate::build_info::current_install()), trusted)?;
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err(refuse(common::UPDATE_BUSY, "An update is already being installed on this computer."));
+    }
+    // Linux: the package's root service installs it (update_helper.rs); the
+    // answer goes once it has checked the release and starts installing.
+    if !cfg!(windows) {
+        let result = crate::update_helper::request(&version)
+            .and_then(|id| {
+                info!("Update to {} asked for by {} on the server: handed to this computer's update service", version, who);
+                crate::update_helper::wait(&id, ANSWER_WITHIN)
+            })
+            .map(|_| version.clone())
+            .map_err(|e| refuse(common::UPDATE_FAILED, format!("{e}: nothing is installed.")));
+        if result.is_err() {
+            BUSY.store(false, Ordering::SeqCst);
+        }
+        return result;
     }
     let result = (|| {
         let failed = |what: String| refuse(common::UPDATE_FAILED, what);
@@ -520,10 +545,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_windows_installer_install_updates_itself() {
-        assert_eq!(can_install(common::INSTALL_WINDOWS), cfg!(windows));
-        for kind in [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
-            assert!(!can_install(kind), "{kind}");
+    fn the_windows_service_and_a_deb_with_its_update_service_update_themselves() {
+        assert_eq!(can_install_with(common::INSTALL_WINDOWS, false), cfg!(windows));
+        assert_eq!(can_install_with(common::INSTALL_DEB, true), cfg!(all(target_os = "linux", target_arch = "x86_64")));
+        assert!(!can_install_with(common::INSTALL_DEB, false));
+        for kind in [common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
+            assert!(!can_install_with(kind, true), "{kind}");
         }
         assert_eq!(release_url("0.9.0", NAME), "https://github.com/collyn/lunaris/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
         assert_eq!(update_dir(r"/var/lib/x/agent_config.json"), Path::new("/var/lib/x/update"));

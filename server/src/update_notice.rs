@@ -53,7 +53,7 @@ fn remember(latest: Option<(String, String)>, error: Option<String>) {
 
 /// Whether `latest` (a version or tag) is newer than this server.
 pub fn is_newer(latest: &str) -> bool {
-    updater::version::is_newer(updater::CURRENT_VERSION, latest)
+    updater::version::is_newer(&crate::self_update::own_version(), latest)
 }
 
 const HOST: &str = "api.github.com";

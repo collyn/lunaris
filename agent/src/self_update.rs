@@ -38,6 +38,12 @@ fn how_for(install: &str, x86_64: bool) -> &'static str {
     }
 }
 
+/// The .deb of release `version` for this agent, when it was installed from
+/// one (update_helper.rs).
+pub fn deb_file(version: &str) -> Option<String> {
+    (how() == "deb").then(|| file_for("deb", version)).flatten()
+}
+
 /// The release file that updates an agent installed as `how`.
 fn file_for(how: &str, version: &str) -> Option<String> {
     match how {
@@ -71,7 +77,7 @@ impl Check {
 
 /// This agent's version: its own, or in a development build the one
 /// LUNARIS_UPDATE_FROM_VERSION names (to try an update without an old build).
-fn current_version() -> String {
+pub(crate) fn current_version() -> String {
     if cfg!(debug_assertions) {
         if let Some(v) = std::env::var("LUNARIS_UPDATE_FROM_VERSION").ok().filter(|v| updater::version::parse(v).is_some()) {
             return v;
@@ -110,6 +116,15 @@ pub fn install(config_path: &str) -> Result<String, String> {
             found.latest, found.page_url
         ));
     };
+    // Not root, and the package's update service is there: it installs,
+    // without asking for a password (update_helper.rs).
+    #[cfg(target_os = "linux")]
+    if found.how == "deb" && unsafe { libc::geteuid() } != 0 && crate::update_helper::available() {
+        println!("Asking this computer's update service to install release {}...", found.latest);
+        let id = crate::update_helper::request(&found.latest)?;
+        crate::update_helper::wait(&id, std::time::Duration::from_secs(15 * 60))?;
+        return Ok(found.latest);
+    }
     let dir = download_dir(config_path);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -153,6 +168,12 @@ fn run_installer(how: &str, file: &Path) -> Result<(), String> {
     if how != "deb" {
         return Err("not on this system".into());
     }
+    apt_install(file)
+}
+
+/// `apt-get install` of a checked .deb: as root, or through pkexec.
+#[cfg(target_os = "linux")]
+pub fn apt_install(file: &Path) -> Result<(), String> {
     // apt, not dpkg: what the new version needs is installed with it.
     let root = unsafe { libc::geteuid() } == 0;
     let mut command = if root {

@@ -194,6 +194,17 @@ mod imp {
         let existing_db = Path::new(DATA_DIR).join("lunaris.db").exists();
         systemctl(&["daemon-reload"])?;
         systemctl(&["enable", SERVICE])?;
+        // Updates from the web page (self_update.rs): a root service that a
+        // request in the data folder starts.
+        let units = std::fs::write(crate::self_update::SERVICE_UPDATE_UNIT, crate::self_update::service_update_unit(BIN_PATH))
+            .and_then(|_| std::fs::write(crate::self_update::SERVICE_PATH_UNIT, crate::self_update::service_path_unit()));
+        match units {
+            Ok(()) => {
+                let _ = systemctl(&["daemon-reload"]);
+                let _ = systemctl(&["enable", "--now", "lunaris-server-update.path"]);
+            }
+            Err(e) => eprintln!("lunaris-server: the update service could not be written ({e}); updates from the web page stay off."),
+        }
         systemctl(&["restart", SERVICE])?;
         // A server run by hand here: the service takes over its data when it
         // has no account yet (takeover.rs), also from where this was run.
@@ -223,8 +234,10 @@ mod imp {
         let purge = args.iter().any(|a| a == "--purge");
         refuse_if_packaged("remove it with `apt remove lunaris-server` (`apt purge` also deletes the data)")?;
         require_root()?;
-        let _ = systemctl(&["disable", "--now", SERVICE]);
+        let _ = systemctl(&["disable", "--now", SERVICE, "lunaris-server-update.path"]);
         let _ = std::fs::remove_file(UNIT_PATH);
+        let _ = std::fs::remove_file(crate::self_update::SERVICE_PATH_UNIT);
+        let _ = std::fs::remove_file(crate::self_update::SERVICE_UPDATE_UNIT);
         let _ = systemctl(&["daemon-reload"]);
         let _ = std::fs::remove_file(BIN_PATH);
         if purge {

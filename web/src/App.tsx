@@ -488,7 +488,7 @@ function App() {
         // Token expired/invalid
         handleLogout();
       } else {
-        setHostsError("Failed to fetch host list");
+        setHostsError(t('Could not load the list of computers.'));
       }
     } catch (err) {
       setHostsError("Failed to connect to signaling server");
@@ -2073,6 +2073,7 @@ function App() {
                   notice={serverUpdate.notice}
                   onDismiss={serverUpdate.dismiss}
                   onOpenServer={() => { setActiveTab('server'); setServerFocusUpdate(n => n + 1); }}
+                  canUpdate={serverUpdate.canUpdate}
                 />
               )}
 
@@ -2285,25 +2286,6 @@ function App() {
                             {ICON_GEAR}
                             {t('Default stream settings')}
                           </button>
-                          <button
-                            onClick={fetchHosts}
-                            disabled={hostsLoading}
-                            className="btn-secondary refresh-btn"
-                            title={t('Refresh')}
-                          >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              className={hostsLoading ? 'spin' : ''}
-                            >
-                              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-                            </svg>
-                            {t('Sync Devices')}
-                          </button>
                         </div>
                       </div>
 
@@ -2317,7 +2299,7 @@ function App() {
 
                       {hostsError && (
                         <div className="error-card">
-                          <div className="error-title">⚠️ Sync Error</div>
+                          <div className="error-title">⚠️ {t('Could not load the computers')}</div>
                           <div className="error-desc">{hostsError}</div>
                           <button onClick={fetchHosts} className="btn-secondary">{t('Try again')}</button>
                         </div>
@@ -2326,7 +2308,7 @@ function App() {
                       {hostsLoading && computerHosts.length === 0 && sources.length === 0 ? (
                         <div className="loading-card">
                           <div className="tech-loader"></div>
-                          <div>Syncing active host agent list...</div>
+                          <div>{t('Loading computers…')}</div>
                         </div>
                       ) : computerHosts.length === 0 && sources.length === 0 ? (
                         <div className="empty-card">
