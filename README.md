@@ -18,33 +18,16 @@ web browser.
 
 ## Install
 
-It takes three steps. Everything you need is on the
-[download page](https://github.com/collyn/lunaris/releases/latest).
-
 ### 1. Install the server
 
 Pick one computer that is usually on: it keeps your list of computers and
-your accounts.
+your accounts. Get the server for its system from the
+**[download page](https://github.com/collyn/lunaris/releases/latest)**: the
+table at the top has Windows, Ubuntu/Debian, other Linux and macOS, and the
+commands to paste.
 
-- **Windows:** download
-  [lunaris-server-installer-windows.exe](https://github.com/collyn/lunaris/releases/latest/download/lunaris-server-installer-windows.exe)
-  and run it.
-  At the end it opens the Lunaris page and shows your **setup code**.
-- **Ubuntu or Debian:** open a terminal and paste these lines. They download
-  the newest version (for a normal PC or an ARM computer such as a Raspberry
-  Pi), install it, and show your **setup code**:
-
-  ```bash
-  V=$(wget -qO- https://api.github.com/repos/collyn/lunaris/releases/latest | grep -o '"tag_name": *"v[0-9.]*' | grep -o '[0-9.]*$')
-  wget -O /tmp/lunaris-server.deb "https://github.com/collyn/lunaris/releases/download/v$V/lunaris-server_${V}_$(dpkg --print-architecture).deb"
-  sudo apt install -y /tmp/lunaris-server.deb
-  sudo cat /var/lib/lunaris/setup_code.txt
-  ```
-
-  Later updates: **Administration → Server → Update now** on the Lunaris page.
-
-Other systems (other Linux, macOS, Docker): see
-[Installing the server](docs/server.md).
+At the end you need the **setup code**. The Windows installer shows it; on
+Linux, `sudo cat /var/lib/lunaris/setup_code.txt` prints it.
 
 ### 2. Create your account
 
@@ -78,8 +61,10 @@ Open the Lunaris page from any browser and press **Connect** on a computer.
 - **On a phone or tablet:** open the same page. Touch works as a mouse, and
   the bar at the bottom has the keyboard and the other controls.
 - **For games:** **Open in the Lunaris app** (under the arrow next to
-  **Connect**, or in the **⋯** menu) uses a small app with the lowest delay. Get
-  `lunaris-client` from the [download page](https://github.com/collyn/lunaris/releases/latest).
+  **Connect**) uses a small app with the lowest delay, from the
+  [download page](https://github.com/collyn/lunaris/releases/latest).
+- **Updates:** **Administration → Server → Update now**, then each computer's
+  **⋯** menu.
 
 ## What it can do
 
