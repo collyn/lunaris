@@ -1,0 +1,186 @@
+# Lunaris agent and stream window
+
+Installing the agent on the computers to control, its command line, the stream window, and direct connections without a server.
+
+[← Back to the README](../README.md)
+
+
+## Install the agent (the computers to control)
+
+The **agent** (`lunaris-agent`) shares a computer with a Lunaris server. It
+has no window: it is a command-line program that runs as a service, and
+everything else is done on the server's web page (Computers): adding the
+computer, its settings (when the computer allows it, see below), its access
+password. The easiest way is the one-line installer the web page shows under
+**Computers → Add** (it carries a one-time install token); the manual steps
+are below. The command fetches the script pinned to the server's certificate
+(`curl --pinnedpubkey`, or a certificate check in PowerShell), and the script
+installs only release files whose SHA-256 matches the release's signed
+`SHA256SUMS` (written into the script by the server, or checked against the
+signature with OpenSSL 3).
+
+**Linux desktop** (shares the screen of a desktop user):
+
+```bash
+# what the web page's command does (Ubuntu 24.04+, Debian 13+; other distros get the AppImage):
+curl -fsSL https://<server>/install/agent.sh | sudo LUNARIS_INSTALL_TOKEN='lit_…' bash -s -- [--name NAME]
+
+# by hand, from the release files:
+sudo apt install ./lunaris-agent_<ver>_amd64.deb
+LUNARIS_INSTALL_TOKEN='lit_…' lunaris-agent --enroll --server https://<server>   # as the desktop user, not root
+```
+
+An agent that is installed already (the package from the releases page)
+needs no command: its tray icon opens **Manage Lunaris Agent**, a small
+window where the computer is connected to a server by signing in (the
+server's address, an administrator's name and password) or by pasting the
+**join code** that **Add computer** shows. The same window leaves the
+server (the server removes the computer), turns the agent's start with the
+computer on or off, and shows a newer release with an **Update now** button
+(the .deb package and the Windows installer; the release is checked against
+its signature first). The same from a terminal: `lunaris-agent --join CODE`,
+`lunaris-agent --connect URL --user NAME`, `lunaris-agent leave`,
+`lunaris-agent set autostart on|off`, `lunaris-agent update`.
+
+`--enroll` saves the server and the token in
+`~/.config/lunaris-agent/agent_config.json` and enables the systemd **user**
+service `lunaris-agent.service` for that user only (it starts with the
+graphical session of GNOME, KDE Plasma and other systemd sessions; desktops
+without one use the login entry `~/.config/autostart/lunaris-agent.desktop`
+it also writes, and computers without systemd only that). The package also
+enables `lunaris-capture.service` (root; unattended screen capture on
+Wayland without the portal prompt, see `docs/linux-capture-service.md`) and
+the uinput udev rule for remote keyboard and mouse. Manage it in the session
+with `systemctl --user status|restart|stop lunaris-agent` and
+`journalctl --user -u lunaris-agent`.
+
+**Linux headless** (a VPS or a server without a desktop: it reaches computers
+of other types — RDP, VNC, Sunshine — added through it, and offers direct
+access; it shares no screen):
+
+```bash
+curl -fsSL https://<server>/install/agent.sh | sudo LUNARIS_INSTALL_TOKEN='lit_…' bash -s -- --headless
+# or by hand:
+sudo apt install --no-install-recommends ./lunaris-agent_<ver>_amd64.deb
+sudo LUNARIS_INSTALL_TOKEN='lit_…' lunaris-agent --system --enroll --server https://<server>
+```
+
+The installer picks this mode by itself when the user has no graphical
+session and no login screen starts at boot. `--system` uses the system
+service `lunaris-agent-system.service`: user `lunaris-agent`, data in
+`/var/lib/lunaris-agent`, hardened like the server's unit; `--enroll` enables
+and starts it. The `lunaris-agent` package has no Qt or desktop dependency
+(portal, PipeWire and VA-API drivers are only recommended).
+
+**Windows**: run the server's one-line PowerShell installer (Computers → Add)
+in an elevated PowerShell, or `lunaris-agent-installer-windows.exe`. It
+installs the agent as the `LunarisAgentService` Windows service (as SYSTEM in
+the console session, so it can control the logon screen and elevated
+windows; starts at boot) and, as an optional component that is selected by
+default, the approval helper. Join a server from an elevated prompt:
+
+```powershell
+$env:LUNARIS_INSTALL_TOKEN='lit_…'; & "C:\Program Files\Lunaris Agent\lunaris-agent.exe" --system --enroll --server https://<server>
+Restart-Service LunarisAgentService
+```
+
+Settings and the log are in `%ProgramData%\Lunaris` (administrators only).
+An earlier version's agent window settings (`%APPDATA%\lunaris-agent`) are
+taken over by the installer when the service has none yet.
+
+**On the command line** (every platform; add `--system` for the system
+service's config, as root / administrator):
+
+```bash
+lunaris-agent status [--show-password]   # server, running/connected, addresses, settings
+lunaris-agent set direct on              # see `lunaris-agent set --help` for the keys
+lunaris-agent set password random        # or `-` to read one from stdin (12 to 128 characters)
+lunaris-agent set file-access full       # whole disk for file transfer
+lunaris-agent set legacy-direct off      # refuse apps from before TLS (password in a plain ws:// URL)
+lunaris-agent --import-config FILE       # merge another agent_config.json
+lunaris-agent --probe-encoders           # which hardware encoders work
+```
+
+A change made with `set` applies when the agent starts again
+(`systemctl --user restart lunaris-agent`, `sudo systemctl restart
+lunaris-agent-system`, `Restart-Service LunarisAgentService`). A computer
+added to a server is managed from it: the server's administrators change the
+same settings, and see the access password, on the web page (Computer
+settings), where they apply at once. File transfer reaches the home folder by
+default, also for the Windows service (the logged-on user's profile, not the
+whole disk).
+
+**Approval helper** (`lunaris-approval-helper`, in the agent's package; the
+only part that needs Qt, which a headless install leaves out): a tray
+program for the person at the computer. When someone connects without the
+access password (approval modes `click` and `password-click`), it asks
+"accept this connection?". Without it only the password lets anyone in. It
+talks to the agent over a local channel only (a named pipe of the service
+on Windows, which only trusts a helper from the agent's own folder; a socket
+in `$XDG_RUNTIME_DIR` of the user's agent on Linux), and starts at every
+login (`/etc/xdg/autostart`, the HKLM Run key on Windows). The headless
+system service has no one to ask.
+
+## Install the stream window (the computers that control)
+
+Any browser works as a viewer. The **Lunaris client** (`lunaris-client`) is
+a small native stream window with hardware video decoding and the lowest
+latency (games): on the server's web page, **Open in the Lunaris app** on a
+computer opens it. It has no window of its own and no menu entry: it only
+handles those `lunaris://` links (started by itself it says so and quits),
+and closing the stream closes it. It is updated by its package or by
+running the new installer or AppImage.
+
+| System | Package |
+|---|---|
+| Ubuntu 24.04+, Debian 13+ | `sudo apt install ./lunaris-client_<ver>_amd64.deb` |
+| Fedora, Arch and other Linux (glibc 2.35+) | `lunaris-client-desktop-linux.AppImage` |
+| Windows | `lunaris-client-installer-windows.exe` |
+
+The distro packages use the system's Qt and PipeWire and carry their own small
+static FFmpeg (hardware encoders/decoders, x264, SVT-AV1), so they work the same
+on every distro. (`.rpm` and Arch packages of the agent, the helper and the
+client are prepared in `scripts/packaging/` and will be published once the
+PipeWire bindings are updated.)
+
+## Connect directly, without a server
+
+On a LAN, a VPN or through a forwarded port, a computer can also be reached
+without installing it against a server. On the computer to control, run
+`lunaris-agent set direct on` (then restart the agent) or
+`lunaris-agent --cli --direct`: it prints the computer's addresses (port
+8091, `--direct-port` / `set direct-port` change it) and its access password
+(`lunaris-agent status --show-password` shows it later). On the server's web
+page, **Computers → Add computer** with that address and password adds it: the
+server connects out to it.
+
+The direct listener speaks TLS with a certificate the agent keeps next to its
+config (`direct_tls_cert.der`); the password is checked with SPAKE2 (bound to
+that certificate), so whoever answers at the address can't test passwords
+offline. A server pins the certificate of a computer it added by address the
+first time an agent that keeps it answers: if the computer is reinstalled,
+**reset key** on its card accepts the new one. Agents from before 0.7.1 still
+connect (older password check, certificate not pinned) until they are updated.
+
+**RustDesk clients** (`lunaris-agent set rustdesk on`, port 21128 by default;
+RustDesk itself uses 21118): an unmodified RustDesk connects by address with
+the access password — type `address:21128`. RustDesk's direct IP access is
+**unencrypted** (only the password is protected): keep it to a LAN or a VPN.
+
+## Linux host (X11 and Wayland)
+Remote input uses virtual devices on `/dev/uinput` (like Sunshine), which works on X11 and every Wayland compositor. Grant access once:
+
+```bash
+sudo scripts/linux-host/setup-host.sh                         # udev rule + load uinput
+sudo scripts/linux-host/setup-host.sh --kms target/release/lunaris-agent  # optional: KMS capture
+sudo scripts/linux-host/setup-host.sh --uninstall
+```
+
+On Wayland the screen is captured through the XDG desktop portal + PipeWire. The first session asks which monitor to share; the choice is remembered (`~/.config/lunaris/screencast-token`). Frames stay on the GPU end to end (DMA-BUF → VAAPI) when encoding with VAAPI on the GPU that drives the displays.
+
+| Variable | Default | Description |
+|---|---|---|
+| `LUNARIS_RENDER_NODE` | *(auto: display GPU)* | Render node for VAAPI/EGL, e.g. `/dev/dri/renderD129` |
+| `LUNARIS_PIPEWIRE_ZERO_COPY` | `1` | `0` reads frames back to the CPU in the capture thread |
+| `LUNARIS_CAPTURE` | *(auto)* | `kms` uses KMS capture on Wayland (needs `--kms` setup above) |
+| `LUNARIS_EMBED_HOST_CURSOR` | `0` | `1` draws the cursor into the video instead of the client overlay |
