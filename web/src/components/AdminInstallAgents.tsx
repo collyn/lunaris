@@ -18,6 +18,7 @@ import {
 } from '../installCommand';
 import { installTokensApi, type CreatedInstallToken } from '../installTokensApi';
 import { OsIcon } from './OsIcon';
+import { useLunadesk } from '../lunadesk';
 
 interface AdminInstallAgentsProps {
   token: string;
@@ -33,6 +34,8 @@ interface AdminInstallAgentsProps {
   view?: 'create' | 'tokens';
   /** In the "create" view: goes to the Install tokens page. */
   onManageTokens?: () => void;
+  /** Opens the remote access guide (Lunadesk), for a link that works anywhere. */
+  onRemoteAccess?: () => void;
 }
 
 /** Copies text; falls back to a hidden textarea where the Clipboard API is
@@ -122,7 +125,7 @@ export function CopyButton({ text, label, className }: { text: string; label: st
   );
 }
 
-export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, embedded, enroll: enrollProp, view = 'create', onManageTokens }: AdminInstallAgentsProps) {
+export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, embedded, enroll: enrollProp, view = 'create', onManageTokens, onRemoteAccess }: AdminInstallAgentsProps) {
   // On the Install tokens page a token's command is shown again, for
   // installing or for joining an agent that is there (chosen in the window).
   const [listEnroll, setListEnroll] = useState(false);
@@ -328,10 +331,15 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   // computers can reach when this page was opened on the server itself.
   const linkMode = quick && !!created?.addCode;
   const loopbackHost = (o: string) => /^https?:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(o);
-  const linkOrigin = !loopbackHost(origin) ? origin
+  // With remote access on, the link goes through its address: it opens anywhere.
+  const remote = useLunadesk(quick ? token : null, () => origin, 5000).state;
+  const remoteUrl = remote?.linked && remote.phase === 'connected' && remote.url ? remote.url : null;
+  const linkOrigin = remoteUrl ?? (!loopbackHost(origin) ? origin
     : created?.install?.others?.origins.find(o => !loopbackHost(o))
-      ?? (created?.install?.scriptOrigin && !loopbackHost(created.install.scriptOrigin) ? created.install.scriptOrigin : origin);
+      ?? (created?.install?.scriptOrigin && !loopbackHost(created.install.scriptOrigin) ? created.install.scriptOrigin : origin));
   const linkLoopback = loopbackHost(linkOrigin);
+  // Only computers on the server's own networks reach a private address.
+  const linkLocalOnly = !remoteUrl && /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|\[?f[cd]|\[?fe80|[^/.:]+(:|\/|$)|[^/:]+\.local(:|\/|$))/i.test(linkOrigin);
   const addLink = created?.addCode ? `${linkOrigin.replace(/\/+$/, '')}/a/${created.addCode}` : '';
   // How many computers the link adds: another choice makes a new link (the
   // one shown before goes when nobody used it).
@@ -570,6 +578,13 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
             <code>{addLink}</code>
             <CopyButton text={addLink} label={t('Copy link')} />
           </div>
+          {remoteUrl && <p className="install-hint add-link-anywhere">{t('This link opens anywhere, through remote access.')}</p>}
+          {linkLocalOnly && remote && !linkLoopback && (
+            <div className="install-note add-link-local">
+              {t('This link only opens on computers on the same network as the server. For a computer somewhere else (another home, an office), turn on remote access first: the link then opens anywhere.')}
+              {onRemoteAccess && <div><button type="button" className="btn-secondary" onClick={onRemoteAccess}>{t('Turn on remote access')}</button></div>}
+            </div>
+          )}
           {linkLoopback && <p className="install-note">{t('This page was opened on the server itself: the link uses that address, which other computers cannot reach. Open this page by the server\'s network address for a link to send.')}</p>}
           <p className={`add-link-wait${joinedHere.length > 0 ? ' done' : ''}`} role="status">
             {joinedHere.length === 0

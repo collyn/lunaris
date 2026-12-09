@@ -22,6 +22,9 @@
   --success: #22c55e;
   --warning: #f59e0b;
   --danger: #ef4444;
+  /* Status words on a light tint of their colour. */
+  --success-fg: #4ade80;
+  --warning-fg: #fbbf24;
 
   /* RGB channels for translucent tints: rgb(var(--ink-rgb) / 0.08) */
   --ink-rgb: 255 255 255;
@@ -73,6 +76,8 @@
     --accent: #2563eb;
     --accent-hover: #1d4ed8;
     --accent-fg: #1d4ed8;
+    --success-fg: #15803d;
+    --warning-fg: #b45309;
     --ink-rgb: 24 24 27;
     --accent-rgb: 37 99 235;
     --surface-rgb: 255 255 255;
@@ -94,6 +99,8 @@
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --accent-fg: #1d4ed8;
+  --success-fg: #15803d;
+  --warning-fg: #b45309;
   --ink-rgb: 24 24 27;
   --accent-rgb: 37 99 235;
   --surface-rgb: 255 255 255;
@@ -4880,9 +4887,6 @@ select option:disabled { color: var(--text-subtle); }
 .hosts-card-list .meta-label { display: none; }
 .hosts-card-list .meta-address { margin-left: 0; }
 .hosts-card-list .meta-value { font-weight: 500; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The status first, as on the app's rows. */
-.hosts-card-list .host-meta-item:last-child { order: -1; }
-.hosts-card-list .status-label { font-weight: 500; color: var(--text-muted); }
 .hosts-card-list .host-link-error { font-size: 0.8rem; }
 .hosts-card-list .host-card-actions { grid-area: actions; margin-top: 0; flex-wrap: nowrap; justify-content: flex-end; }
 .hosts-card-list .host-card-actions .host-action-btn { width: 32px; height: 32px; }
@@ -6107,3 +6111,147 @@ select option:disabled { color: var(--text-subtle); }
 .add-link-count .install-segmented { flex: 0 1 auto; }
 .add-link-count .install-segmented button { min-width: 3rem; }
 .install-os-tabs .os-icon { margin-right: 0.4rem; vertical-align: -2px; }
+
+/* ---- Remote access (RemoteAccess.tsx) ---- */
+.remote-overlay { z-index: 1350; align-items: flex-start; overflow-y: auto; padding: 1rem; }
+.remote-wizard { width: min(560px, 100%); margin: auto 0; }
+.remote-icon { color: var(--accent-fg); }
+.remote-icon.on { color: var(--success); background: rgb(34 197 94 / 0.1); border-color: rgb(34 197 94 / 0.3); }
+.remote-progress { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; list-style: none; margin: 0 0 0.9rem; padding: 0; font-size: 0.8rem; color: var(--text-muted); }
+.remote-progress li { display: inline-flex; align-items: center; gap: 0.4rem; }
+.remote-progress li span { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid rgb(var(--ink-rgb) / 0.2); font-size: 0.72rem; font-weight: 700; }
+.remote-progress li.now { color: var(--text-strong); font-weight: 600; }
+.remote-progress li.now span { background: var(--accent); border-color: var(--accent); color: #fff; }
+.remote-progress li.past span { background: rgb(34 197 94 / 0.15); border-color: rgb(34 197 94 / 0.5); color: var(--success); }
+.remote-facts { margin: 0.6rem 0; padding-left: 1.2rem; color: var(--text-secondary); font-size: 0.9rem; line-height: 1.55; }
+.remote-steps { margin: 0.4rem 0 0.8rem; padding-left: 1.3rem; color: var(--text-secondary); font-size: 0.92rem; line-height: 1.5; }
+.remote-steps li + li { margin-top: 0.7rem; }
+.remote-steps li::marker { color: var(--accent-fg); font-weight: 700; }
+.remote-open { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-top: 0.5rem; }
+.remote-open-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.remote-qr { display: block; background: #fff; border-radius: 8px; padding: 4px; }
+.remote-code { margin: 0.45rem 0 0.2rem; font-family: var(--font-mono, monospace); font-size: 1.6rem; font-weight: 700; letter-spacing: 0.1em; color: var(--text-strong); }
+.remote-address { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin: 0.35rem 0 0.8rem; }
+.remote-address code { font-size: 1rem; word-break: break-all; }
+.remote-phone { display: flex; align-items: center; gap: 1rem; margin: 0.4rem 0 0.8rem; }
+.remote-phone p { margin-top: 0.25rem; }
+.remote-warn { margin-top: 0.9rem; padding: 0.75rem 0.9rem; border: 1px solid rgb(245 158 11 / 0.4); border-radius: var(--radius); background: rgb(245 158 11 / 0.08); color: var(--text-secondary); font-size: 0.9rem; line-height: 1.5; }
+.remote-warn > div { margin-top: 0.6rem; }
+.host-confirm-content p.remote-ok { margin-top: 0.8rem; color: var(--success); }
+.remote-guide-row { margin: 0.2rem 0 0.6rem; }
+.remote-card-offer .update-banner-sub { flex-basis: 100%; }
+.remote-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem 0.75rem; margin: 1rem 0 0.5rem; padding: 0.45rem 0.75rem; border: 1px solid rgb(var(--ink-rgb) / 0.1); border-radius: var(--radius); font-size: 0.88rem; color: var(--text-secondary); }
+.remote-bar-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success); flex: 0 0 auto; }
+.remote-bar-wait .remote-bar-dot { background: var(--warning); }
+.remote-bar-bad { border-color: rgb(239 68 68 / 0.4); }
+.remote-bar-bad .remote-bar-dot { background: var(--danger); }
+.remote-bar-text { color: var(--text-strong); font-weight: 600; }
+/* The page's font: a monospace one sits higher than the text beside it. */
+.remote-bar a.remote-bar-url { font-family: inherit; font-weight: 600; color: var(--accent-fg); text-decoration: none; word-break: break-all; }
+.remote-bar a.remote-bar-url:hover { text-decoration: underline; }
+.remote-bar-btn { height: 30px; padding: 0 0.75rem; font-size: 0.82rem; }
+.add-link-anywhere { color: var(--success); }
+.add-link-local > div { margin-top: 0.5rem; }
+@media (max-width: 640px) {
+  .remote-bar-btn { height: 40px; }
+  .remote-phone { flex-direction: column; align-items: flex-start; }
+}
+
+/* ---- Computer card: the status by the name, one line of what it is, Connect and Files in words, the rest in the ⋯ menu ---- */
+.host-card-header { align-items: flex-start; }
+.host-card-header .source-card-title { flex: 1 1 auto; }
+.host-card-sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 0.82rem; color: var(--text-muted); white-space: nowrap; }
+.host-card-addr { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.host-card-more-addr { flex-shrink: 0; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 6px; font-size: 0.72rem; font-weight: 600; cursor: default; }
+.host-card-status {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+  height: 22px; padding: 0 8px; border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.06); color: var(--text-muted);
+  font-size: 0.75rem; font-weight: 600; white-space: nowrap;
+}
+.host-card-status.online { background: rgb(34 197 94 / 0.12); color: var(--success-fg); }
+.host-card-status.busy { background: rgb(245 158 11 / 0.14); color: var(--warning-fg); }
+.host-card-status .status-indicator { box-shadow: none; }
+.host-card-header .card-star { margin-top: -2px; }
+.host-card-body:empty { display: none; }
+.host-card-actions .connect-split { margin-right: 0; }
+.host-card-files { height: 34px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; flex-shrink: 0; }
+.host-card-actions .card-menu-btn { margin-left: auto; }
+.card-menu-sep { height: 1px; margin: 4px 2px; background: var(--border-strong); }
+.hosts-card-list .host-card-header { align-items: center; }
+.host-name-row .agent-update-badge { flex-shrink: 0; white-space: nowrap; margin-left: 2px; }
+.host-card-kind { flex-shrink: 0; }
+
+/* The ⋯ menu: one line an action, in groups. Touch screens keep 44 px rows. */
+.card-menu .method-option { min-height: 36px; padding: 5px 10px; }
+.card-menu .method-option-name { font-size: 13.5px; font-weight: 500; }
+.method-option-aside { margin-left: auto; padding-left: 12px; flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
+.method-option-aside.due { color: var(--warning-fg); font-weight: 600; }
+@media (pointer: coarse) { .card-menu .method-option { min-height: 44px; } }
+.card-menu > .card-menu-sep:first-child, .card-menu-sep + .card-menu-sep { display: none; }
+.connect-menu {
+  position: absolute; top: calc(100% - 14px); left: 12px; width: min(320px, calc(100% - 24px));
+  max-height: min(70vh, 520px); overflow-y: auto; z-index: 40;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+.connect-menu .method-option { min-height: 38px; }
+.hosts-card-list .connect-menu { margin-top: 0; left: auto; right: 12px; }
+.host-name-row .agent-update-badge { margin-top: 0; color: var(--warning-fg); }
+
+/* A card's menu on a phone: a sheet from the bottom that scrolls (CardSheet.tsx). */
+.card-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 1300;
+  display: flex; align-items: flex-end; justify-content: center;
+  background: rgb(0 0 0 / 0.45);
+  animation: modal-fadeIn 0.15s ease-out;
+}
+.card-sheet {
+  width: 100%; max-height: 80vh; max-height: 80dvh;
+  display: flex; flex-direction: column;
+  padding: 6px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-radius: 18px 18px 0 0;
+  border: 1px solid var(--border-color); border-bottom: none;
+  background: var(--bg-secondary);
+  box-shadow: 0 -12px 40px rgb(0 0 0 / 0.35);
+  animation: mobile-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.card-sheet-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px 6px; }
+.card-sheet-header h4 { margin: 0; font-size: 1.05rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-sheet-body { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.card-sheet .method-chooser {
+  position: static; inset: auto; width: auto; max-height: none; margin: 0; padding: 0;
+  border: none; box-shadow: none; background: transparent; animation: none; overflow: visible;
+}
+.card-sheet .method-chooser .method-option { min-height: 48px; font-size: 15px; }
+
+/* The phone bar's screen button and list (StreamPlayer.tsx). */
+.mobile-footer-screen { position: relative; }
+.mobile-footer-badge {
+  position: absolute; right: 5px; bottom: 5px; min-width: 15px; height: 15px; padding: 0 3px;
+  border-radius: 8px; background: var(--accent, #3b82f6); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
+}
+.mobile-screens-sheet.mobile-sheet {
+  position: relative; width: min(560px, 100%); max-height: min(70vh, 560px);
+  padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  border-radius: 18px 18px 0 0; border: 1px solid var(--border); border-bottom: none;
+  background: var(--bg); box-shadow: 0 -12px 40px rgb(0 0 0 / 0.45);
+  overflow-y: auto; overscroll-behavior: contain;
+  animation: mobile-sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.mobile-screen-list { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
+.mobile-screen-item {
+  display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+  color: var(--text-strong); text-align: left; font: inherit; cursor: pointer;
+}
+.mobile-screen-item.active { border-color: var(--accent, #3b82f6); background: rgb(59 130 246 / 0.12); }
+.mobile-screen-num {
+  flex-shrink: 0; width: 32px; height: 32px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgb(var(--ink-rgb) / 0.08); font-weight: 700;
+}
+.mobile-screen-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.mobile-screen-name { font-weight: 600; }
+.mobile-screen-sub { font-size: 12.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-screen-check { color: var(--accent, #3b82f6); font-weight: 700; }

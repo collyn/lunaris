@@ -673,6 +673,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [zoomPan, setZoomPan] = useState<{ x: number, y: number }>({ x: 0, y: 0 });
   const [showMobileMenu, setShowMobileMenu] = useState<boolean>(false);
+  // The phone bar's list of the remote screens.
+  const [showMobileScreens, setShowMobileScreens] = useState<boolean>(false);
   const [isKeyboardActive, setIsKeyboardActive] = useState<boolean>(false);
   const [isMobileFooterVisible, setIsMobileFooterVisible] = useState<boolean>(true);
   const [modifierKeys, setModifierKeys] = useState<{ ctrl: boolean; alt: boolean; shift: boolean; meta: boolean }>({
@@ -4172,7 +4174,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     const wrapper = viewportWrapperRef.current;
     if (!wrapper) return;
 
-    const bypassSelectors = '.stream-header-bar, .stream-header-pull-tab, .mobile-footer-bar, .mobile-footer-pull-tab, .mobile-controls-drawer, .stream-settings-overlay, .mobile-keys-bar';
+    const bypassSelectors = '.stream-header-bar, .stream-header-pull-tab, .mobile-footer-bar, .mobile-footer-pull-tab, .mobile-controls-drawer, .mobile-sheet-backdrop, .stream-settings-overlay, .mobile-keys-bar';
     const points = (list: TouchList): TouchPoint[] =>
       Array.from(list).map((t) => ({ id: t.identifier, x: t.clientX, y: t.clientY }));
     const accept = (e: TouchEvent) => {
@@ -5174,6 +5176,45 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         {/* Mobile controls drawer & footer menu bar for touch screens */}
         {isStreaming && (
           <>
+            {/* Phone sheet: which remote screen to show. */}
+            {showMobileScreens && availableDisplays.length > 1 && (
+              <div
+                className="mobile-sheet-backdrop"
+                onClick={(e) => { e.stopPropagation(); setShowMobileScreens(false); }}
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+              >
+                <div className="mobile-sheet mobile-screens-sheet" role="dialog" aria-label={t('Screen')} onClick={(e) => e.stopPropagation()}>
+                  <div className="mobile-sheet-handle" aria-hidden="true" />
+                  <div className="mobile-sheet-header">
+                    <h4>{t('Screen')}</h4>
+                    <button type="button" className="mobile-sheet-close" aria-label={t('Close')} onClick={() => setShowMobileScreens(false)}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                  </div>
+                  <div className="mobile-screen-list" role="radiogroup" aria-label={t('Screen')}>
+                    {availableDisplays.map((d, i) => {
+                      const on = d.id === activeDisplay || (!availableDisplays.some((x) => x.id === activeDisplay) && (d.is_primary || i === 0));
+                      return (
+                        <button key={d.id} type="button" role="radio" aria-checked={on} className={`mobile-screen-item${on ? ' active' : ''}`}
+                          onClick={() => { setShowMobileScreens(false); if (!on) updateSetting('display', d.id); }}>
+                          <span className="mobile-screen-num">{i + 1}</span>
+                          <span className="mobile-screen-text">
+                            <span className="mobile-screen-name">{t('Screen %1', i + 1)}{d.is_primary ? ` · ${t('main')}` : ''}</span>
+                            <span className="mobile-screen-sub">{[d.name, d.width && d.height ? `${d.width}×${d.height}` : ''].filter(Boolean).join(' · ')}</span>
+                          </span>
+                          {on && <span className="mobile-screen-check" aria-hidden="true">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Phone controls sheet: how touch controls the computer, quick
                 actions, and the way to the full stream settings. */}
             {showMobileMenu && (
@@ -5300,6 +5341,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a3.5 3.5 0 0 1 0 6M18.5 6.5a7 7 0 0 1 0 11" /></svg>
                       )}
                       <span>{isMuted ? t('Sound off') : t('Sound on')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mobile-action ${showStats ? 'active' : ''}`}
+                      aria-pressed={showStats}
+                      onClick={() => {
+                        const newValue = !showStats;
+                        setShowStats(newValue);
+                        localStorage.setItem('lunaris_show_stats', String(newValue));
+                      }}
+                    >
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10M12 20V4M6 20v-6" /></svg>
+                      <span>{t('Connection details')}</span>
                     </button>
                     {canFullscreen() && <button type="button" className={`mobile-action ${isFullscreen ? 'active' : ''}`} onClick={toggleFullscreen}>
                       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
@@ -5468,22 +5522,22 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 )}
               </button>}
 
-              {/* Stats Overlay Toggle Button */}
-              <button 
-                onClick={() => {
-                  const newValue = !showStats;
-                  setShowStats(newValue);
-                  localStorage.setItem('lunaris_show_stats', String(newValue));
-                }}
-                className={`mobile-footer-btn ${showStats ? 'active' : ''}`}
-                title={t('Connection details')}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="20" x2="18" y2="10"></line>
-                  <line x1="12" y1="20" x2="12" y2="4"></line>
-                  <line x1="6" y1="20" x2="6" y2="14"></line>
-                </svg>
-              </button>
+              {/* Which remote screen: when it has more than one. (Connection
+                  details are in the Controls sheet.) */}
+              {availableDisplays.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMobileScreens(prev => !prev)}
+                  className={`mobile-footer-btn mobile-footer-screen ${showMobileScreens ? 'active' : ''}`}
+                  title={t('Screen')}
+                  aria-label={t('Screen')}
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2" y="4" width="9" height="7" rx="1" /><rect x="13" y="4" width="9" height="7" rx="1" /><path d="M7 15v3M17 15v3M4 20h16" />
+                  </svg>
+                  <span className="mobile-footer-badge">{Math.max(1, availableDisplays.findIndex((d) => d.id === activeDisplay) + 1 || 1)}</span>
+                </button>
+              )}
 
               {/* More Menu / Controls Drawer Button */}
 

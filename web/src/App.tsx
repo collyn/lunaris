@@ -14,7 +14,7 @@ import {
 import {
   accountKey, arrangeCards, loadFavourites, loadRecent, loadShow, recordRecent, saveShow, toggleFavourite, type CardShow,
 } from './favourites';
-import { AdminServerInfo, AboutDialog } from './components/ServerInfo';
+import { AdminRemoteAccess, AdminServerInfo, AboutDialog } from './components/ServerInfo';
 import { StreamPlayer } from './components/StreamPlayer';
 import { AdminUsers } from './components/AdminUsers';
 import { AdminGroups } from './components/AdminGroups';
@@ -28,6 +28,8 @@ import { AccountSecurity } from './components/AccountSecurity';
 import { isCompleteTotp, isPlausibleRecoveryCode, normalizeRecoveryInput, normalizeTotpInput, parseLoginAnswer, type LoginAnswer } from './mfa';
 import FileManager from './components/FileManager';
 import SetupPage from './components/SetupPage';
+import { RemoteAccessCard, RemoteAccessWizard } from './components/RemoteAccess';
+import { CardSheet } from './components/CardSheet';
 import { parseSetupStatus } from './setup';
 import { stripSessionLinkParams } from './linkParams';
 import {
@@ -188,6 +190,11 @@ const shortAddress = (a: string) => a.replace(/:8091$/, '');
  *  agent said them, else the address it was added by; '' when not known. */
 const hostAddressText = (host: Host): string =>
   (host.addresses || []).filter(Boolean).join(', ') || (host.address ? shortAddress(host.address) : '') || host.ip_address || '';
+/** The system its agent said it runs, for people; '' when not known. */
+const osLabel = (host: Host): string => {
+  const os = (host.agent?.os ?? '').toLowerCase();
+  return os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : os === 'macos' || os === 'darwin' ? 'macOS' : '';
+};
 
 type HostStreamSettings = {
   resolution: string;
@@ -301,6 +308,18 @@ const readThemeChoice = (): ThemeChoice => {
 
 /** The "Add computer" dialog's box: a form, or a plain box when what it
  *  shows has forms of its own (the install way). */
+/** The pages under Administration, in the order of their tabs. */
+type AdminTab = 'users' | 'groups' | 'install_tokens' | 'remote' | 'turn_servers' | 'audit' | 'server';
+const ADMIN_TABS: { key: AdminTab; label: string; icon: React.ReactNode }[] = [
+  { key: 'users', label: 'Users', icon: <><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></> },
+  { key: 'groups', label: 'Groups', icon: <><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></> },
+  { key: 'install_tokens', label: 'Install tokens', icon: <><circle cx="7.5" cy="15.5" r="4.5" /><path d="M10.7 12.3 21 2" /><path d="m16 7 3 3" /><path d="m19 4 2 2" /></> },
+  { key: 'remote', label: 'Remote access', icon: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></> },
+  { key: 'turn_servers', label: 'TURN/STUN servers', icon: <><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></> },
+  { key: 'audit', label: 'Access log', icon: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></> },
+  { key: 'server', label: 'Server', icon: <><rect x="3" y="3" width="18" height="7" rx="1.5" /><rect x="3" y="14" width="18" height="7" rx="1.5" /><path d="M7 6.5h.01M7 17.5h.01" /></> },
+];
+
 function AddHostShell({ asForm, className, onSubmit, children }: { asForm: boolean; className: string; onSubmit: () => void; children: React.ReactNode }) {
   const common = { className, role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'addHostTitle' } as const;
   return asForm
@@ -347,6 +366,8 @@ function App() {
   }, [token]);
   useEffect(() => { if (mfaStep) mfaInputRef.current?.focus(); }, [mfaStep, mfaUseRecovery]);
   const [showAccountSecurity, setShowAccountSecurity] = useState(false);
+  // The remote access guide: opened by hand, or offered once after the first administrator is made.
+  const [remoteGuide, setRemoteGuide] = useState<null | 'open' | 'first'>(null);
   // Signing a device in with a QR code or a code (components/DeviceLogin.tsx):
   // this page's sign-in way, and the code of a scanned link (kept through a
   // sign-in, then asked about).
@@ -377,10 +398,10 @@ function App() {
   useEffect(() => { setUiModeState(readUiMode(localStorage, username, userRole)); }, [username, userRole]);
   const setUiMode = (mode: UiMode) => { saveUiMode(localStorage, username, mode); setUiModeState(mode); };
   const simple = uiMode === 'simple';
-  const [activeTab, setActiveTabState] = useState<'devices' | 'users' | 'groups' | 'turn_servers' | 'install_tokens' | 'audit' | 'server'>('devices');
+  const [activeTab, setActiveTabState] = useState<'devices' | AdminTab>('devices');
   // The administration pages sit under one "Administration" tab; the last
   // one opened is where it opens again.
-  const [lastAdminTab, setLastAdminTab] = useState<'users' | 'groups' | 'turn_servers' | 'install_tokens' | 'audit' | 'server'>('users');
+  const [lastAdminTab, setLastAdminTab] = useState<AdminTab>('users');
   const isAdminTab = activeTab !== 'devices';
   const setActiveTab = (tab: typeof activeTab) => {
     setActiveTabState(tab);
@@ -1829,7 +1850,7 @@ function App() {
         {!token && setupNeeded ? (
           <SetupPage
             apiBase={`${getBackendProtocol().http}//${getBackendHost()}`}
-            onDone={(answer) => { setSetupNeeded(false); finishSignIn(answer); }}
+            onDone={(answer) => { setSetupNeeded(false); finishSignIn(answer); setRemoteGuide('first'); }}
             onClosed={() => setSetupNeeded(false)}
           />
         ) : !token ? (
@@ -2029,73 +2050,21 @@ function App() {
               )}
               {userRole === 'admin' && !viewingHost && isAdminTab && (
                 <div className="admin-nav-tabs admin-sub-tabs" aria-label={t('Administration')}>
-                  <button
-                    className={`nav-tab ${activeTab === 'users' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('users')}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                      <circle cx="12" cy="7" r="4" />
-                    </svg>
-                    {t('Users')}
-                  </button>
-                  <button
-                    className={`nav-tab ${activeTab === 'groups' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('groups')}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                      <circle cx="9" cy="7" r="4" />
-                      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                    </svg>
-                    {t('Groups')}
-                  </button>
-                  <button
-                    className={`nav-tab ${activeTab === 'turn_servers' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('turn_servers')}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                      <polyline points="2 17 12 22 22 17" />
-                      <polyline points="2 12 12 17 22 12" />
-                    </svg>
-                    {t('TURN/STUN servers')}
-                  </button>
-                  <button
-                    className={`nav-tab ${activeTab === 'install_tokens' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('install_tokens')}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <circle cx="7.5" cy="15.5" r="4.5" /><path d="M10.7 12.3 21 2" /><path d="m16 7 3 3" /><path d="m19 4 2 2" />
-                    </svg>
-                    {t('Install tokens')}
-                  </button>
-                  <button
-                    className={`nav-tab ${activeTab === 'audit' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('audit')}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                      <polyline points="14 2 14 8 20 8" />
-                      <line x1="8" y1="13" x2="16" y2="13" />
-                      <line x1="8" y1="17" x2="13" y2="17" />
-                    </svg>
-                    {t('Access log')}
-                  </button>
-                  <button
-                    className={`nav-tab ${activeTab === 'server' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('server')}
-                    aria-label={serverUpdate.available ? `${t('Server')} (${t('update available')})` : undefined}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="3" width="18" height="7" rx="1.5" />
-                      <rect x="3" y="14" width="18" height="7" rx="1.5" />
-                      <path d="M7 6.5h.01M7 17.5h.01" />
-                    </svg>
-                    {t('Server')}
-                    {serverUpdate.available && <span className="nav-tab-dot" aria-hidden="true" title={t('update available')} />}
-                  </button>
+                  {ADMIN_TABS.map(tab => {
+                    const dot = tab.key === 'server' && serverUpdate.available;
+                    return (
+                      <button
+                        key={tab.key}
+                        className={`nav-tab ${activeTab === tab.key ? 'active' : ''}`}
+                        onClick={() => setActiveTab(tab.key)}
+                        aria-label={dot ? `${t(tab.label)} (${t('update available')})` : undefined}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{tab.icon}</svg>
+                        {t(tab.label)}
+                        {dot && <span className="nav-tab-dot" aria-hidden="true" title={t('update available')} />}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -2290,6 +2259,9 @@ function App() {
                     </div>
                   ) : (
                     <>
+                      {userRole === 'admin' && token && (
+                        <RemoteAccessCard token={token} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} onOpen={() => setRemoteGuide('open')} />
+                      )}
                       <div className="section-header">
                         <div>
                           <h1 className="section-title">{t('Device Directory')}</h1>
@@ -2474,7 +2446,7 @@ function App() {
                               <div
                                 key={card.key}
                                 data-card={card.key}
-                                className={`host-card ${card.host ? '' : 'source-card '}${status.toLowerCase()} ${isOnline ? 'clickable-host-card' : ''}${simple && menuCard === card.key ? ' menu-open' : ''}`}
+                                className={`host-card ${card.host ? '' : 'source-card '}${status.toLowerCase()} ${isOnline ? 'clickable-host-card' : ''}${menuCard === card.key || chooserOpen ? ' menu-open' : ''}`}
                                 onClick={() => connectWith(card, method)}
                               >
                                 {/* (The list's row starts with the type of the way chosen.) */}
@@ -2494,27 +2466,38 @@ function App() {
                                           {ICON_EDIT}
                                         </button>
                                       )}
+                                      {card.host && agentOutdated(card.host) && !simple && (
+                                        <button
+                                          type="button"
+                                          className="agent-update-badge"
+                                          title={`${t('Agent update available')}: ${t('Agent %1, this server %2', card.host.agent?.version ?? '', serverAgentInfo?.version ?? '')}`}
+                                          aria-label={t('Agent update available')}
+                                          onClick={(e) => { e.stopPropagation(); openAgentUpdate(card.host!); }}
+                                        >
+                                          {ICON_UPDATE}
+                                          {t('Update')}
+                                        </button>
+                                      )}
                                     </div>
-                                    {card.host && !isPlaceholderHost(card.host) && !simple && (
-                                      <span className="host-id">ID: {card.host.id.slice(0, 8)}...</span>
-                                    )}
-                                    {card.host && agentOutdated(card.host) && !simple && (
-                                      <button
-                                        type="button"
-                                        className="agent-update-badge"
-                                        title={t('Agent %1, this server %2', card.host.agent?.version ?? '', serverAgentInfo?.version ?? '')}
-                                        onClick={(e) => { e.stopPropagation(); openAgentUpdate(card.host!); }}
-                                      >
-                                        {ICON_UPDATE}
-                                        {t('Agent update available')}
-                                      </button>
-                                    )}
-                                    {lone && (
-                                      <div className="source-card-sub">
-                                        <span className="source-type-badge">{t(lone.connector_name || lone.connector)}</span>
-                                        <span className="source-via">{t('via %1', lone.host_name)}</span>
-                                      </div>
-                                    )}
+                                    {(() => {
+                                      // Its state, what it is and one address; the others in the tool tip.
+                                      const all = host ? hostAddressText(host).split(', ').filter(Boolean) : lone?.address ? [lone.address] : [];
+                                      const kind = lone ? t(lone.connector_name || lone.connector) : '';
+                                      // "RustDesk (by IP address)" says "RustDesk" here, the rest in the tool tip.
+                                      const os = host ? osLabel(host) : kind.replace(/\s*\(.*\)\s*$/, '');
+                                      return (
+                                        <div className="host-card-sub">
+                                          <span className={`host-card-status ${status.toLowerCase()}`}>
+                                            <span className={`status-indicator ${status.toLowerCase()}`} aria-hidden="true"></span>
+                                            {t(status)}
+                                          </span>
+                                          {os && <span className="host-card-kind" title={lone ? `${kind}, ${t('via %1', lone.host_name)}` : undefined}>{os}</span>}
+                                          {os && !simple && all.length > 0 && <span aria-hidden="true">·</span>}
+                                          {!simple && all.length > 0 && <span className="host-card-addr" title={all.join(', ')}>{all[0]}</span>}
+                                          {!simple && all.length > 1 && <span className="host-card-more-addr" title={all.join(', ')}>+{all.length - 1}</span>}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                   <button
                                     type="button"
@@ -2550,13 +2533,7 @@ function App() {
                                 )}
 
                                 <div className="host-card-body">
-                                  {host && hostAddressText(host) && !simple && (
-                                    <div className="host-meta-item">
-                                      <span className="meta-label">{t('IP Address')}</span>
-                                      <span className="meta-value meta-address" title={hostAddressText(host)}>{hostAddressText(host)}</span>
-                                    </div>
-                                  )}
-                                  {source?.address && (
+                                  {source?.address && !lone && (
                                     <div className="host-meta-item">
                                       <span className="meta-label">{t('Address')}</span>
                                       <span className="meta-value meta-address" title={source.address}>{source.address}</span>
@@ -2582,13 +2559,6 @@ function App() {
                                       <span className="meta-value method-through">{source.host_name}</span>
                                     </div>
                                   )}
-                                  <div className="host-meta-item">
-                                    <span className="meta-label">{t('Status')}</span>
-                                    <div className="host-status-badge">
-                                      <span className={`status-indicator ${status.toLowerCase()}`}></span>
-                                      <span className="status-label">{t(status)}</span>
-                                    </div>
-                                  </div>
                                 </div>
 
                                 <div className="host-card-actions" onClick={(e) => e.stopPropagation()}>
@@ -2613,7 +2583,7 @@ function App() {
                                           {t('Connect')}
                                         </button>
                                       )}
-                                      {many && !simple && (
+                                      {!simple && (many || (isOnline && (host || source))) && (
                                         <button
                                           type="button"
                                           className={`${isOnline ? 'btn-primary' : 'btn-secondary'} connect-more`}
@@ -2628,163 +2598,35 @@ function App() {
                                       )}
                                     </div>
                                   )}
-                                  {simple && (
+                                  {!simple && isOnline && (host || (source && sourceHasFiles(source))) && (
                                     <button
                                       type="button"
-                                      className="host-action-btn card-menu-btn simple-card-more"
-                                      title={t('More actions')}
-                                      aria-label={t('More actions for %1', card.title)}
-                                      aria-haspopup="menu"
-                                      aria-expanded={menuCard === card.key}
-                                      onClick={() => setMenuCard(menuCard === card.key ? null : card.key)}
-                                    >
-                                      {ICON_MORE}
-                                    </button>
-                                  )}
-                                  {!simple && (<>
-                                  {isOnline && (host || source) && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Open in the Lunaris app')}
-                                      aria-label={t('Open in the Lunaris app')}
-                                      onClick={() => { noteUsed(card.key); openInDesktopApp(host ? { host } : { source: source! }); }}
-                                    >
-                                      {ICON_APP}
-                                    </button>
-                                  )}
-                                  {isOnline && (host || (source && sourceHasFiles(source))) && (
-                                    <button
-                                      type="button"
-                                      className={`host-action-btn${source ? ' source-files-btn' : ''}`}
-                                      title={t('Files')}
-                                      aria-label={t('Files')}
+                                      className={`btn-secondary host-card-files${source ? ' source-files-btn' : ''}`}
                                       onClick={() => { if (host) setFilesHost(host); else if (source) setFilesSource(source); }}
                                     >
                                       {ICON_FILES}
+                                      {t('Files')}
                                     </button>
                                   )}
-                                  {(host || source) && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Stream settings')}
-                                      aria-label={t('Stream settings')}
-                                      onClick={() => { if (host) openHostSettings(host); else if (source) openSourceSettings(source); }}
-                                    >
-                                      {ICON_GEAR}
-                                    </button>
-                                  )}
-                                  {host && userRole === 'admin' && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Computer settings')}
-                                      aria-label={t('Computer settings')}
-                                      onClick={() => setComputerSettingsHost(host)}
-                                    >
-                                      {ICON_SLIDERS}
-                                    </button>
-                                  )}
-                                  {canAddMethod && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn add-method-btn"
-                                      title={t('Add a connection method')}
-                                      aria-label={t('Add a connection method')}
-                                      onClick={() => openAddMethod(card)}
-                                    >
-                                      {ICON_PLUS}
-                                    </button>
-                                  )}
-                                  {source && userRole === 'admin' && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Edit')}
-                                      aria-label={t('Edit')}
-                                      onClick={() => openEditSource(source)}
-                                    >
-                                      {ICON_EDIT}
-                                    </button>
-                                  )}
-                                  {host && userRole === 'admin' && agentOutdated(host) && !host.gateway && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn agent-update-btn"
-                                      title={t('Update the agent (%1)', host.agent?.version ?? '?')}
-                                      aria-label={t('Update the agent (%1)', host.agent?.version ?? '?')}
-                                      onClick={() => openAgentUpdate(host)}
-                                    >
-                                      {ICON_UPDATE}
-                                    </button>
-                                  )}
-                                  {isOnline && host && checksConnection(host) && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Check the connection')}
-                                      aria-label={t('Check the connection')}
-                                      onClick={() => setCheckHost(host)}
-                                    >
-                                      {ICON_PULSE}
-                                    </button>
-                                  )}
-                                  {host && userRole === 'admin' && takesGuests(host) && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn"
-                                      title={t('Invite someone (a link)')}
-                                      aria-label={t('Invite someone (a link)')}
-                                      onClick={() => setInviteHost(host)}
-                                    >
-                                      {ICON_INVITE}
-                                    </button>
-                                  )}
-                                  {host && userRole === 'admin' && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn card-menu-btn"
-                                      title={t('More')}
-                                      aria-label={t('More')}
-                                      aria-haspopup="menu"
-                                      aria-expanded={menuCard === card.key}
-                                      onClick={() => setMenuCard(menuCard === card.key ? null : card.key)}
-                                    >
-                                      {ICON_MORE}
-                                    </button>
-                                  )}
-                                  {host && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn danger"
-                                      title={t('Delete')}
-                                      aria-label={t('Delete')}
-                                      disabled={deleteHostLoading === host.id}
-                                      onClick={() => setPendingDeleteHost(host)}
-                                    >
-                                      {ICON_TRASH}
-                                    </button>
-                                  )}
-                                  {source && userRole === 'admin' && (
-                                    <button
-                                      type="button"
-                                      className="host-action-btn danger"
-                                      title={t('Delete')}
-                                      aria-label={t('Delete')}
-                                      onClick={() => { setDeleteSourceError(''); setPendingDeleteSource(source); }}
-                                    >
-                                      {ICON_TRASH}
-                                    </button>
-                                  )}
-                                  </>)}
+                                  <button
+                                    type="button"
+                                    className="host-action-btn card-menu-btn"
+                                    title={t('More actions')}
+                                    aria-label={t('More actions for %1', card.title)}
+                                    aria-haspopup="menu"
+                                    aria-expanded={menuCard === card.key}
+                                    onClick={() => setMenuCard(menuCard === card.key ? null : card.key)}
+                                  >
+                                    {ICON_MORE}
+                                  </button>
                                 </div>
 
                                 {/* An administrator's changes to the Lunaris computer. */}
-                                {/* Simple mode: every action of the card, in words (the icons of the Advanced row). */}
-                                {simple && menuCard === card.key && (
-                                  <div className="method-chooser card-menu simple-card-menu" role="menu" aria-label={t('More actions for %1', card.title)} onClick={(e) => e.stopPropagation()}>
-                                    {many && card.methods.map((m) => (
+                                {/* Every other action of the card, in words. */}
+                                {menuCard === card.key && (
+                                  <CardSheet title={card.title} onClose={() => setMenuCard(null)}>
+<div className="method-chooser card-menu simple-card-menu" role="menu" aria-label={t('More actions for %1', card.title)} onClick={(e) => e.stopPropagation()}>
+                                    {many && simple && card.methods.map((m) => (
                                       <button key={m.key} type="button" role="menuitem" className={`method-option ${m.online ? 'online' : 'offline'}`} disabled={!m.online}
                                         onClick={() => { setMenuCard(null); connectWith(card, m); }}>
                                         <span className="card-menu-icon"><TypeMark id={m.source ? m.source.connector : 'lunaris'} name={m.label} small /></span>
@@ -2794,25 +2636,22 @@ function App() {
                                         </span>
                                       </button>
                                     ))}
-                                    {isOnline && (host || source) && (
+                                    {simple && isOnline && (host || source) && (
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); noteUsed(card.key); openInDesktopApp(host ? { host } : { source: source! }); }}>
                                         <span className="card-menu-icon">{ICON_APP}</span>
                                         <span className="method-option-text"><span className="method-option-name">{t('Open in the Lunaris app')}</span></span>
                                       </button>
                                     )}
-                                    {isOnline && (host || (source && sourceHasFiles(source))) && (
+                                    {simple && isOnline && (host || (source && sourceHasFiles(source))) && (
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); if (host) setFilesHost(host); else if (source) setFilesSource(source); }}>
                                         <span className="card-menu-icon">{ICON_FILES}</span>
                                         <span className="method-option-text"><span className="method-option-name">{t('Send and receive files')}</span></span>
                                       </button>
                                     )}
                                     {isOnline && host && checksConnection(host) && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); setCheckHost(host); }}>
+                                      <button type="button" role="menuitem" className="method-option" title={t('Path, round trip and losses from this device')} onClick={() => { setMenuCard(null); setCheckHost(host); }}>
                                         <span className="card-menu-icon">{ICON_PULSE}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Check the connection')}</span>
-                                          <span className="method-option-sub">{t('Path, round trip and losses from this device')}</span>
-                                        </span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Check the connection')}</span></span>
                                       </button>
                                     )}
                                     {host && userRole === 'admin' && takesGuests(host) && (
@@ -2821,6 +2660,7 @@ function App() {
                                         <span className="method-option-text"><span className="method-option-name">{t('Invite someone (a link)')}</span></span>
                                       </button>
                                     )}
+                                    {(host || source) && <div className="card-menu-sep" role="separator" />}
                                     {(host || source) && (
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); if (host) openHostSettings(host); else if (source) openSourceSettings(source); }}>
                                         <span className="card-menu-icon">{ICON_GEAR}</span>
@@ -2833,7 +2673,7 @@ function App() {
                                         <span className="method-option-text"><span className="method-option-name">{t('Computer settings')}</span></span>
                                       </button>
                                     )}
-                                    {card.host && userRole === 'admin' && (
+                                    {simple && card.host && userRole === 'admin' && (
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openRename(card.host!); }}>
                                         <span className="card-menu-icon">{ICON_EDIT}</span>
                                         <span className="method-option-text"><span className="method-option-name">{t('Rename')}</span></span>
@@ -2860,28 +2700,24 @@ function App() {
                                         </span>
                                       </button>
                                     )}
+                                    {host && userRole === 'admin' && !isPlaceholderHost(host) && !host.gateway && <div className="card-menu-sep" role="separator" />}
                                     {host && userRole === 'admin' && !isPlaceholderHost(host) && !host.gateway && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openAgentUpdate(host); }}>
+                                      <button type="button" role="menuitem" className="method-option" title={host.agent ? t('Version %1', host.agent.version) : t('Version not known')} onClick={() => { setMenuCard(null); openAgentUpdate(host); }}>
                                         <span className="card-menu-icon">{agentOutdated(host) ? ICON_UPDATE : ICON_APP}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Agent and updates')}</span>
-                                          <span className="method-option-sub">
-                                            {host.agent ? t('Version %1', host.agent.version) : t('Version not known')}
-                                            {agentOutdated(host) ? ` · ${t('update available')}` : ''}
-                                          </span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Agent and updates')}</span></span>
+                                        <span className={`method-option-aside${agentOutdated(host) ? ' due' : ''}`}>
+                                          {agentOutdated(host) ? t('update available') : host.agent ? host.agent.version : ''}
                                         </span>
                                       </button>
                                     )}
                                     {host && userRole === 'admin' && !isPlaceholderHost(host) && !host.address && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); openResetKey(host); }}>
+                                      <button type="button" role="menuitem" className="method-option" title={t('After a reinstall, when it can no longer sign in')} onClick={() => { setMenuCard(null); openResetKey(host); }}>
                                         <span className="card-menu-icon">{ICON_KEY}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Reset its key')}</span>
-                                          <span className="method-option-sub">{t('After a reinstall, when it can no longer sign in')}</span>
-                                        </span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Reset its key')}</span></span>
                                       </button>
                                     )}
-                                    {(host || source) && userRole === 'admin' && (
+                                    {(host || (source && userRole === 'admin')) && <div className="card-menu-sep" role="separator" />}
+                                    {(host || (source && userRole === 'admin')) && (
                                       <button type="button" role="menuitem" className="method-option simple-card-danger" disabled={!!host && deleteHostLoading === host.id}
                                         onClick={() => { setMenuCard(null); if (host) setPendingDeleteHost(host); else if (source) { setDeleteSourceError(''); setPendingDeleteSource(source); } }}>
                                         <span className="card-menu-icon">{ICON_TRASH}</span>
@@ -2889,46 +2725,19 @@ function App() {
                                       </button>
                                     )}
                                   </div>
+</CardSheet>
                                 )}
-                                {!simple && host && userRole === 'admin' && menuCard === card.key && (
-                                  <div className="method-chooser card-menu" role="menu" aria-label={t('More')} onClick={(e) => e.stopPropagation()}>
-                                    {host.address && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => openEditAddress(host)}>
-                                        <span className="card-menu-icon">{ICON_APP}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Edit address and password')}</span>
-                                          <span className="method-option-sub">{shortAddress(host.address)}</span>
-                                        </span>
-                                      </button>
-                                    )}
-                                    {!isPlaceholderHost(host) && !host.gateway && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => openAgentUpdate(host)}>
-                                        <span className="card-menu-icon">{ICON_APP}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Agent and updates')}</span>
-                                          <span className="method-option-sub">
-                                            {host.agent ? t('Version %1', host.agent.version) : t('Version not known')}
-                                            {agentOutdated(host) ? ` · ${t('update available')}` : ''}
-                                          </span>
-                                        </span>
-                                      </button>
-                                    )}
-                                    {!isPlaceholderHost(host) && !host.address && (
-                                      <button type="button" role="menuitem" className="method-option" onClick={() => openResetKey(host)}>
-                                        <span className="card-menu-icon">{ICON_KEY}</span>
-                                        <span className="method-option-text">
-                                          <span className="method-option-name">{t('Reset its key')}</span>
-                                          <span className="method-option-sub">{t('After a reinstall, when it can no longer sign in')}</span>
-                                        </span>
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-
                                 {/* Connecting another way, right here. */}
-                                {many && chooserOpen && (
-                                  <div className="method-chooser" role="menu" aria-label={t('Choose how to connect')} onClick={(e) => e.stopPropagation()}>
-                                    {card.methods.map((m) => (
+                                {chooserOpen && (
+                                  <CardSheet title={t('Choose how to connect')} onClose={() => setChooserCard(null)}>
+<div className="method-chooser connect-menu" role="menu" aria-label={t('Choose how to connect')} onClick={(e) => e.stopPropagation()}>
+                                    {isOnline && (host || source) && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setChooserCard(null); noteUsed(card.key); openInDesktopApp(host ? { host } : { source: source! }); }}>
+                                        <span className="card-menu-icon">{ICON_APP}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Open in the Lunaris app')}</span></span>
+                                      </button>
+                                    )}
+                                    {many && card.methods.map((m) => (
                                       <button
                                         key={m.key}
                                         type="button"
@@ -2948,6 +2757,7 @@ function App() {
                                       </button>
                                     ))}
                                   </div>
+</CardSheet>
                                 )}
                               </div>
                             );
@@ -2977,6 +2787,9 @@ function App() {
               )}
               {activeTab === 'server' && userRole === 'admin' && (
                 <AdminServerInfo token={token!} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} focusUpdate={serverFocusUpdate} />
+              )}
+              {activeTab === 'remote' && userRole === 'admin' && (
+                <AdminRemoteAccess token={token!} apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`} onGuide={() => setRemoteGuide('open')} />
               )}
             </div>
           </div>
@@ -3041,6 +2854,15 @@ function App() {
         />
       )}
 
+      {remoteGuide && token && userRole === 'admin' && (
+        <RemoteAccessWizard
+          token={token}
+          apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
+          firstRun={remoteGuide === 'first'}
+          onClose={() => setRemoteGuide(null)}
+          onAccountSecurity={() => { setRemoteGuide(null); setShowAccountSecurity(true); }}
+        />
+      )}
       {showAccountSecurity && token && (
         <AccountSecurity
           token={token}
@@ -3222,7 +3044,7 @@ function App() {
                     </p>
                   )}
                   {installWay && (
-                    <AdminInstallAgents token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} />
+                    <AdminInstallAgents token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} onRemoteAccess={() => setRemoteGuide('open')} />
                   )}
                   {/* Rarely wanted: the server reaching an agent by its
                       address (direct access on there). */}

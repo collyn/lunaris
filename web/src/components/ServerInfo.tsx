@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { SettingsLayout, type SettingsCategory } from './SettingsLayout';
+import { useLunadesk, type Lunadesk } from '../lunadesk';
 import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, updateSteps, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
 
 /** GET /api/server/info (server/src/server_info.rs). */
@@ -248,22 +249,6 @@ function PortsSection({ token, apiBase, ports, onChanged }: {
   );
 }
 
-/** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
-type Lunadesk = {
-  phase: 'unlinked' | 'pending' | 'expired' | 'denied' | 'failed' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'suspended';
-  service: string;
-  linked: boolean;
-  name?: string | null;
-  url?: string | null;
-  code?: string;
-  verify_url?: string;
-  qr?: string | null;
-  expires_in?: number;
-  error?: string | null;
-  /** Sign-ins at the public address need two-step sign-in (absent on older servers). */
-  require_mfa?: boolean;
-};
-
 const lunadeskPhaseText = (p: Lunadesk['phase']): string => {
   switch (p) {
     case 'connected': return t('Connected');
@@ -281,63 +266,13 @@ const lunadeskPhaseText = (p: Lunadesk['phase']): string => {
 
 /** A public address from Lunadesk: linking with a code, the tunnel's state,
  *  unlinking (server/src/lunadesk.rs). */
-function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => string }) {
-  const [state, setState] = useState<Lunadesk | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+function LunadeskSection({ token, apiBase, onGuide }: { token: string; apiBase: () => string; onGuide?: () => void }) {
+  const { state, busy, error, act: send, setRequireMfa: sendRequireMfa } = useLunadesk(token, apiBase, 3000);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmMfaOff, setConfirmMfaOff] = useState(false);
-
-  const load = async () => {
-    try {
-      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk`, { headers: { Authorization: `Bearer ${token}` } });
-      if (r.ok) setState(await r.json() as Lunadesk);
-    } catch { /* an older server: the section stays empty */ }
-  };
-  useEffect(() => {
-    const first = window.setTimeout(() => void load(), 0);
-    // The approval and the tunnel's state arrive on their own.
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => { window.clearTimeout(first); window.clearInterval(timer); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const act = async (what: 'link' | 'cancel' | 'unlink') => {
-    setBusy(true);
-    setError('');
-    try {
-      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk/${what}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-      const body = await r.json().catch(() => null);
-      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
-      setState(body as Lunadesk);
-      setConfirmUnlink(false);
-    } catch {
-      setError(t('Cannot reach the server'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const setRequireMfa = async (on: boolean) => {
-    setBusy(true);
-    setError('');
-    try {
-      const r = await fetch(`${apiBase()}/api/admin/server/lunadesk/require-mfa`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ on }),
-      });
-      const body = await r.json().catch(() => null);
-      if (!r.ok) { setError(body && typeof body.error === 'string' ? t(body.error) : t('Could not change it')); return; }
-      setState(body as Lunadesk);
-      setConfirmMfaOff(false);
-    } catch {
-      setError(t('Cannot reach the server'));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const act = async (what: 'link' | 'cancel' | 'unlink') => { if (await send(what)) setConfirmUnlink(false); };
+  const setRequireMfa = async (on: boolean) => { if (await sendRequireMfa(on)) setConfirmMfaOff(false); };
 
   const copy = async (text: string) => {
     try {
@@ -356,6 +291,11 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
   return (
     <>
       <h3 className="ssd-section">Lunadesk</h3>
+      {onGuide && (
+        <div className="remote-guide-row">
+          <button type="button" className="btn-primary" onClick={onGuide}>{state.linked ? t('Show the address and the phone code') : t('Turn on remote access, step by step')}</button>
+        </div>
+      )}
       <p className="form-hint server-info-hint">{t('A public https:// address for this server from the Lunadesk service: nothing to install, no port to open on the router. The server connects out to Lunadesk and keeps that connection. Only the page and the signaling go through it: the picture goes directly between the computers. Turn on two-step sign-in for every account before the address is public.')}</p>
       <dl className="ssd-card ssd-info">
         <Row label={t('State')}>
@@ -439,6 +379,7 @@ function LunadeskSection({ token, apiBase }: { token: string; apiBase: () => str
   );
 }
 
+/** Access from the internet through a Cloudflare Tunnel (server/src/public_tunnel.rs), off by default. */
 function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () => string }) {
   const [state, setState] = useState<PublicAccess | null>(null);
   const [mode, setMode] = useState<PublicAccess['mode']>('off');
@@ -494,7 +435,7 @@ function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () =>
   const changed = mode !== state.mode || tunnelToken.trim() !== '';
   return (
     <>
-      <h3 className="ssd-section">{t('Access from the internet')}</h3>
+      <h3 className="ssd-section">Cloudflare Tunnel</h3>
       <p className="form-hint server-info-hint">{t('Off by default. A Cloudflare Tunnel brings this server\'s page to a public https:// address without opening a port on the router. Only the page and the signaling go through it: the picture goes directly between the computers, or through a TURN relay the viewer can reach (Admin → TURN/STUN servers). Prefer Tailscale or a VPN when everyone who connects can use one.')}</p>
       <dl className="ssd-card ssd-info">
         <Row label={t('State')}>
@@ -703,6 +644,35 @@ const SERVER_CATEGORIES: SettingsCategory<ServerCategory>[] = [
   { key: 'about', label: 'About', icon: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></> },
 ];
 
+type RemoteCategory = 'lunadesk' | 'tunnel';
+
+const REMOTE_CATEGORIES: SettingsCategory<RemoteCategory>[] = [
+  { key: 'lunadesk', label: 'Lunadesk (recommended)', icon: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></> },
+  { key: 'tunnel', label: 'Your own Cloudflare Tunnel', icon: <><path d="M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9H7Z" /></> },
+];
+
+/** The Remote access page of Administration: the ways this server is
+ *  reached from outside its networks. */
+export function AdminRemoteAccess({ token, apiBase, onGuide }: { token: string; apiBase: () => string; onGuide?: () => void }) {
+  const [category, setCategory] = useState<RemoteCategory>('lunadesk');
+  return (
+    <div className="admin-page-container">
+      <div className="section-header">
+        <div>
+          <h1 className="section-title">{t('Remote access')}</h1>
+          <p className="section-subtitle">{t('Open Lunaris from outside the server\'s network: on a phone, at work, anywhere. Lunadesk is the simplest way; a Cloudflare Tunnel of your own is the other.')}</p>
+        </div>
+      </div>
+      <SettingsLayout categories={REMOTE_CATEGORIES.map(c => ({ ...c, label: t(c.label) }))} active={category} onSelect={setCategory} label={t('Remote access')}>
+        <div className="server-info">
+          {category === 'lunadesk' && <LunadeskSection token={token} apiBase={apiBase} onGuide={onGuide} />}
+          {category === 'tunnel' && <PublicAccessSection token={token} apiBase={apiBase} />}
+        </div>
+      </SettingsLayout>
+    </div>
+  );
+}
+
 export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string; apiBase: () => string; focusUpdate?: number }) {
   const { info, error, loading, reload, checking, checkUpdate } = useServerInfo(token, apiBase);
   const update = info?.update;
@@ -772,8 +742,6 @@ export function AdminServerInfo({ token, apiBase, focusUpdate }: { token: string
               <>
                 {/* Read again after a change: a new section with what the server said. */}
                 {info.ports && <PortsSection key={JSON.stringify(info.ports)} token={token} apiBase={apiBase} ports={info.ports} onChanged={() => reload()} />}
-                <LunadeskSection token={token} apiBase={apiBase} />
-                <PublicAccessSection token={token} apiBase={apiBase} />
               </>
             )}
 

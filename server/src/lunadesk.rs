@@ -815,6 +815,10 @@ async fn status_json(db: &sqlx::SqlitePool) -> Value {
         "workspace": saved.workspace,
         "require_mfa": requires_mfa(db).await,
     });
+    // The address as a QR code, for opening it on a phone.
+    if let Some(url) = saved.url.as_deref().filter(|_| linked) {
+        out["url_qr"] = json!(crate::mfa::qr_data_url(url));
+    }
     let (phase, error) = match (&link, linked) {
         (Link::Pending { code, verify_url, expires }, _) => {
             out["code"] = json!(code);

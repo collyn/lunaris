@@ -290,6 +290,20 @@ export default function StreamSettingsDialog({
 
             {category === 'display' && (
               <>
+                <h3 className="ssd-section">{t('Remote screen')}</h3>
+                <div className="ssd-card">
+                  <Row title={t('Screen')} hint={t('Which screen of the remote computer to show.')}>
+                    <select value={values.display} onChange={(e) => onChange('display', e.target.value)}>
+                      <option value="default">{t('Default')}</option>
+                      {(displays || []).map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
+                      {/* Chosen before, not listed now (the computer has not answered yet). */}
+                      {values.display !== 'default' && !(displays || []).some(d => d.id === values.display) && (
+                        <option value={values.display}>{values.display}</option>
+                      )}
+                    </select>
+                  </Row>
+                </div>
+
                 <h3 className="ssd-section">{t('Picture on screen')}</h3>
                 <div className="ssd-card">
                   <Row title={t('Display mode')} hint={t('How the remote screen fits this window. Applies right away to every computer.')}>
@@ -417,19 +431,6 @@ export default function StreamSettingsDialog({
                   </Row>
                 </div>}
 
-                <h3 className="ssd-section">{t('Screen')}</h3>
-                <div className="ssd-card">
-                  <Row title={t('Display')} hint={t('Which screen of the remote computer to show.')}>
-                    <select value={values.display} onChange={(e) => onChange('display', e.target.value)}>
-                      <option value="default">{t('Default')}</option>
-                      {(displays || []).map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
-                      {/* Chosen before, not listed now (the computer has not answered yet). */}
-                      {values.display !== 'default' && !(displays || []).some(d => d.id === values.display) && (
-                        <option value={values.display}>{values.display}</option>
-                      )}
-                    </select>
-                  </Row>
-                </div>
               </>
             )}
 
