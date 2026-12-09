@@ -31,8 +31,9 @@ the web console and shows the setup code.
 **Linux** (static binary, any distro, x86_64 or ARM64):
 
 ```bash
-curl -L https://github.com/collyn/lunaris/releases/latest/download/lunaris-server-linux-x86_64.tar.gz | tar xz
-sudo ./lunaris-server-linux-x86_64/lunaris-server install        # optional: --port 9000
+cd /tmp
+curl -fL "https://github.com/collyn/lunaris/releases/latest/download/lunaris-server-linux-$(uname -m).tar.gz" | tar xz
+sudo "./lunaris-server-linux-$(uname -m)/lunaris-server" install    # optional: --port 9000
 ```
 
 `install` copies the binary to `/usr/local/bin`, creates the `lunaris-server`

@@ -869,10 +869,16 @@ jobs:
         with:
           subject-path: release-files/*
 
+      # The release page: a table of downloads for each system, made from
+      # the files above (a file that was not built leaves its cell empty).
+      - name: Release notes
+        run: scripts/packaging/release-notes.sh "$GITHUB_REF_NAME" release-files > release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: Release ${{ github.ref_name }}
+          body_path: release-notes.md
           tag_name: ${{ github.ref }}
           draft: false
           prerelease: false

@@ -26,15 +26,22 @@ It takes three steps. Everything you need is on the
 Pick one computer that is usually on: it keeps your list of computers and
 your accounts.
 
-- **Windows:** download `lunaris-server-installer-windows.exe` and run it.
+- **Windows:** download
+  [lunaris-server-installer-windows.exe](https://github.com/collyn/lunaris/releases/latest/download/lunaris-server-installer-windows.exe)
+  and run it.
   At the end it opens the Lunaris page and shows your **setup code**.
-- **Ubuntu or Debian:** download `lunaris-server_<version>_amd64.deb`
-  (`_arm64.deb` on a Raspberry Pi or other ARM computer), then in a terminal:
+- **Ubuntu or Debian:** open a terminal and paste these lines. They download
+  the newest version (for a normal PC or an ARM computer such as a Raspberry
+  Pi), install it, and show your **setup code**:
 
   ```bash
-  sudo apt install ./lunaris-server_*_amd64.deb
-  sudo cat /var/lib/lunaris/setup_code.txt     # shows your setup code
+  V=$(wget -qO- https://api.github.com/repos/collyn/lunaris/releases/latest | grep -o '"tag_name": *"v[0-9.]*' | grep -o '[0-9.]*$')
+  wget -O /tmp/lunaris-server.deb "https://github.com/collyn/lunaris/releases/download/v$V/lunaris-server_${V}_$(dpkg --print-architecture).deb"
+  sudo apt install -y /tmp/lunaris-server.deb
+  sudo cat /var/lib/lunaris/setup_code.txt
   ```
+
+  Later updates: **Administration → Server → Update now** on the Lunaris page.
 
 Other systems (other Linux, macOS, Docker): see
 [Installing the server](docs/server.md).
