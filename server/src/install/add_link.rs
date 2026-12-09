@@ -137,7 +137,7 @@ async fn windows_installer() -> Result<Arc<Vec<u8>>, String> {
         return Ok(bytes.clone());
     }
     let version = env!("CARGO_PKG_VERSION");
-    let sums = super::sums::verified_sums(version).await.ok_or("the release's signed checksums could not be had (no internet access from the server?)")?;
+    let sums = super::sums::verified_sums(version).await.ok_or(format!("the signed checksums of release {version} could not be had: it is not on GitHub (yet), or this server cannot reach GitHub"))?;
     let want = super::sums::sha256_of(&sums, WINDOWS_INSTALLER).ok_or("the release lists no Windows installer")?;
     let file = crate::paths::data_dir().map(|d| d.join("cache").join(format!("{version}-{WINDOWS_INSTALLER}")));
     if let Some(file) = &file {
