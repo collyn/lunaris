@@ -1,0 +1,125 @@
+//! A computer's ID (`docs/id-protocol.md` §1) and the signatures its key
+//! makes for the hub (§4.1, §4.2).
+
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+use crate::{sha256, Error, Nonce, SessionId};
+
+pub const ID_DIGITS: usize = 12;
+const ID_LABEL: &[u8] = b"lunadesk-id-v1";
+const REGISTER_LABEL: &[u8] = b"lunadesk-id-register-v1";
+const ANSWER_LABEL: &[u8] = b"lunadesk-id-answer-v1";
+
+/// The 12-digit ID of a public key.
+pub fn id_of(public_key: &[u8; 32]) -> String {
+    let digest = sha256(&[ID_LABEL, public_key]);
+    let n = u64::from_be_bytes(digest[..8].try_into().expect("8 bytes")) % 1_000_000_000_000;
+    format!("{n:012}")
+}
+
+/// An ID as people type it (spaces and dashes anywhere), or None.
+pub fn parse(input: &str) -> Option<String> {
+    let digits: String = input.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    (digits.len() == ID_DIGITS && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+/// `123 456 789 012`.
+pub fn display(id: &str) -> String {
+    let mut out = String::with_capacity(id.len() + id.len() / 3);
+    for (i, c) in id.chars().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The key pair of ID access, from 32 secret random bytes.
+pub fn signing_key(secret: &[u8; 32]) -> SigningKey {
+    SigningKey::from_bytes(secret)
+}
+
+pub fn public_key(key: &SigningKey) -> [u8; 32] {
+    key.verifying_key().to_bytes()
+}
+
+fn register_message(nonce: &Nonce, id: &str) -> Vec<u8> {
+    [REGISTER_LABEL, &nonce[..], id.as_bytes()].concat()
+}
+
+fn answer_message(session: &SessionId, id: &str) -> Vec<u8> {
+    [ANSWER_LABEL, &session[..], id.as_bytes()].concat()
+}
+
+/// The agent's signature in `register`.
+pub fn sign_register(key: &SigningKey, nonce: &Nonce) -> [u8; 64] {
+    key.sign(&register_message(nonce, &id_of(&public_key(key)))).to_bytes()
+}
+
+/// The agent's signature in `answer`.
+pub fn sign_answer(key: &SigningKey, session: &SessionId) -> [u8; 64] {
+    key.sign(&answer_message(session, &id_of(&public_key(key)))).to_bytes()
+}
+
+pub(crate) fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), Error> {
+    let key = VerifyingKey::from_bytes(public_key).map_err(|_| Error::Signature)?;
+    key.verify_strict(message, &Signature::from_bytes(signature)).map_err(|_| Error::Signature)
+}
+
+/// What the hub checks on `register`: the key gives `id` and signed this
+/// challenge.
+pub fn verify_register(id: &str, public_key: &[u8; 32], nonce: &Nonce, signature: &[u8; 64]) -> Result<(), Error> {
+    if id_of(public_key) != id {
+        return Err(Error::IdMismatch);
+    }
+    verify(public_key, &register_message(nonce, id), signature)
+}
+
+/// What the hub checks on `answer`, with the key registered for `id`.
+pub fn verify_answer(id: &str, public_key: &[u8; 32], session: &SessionId, signature: &[u8; 64]) -> Result<(), Error> {
+    if id_of(public_key) != id {
+        return Err(Error::IdMismatch);
+    }
+    verify(public_key, &answer_message(session, id), signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_twelve_digits_and_parse_back() {
+        let key = signing_key(&[1u8; 32]);
+        let id = id_of(&public_key(&key));
+        assert_eq!(id.len(), 12);
+        assert!(id.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(parse(&display(&id)).as_deref(), Some(id.as_str()));
+        assert_eq!(parse("123-456 789 012").as_deref(), Some("123456789012"));
+        assert_eq!(parse("12345678901"), None);
+        assert_eq!(parse("1234567890123"), None);
+        assert_eq!(parse("12345678901a"), None);
+        assert_eq!(parse("１２３４５６７８９０１２"), None, "only ASCII digits");
+        assert_eq!(display("123456789012"), "123 456 789 012");
+    }
+
+    #[test]
+    fn register_and_answer_verify_only_for_their_key_and_data() {
+        let key = signing_key(&[2u8; 32]);
+        let other = signing_key(&[3u8; 32]);
+        let pk = public_key(&key);
+        let id = id_of(&pk);
+        let nonce = [9u8; 32];
+        let sig = sign_register(&key, &nonce);
+        assert_eq!(verify_register(&id, &pk, &nonce, &sig), Ok(()));
+        assert_eq!(verify_register(&id, &pk, &[8u8; 32], &sig), Err(Error::Signature));
+        assert_eq!(verify_register(&id, &public_key(&other), &nonce, &sig), Err(Error::IdMismatch));
+        let session = [4u8; 16];
+        let sig = sign_answer(&key, &session);
+        assert_eq!(verify_answer(&id, &pk, &session, &sig), Ok(()));
+        assert_eq!(verify_answer(&id, &pk, &[5u8; 16], &sig), Err(Error::Signature));
+        // A register signature is not an answer signature.
+        let reg = sign_register(&key, &[4u8; 32]);
+        assert_eq!(verify_answer(&id, &pk, &session, &reg), Err(Error::Signature));
+    }
+}

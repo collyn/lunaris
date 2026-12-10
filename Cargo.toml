@@ -9,6 +9,7 @@ members = [
     "client-desktop",
     "client-qml",
     "connectors/template",
+    "id-handshake",
 ]
 resolver = "2"
 

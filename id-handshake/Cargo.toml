@@ -1,0 +1,28 @@
+[package]
+name = "id-handshake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lunadesk ID access: IDs, passwords, the v3 handshake and the record layer, for the agent and (as WASM) the browser"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# The browser's bindings (wasm-bindgen); off for the agent.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+# All pure Rust, so the same code builds for wasm32-unknown-unknown.
+spake2 = { version = "0.5.0-pre.0", default-features = false }
+rand_core = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
+sha2 = "0.11.1"
+hmac = "0.13.0"
+hkdf = "0.13.0"
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+unicode-normalization = "0.1.26"
+zeroize = "1.9.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = { version = "0.2.130", optional = true }
