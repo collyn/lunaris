@@ -1053,8 +1053,8 @@ pub(crate) async fn agent_message(state: &Arc<SignalingState>, agent_id: &str, m
         AgentMessage::SourceChanged { request_id, id, error, setup } => {
             crate::sources::changed(state, agent_id, &request_id, id, error, setup);
         }
-        AgentMessage::SettingsAnswer { request_id, settings, password, error, code } => {
-            crate::host_settings::answered(state, agent_id, &request_id, settings, password, error, code);
+        AgentMessage::SettingsAnswer { request_id, settings, apps, password, error, code } => {
+            crate::host_settings::answered(state, agent_id, &request_id, settings, apps, password, error, code);
         }
         AgentMessage::UpdateAnswer { request_id, error, code } => {
             crate::host_update::answered(state, agent_id, &request_id, error, code);

@@ -18,3 +18,4 @@ ThemedMenu 1.0 ThemedMenu.qml
 ThemedCombo 1.0 ThemedCombo.qml
 GamepadTester 1.0 GamepadTester.qml
 FileManager 1.0 FileManager.qml
+ResizeEdges 1.0 ResizeEdges.qml

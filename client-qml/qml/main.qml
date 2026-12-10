@@ -10,7 +10,8 @@ ApplicationWindow {
     width: 1280
     height: 720
     visible: false
-    flags: Qt.Window
+    // App window mode: the host's window draws its own frame and title bar.
+    flags: appWindow ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     title: "Lunaris"
     color: window.isStreamMode ? "#000000" : Theme.bg
 
@@ -441,7 +442,7 @@ ApplicationWindow {
         return pointerLocked || fullScreen || pointerOver;
     }
     readonly property bool systemKeysWanted: wantsSystemKeys(systemKeysKind, ViewPrefs.systemKeys,
-        isStreamMode && visible, streamHasKeyboard, systemKeysPaused,
+        isStreamMode && visible && window.sessionUiShown, streamHasKeyboard, systemKeysPaused,
         isPointerLocked, window.visibility === Window.FullScreen, pointerOverStream)
     onSystemKeysWantedChanged: {
         if (systemKeysWanted) {
@@ -673,7 +674,10 @@ ApplicationWindow {
 
             if (url !== "") {
                 messageView.showMessage("");
+                window.appWindow = bridge.appWindowMode();
                 window.isStreamMode = true;
+                // Opened for a game gone full screen (openFullRemote).
+                if (!window.appWindow && bridge.startsFullScreen()) window.visibility = Window.FullScreen;
                 bridge.setVideoSink(videoOutput.videoSink);
                 bridge.startStream();
                 bridge.requestSettings();
@@ -713,6 +717,12 @@ ApplicationWindow {
         // stream is over, with the host's reason when it gave one.
         onSourceStatus: (status, reason) => {
             console.log("Source " + status + ": " + reason);
+            if (status === "starting" && window.startingTries < 15) {
+                window.startingTries++;
+                if (reason !== "") window.title = reason;
+                startingRetry.restart();
+                return;
+            }
             var failed = status === "failed";
             var message = reason !== ""
                 ? I18n.t(failed ? "Could not connect to the other computer: %1" : "The other computer closed the session: %1").arg(I18n.tError(reason))
@@ -754,7 +764,9 @@ ApplicationWindow {
 
     // Periodic timer to poll events (links arriving, links that failed) from the Rust backend
     Timer {
-        interval: 100
+        // An app window's title bar is told as the pointer goes over it:
+        // in time for the press.
+        interval: window.appWindow ? 30 : 100
         running: true
         repeat: true
         onTriggered: {
@@ -888,6 +900,12 @@ ApplicationWindow {
             objectName: "streamMouseArea"
             anchors.fill: parent
             hoverEnabled: true
+            // App window mode: the pointer back over the main window, whose
+            // moves are relative to it again (a dialog window had it).
+            onEntered: {
+                if (window.appWindow && window.appWindowId !== "")
+                    bridge.sendWindowCommand(JSON.stringify({ type: "pointer_window", id: window.appWindowId }));
+            }
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
             // While HostCursor drives this item's cursor, keep the binding
             // constant so it never overwrites the pixmap cursor.
@@ -912,6 +930,13 @@ ApplicationWindow {
 
             onPressed: (mouse) => {
                 rootContainer.forceActiveFocus();
+                window.framePress = window.appWindow && !window.hostFullscreen
+                    && window.frameAction(window, window.appWindowId, mouse, true);
+                if (window.framePress) return;
+                if (window.appWindow && mouse.button === Qt.LeftButton) {
+                    window.pressedWindowId = window.appWindowId;
+                    window.pressedWindow = window;
+                }
                 // The game mouse moves only a locked pointer: a click locks it.
                 if (window.gameMouseActive && !window.isPointerLocked) {
                     window.isPointerLocked = true;
@@ -928,6 +953,14 @@ ApplicationWindow {
             }
 
             onReleased: (mouse) => {
+                if (mouse.button === Qt.LeftButton) {
+                    window.pressedWindowId = "";
+                    window.pressedWindow = null;
+                }
+                if (window.framePress) {
+                    window.framePress = false;
+                    return;
+                }
                 window.hostCursorMouseDown = mouse.buttons !== 0;
                 // The pointer was found for the drag that ends here.
                 if (!(mouse.buttons & Qt.LeftButton)) window.pointerFoundInPicture = false;
@@ -1097,7 +1130,7 @@ ApplicationWindow {
         border.color: triggerMouseArea.containsMouse ? Theme.live.accentA(0.35) : Theme.live.ink(0.04)
         border.width: 1
         // The bar at a side has its own tab, the round button needs none.
-        visible: !window.barShown && !window.isPointerLocked && ViewPrefs.barPlace === "top"
+        visible: window.sessionUiShown && !window.barShown && !window.isPointerLocked && ViewPrefs.barPlace === "top"
         
         opacity: triggerMouseArea.containsMouse ? 1.0 : 0.25
         
@@ -1166,7 +1199,7 @@ ApplicationWindow {
         objectName: "simpleBar"
         anchors.fill: parent
         z: 960
-        visible: window.isStreamMode
+        visible: window.isStreamMode && window.sessionUiShown
         hostName: streamSettings.hostName
         pingMs: window.pingMs
         place: ViewPrefs.barPlace
@@ -1445,6 +1478,400 @@ ApplicationWindow {
     property int streamWidth: 1920
     property int streamHeight: 1080
 
+    // ── App window mode ─────────────────────────────────────────────────
+    // One window of an application on the host (`--app-id`, a `window:`
+    // display): this window stands for it, as a window of this computer.
+    // Its frame is this computer's; it has the host window's title and
+    // size, and resizing, closing and focusing it do the same there. No
+    // session bar, unless the application went fullscreen (a game).
+    property bool appWindow: false
+    // The host's window covers its screen: this one is fullscreen too.
+    property bool hostFullscreen: false
+    // A session of the host's whole screen was opened for the window gone
+    // full screen (openFullRemote): once until it leaves full screen.
+    property bool fullRemoteOpened: false
+    property int visibilityBeforeHostFullscreen: Window.Windowed
+    readonly property bool sessionUiShown: !appWindow || hostFullscreen
+    // The close button asked the host's window to close; a second click
+    // closes this window anyway.
+    property bool closeAsked: false
+    // When this window last asked the host for a size (ms): the picture
+    // sizes that come meanwhile do not resize the window under the hand.
+    property double resizeAskedAt: 0
+    property var pendingVideoSize: null
+    // Dialogs of the application already open in windows of their own.
+    property var openedPopups: ({})
+    // The host's id of the application window shown ("window:<hwnd>").
+    property string appWindowId: ""
+    // The part of each window of the host under its pointer ("caption",
+    // "min", "max", "close", a border, "client"), by id: the host's windows
+    // draw their own title bars, these windows have no frame.
+    property var windowHits: ({})
+    property double captionPressedAt: 0
+
+    function toggleMaximized(target) {
+        if (target.visibility === Window.Maximized) target.showNormal(); else target.showMaximized();
+    }
+
+    // A press on the host window's own frame (`windowHits`) does here what
+    // it does there: moves, minimises, maximises, closes or resizes this
+    // window. True when it was one (not sent to the host).
+    function frameAction(target, id, mouse, resizable) {
+        if (mouse.button !== Qt.LeftButton) return false;
+        var hit = windowHits[id] || "client";
+        switch (hit) {
+        case "caption":
+            // Twice: maximised or back, as on the host.
+            if (Date.now() - captionPressedAt < 400 && resizable) {
+                captionPressedAt = 0;
+                toggleMaximized(target);
+            } else {
+                captionPressedAt = Date.now();
+                target.startSystemMove();
+            }
+            return true;
+        case "min": target.showMinimized(); return true;
+        case "max": if (resizable) toggleMaximized(target); return true;
+        case "close": target.close(); return true;
+        }
+        var edges = { left: Qt.LeftEdge, right: Qt.RightEdge, top: Qt.TopEdge, bottom: Qt.BottomEdge,
+            topleft: Qt.TopEdge | Qt.LeftEdge, topright: Qt.TopEdge | Qt.RightEdge,
+            bottomleft: Qt.BottomEdge | Qt.LeftEdge, bottomright: Qt.BottomEdge | Qt.RightEdge };
+        if (edges[hit] !== undefined) {
+            if (resizable && target.visibility !== Window.Maximized) target.startSystemResize(edges[hit]);
+            return true;
+        }
+        return false;
+    }
+    // The press being handled by `frameAction`: its release is not sent.
+    property bool framePress: false
+    // The window (host id) the left button is held in, sent to the host.
+    property string pressedWindowId: ""
+    property var pressedWindow: null
+
+    // The host's window is being moved by its application (its own title
+    // bar, inside the window): while the button is held here, this window
+    // is moved instead, and the host's lets go.
+    function hostMovesWindow(id) {
+        if (pressedWindowId !== id || !pressedWindow) return;
+        var target = pressedWindow;
+        pressedWindowId = "";
+        pressedWindow = null;
+        framePress = true;
+        bridge.sendMouseClick(1, false);
+        target.startSystemMove();
+    }
+    property int startingTries: 0
+
+    function applyVideoSize(w, h) {
+        if (!appWindow || hostFullscreen || window.visibility === Window.FullScreen
+                || window.visibility === Window.Maximized) return;
+        var dpr = Screen.devicePixelRatio || 1;
+        var lw = Math.round(w / dpr), lh = Math.round(h / dpr);
+        var first = !appWindowSized;
+        // Already that size (the window's default): shown all the same.
+        if (Math.abs(window.width - lw) <= 1 && Math.abs(window.height - lh) <= 1) {
+            appWindowSized = true;
+            return;
+        }
+        window.width = lw;
+        window.height = lh;
+        if (first) {
+            window.x = Math.max(0, (Screen.width - lw) / 2);
+            window.y = Math.max(0, (Screen.height - lh) / 2);
+        }
+        appWindowSized = true;
+    }
+    property bool appWindowSized: false
+
+    Connections {
+        target: bridge
+        function onVideoSizeChanged(w, h) {
+            window.streamWidth = w;
+            window.streamHeight = h;
+            if (Date.now() - window.resizeAskedAt < 600) {
+                window.pendingVideoSize = [w, h];
+                videoSizeLater.restart();
+            } else {
+                window.applyVideoSize(w, h);
+            }
+        }
+        function onWindowStateChanged(json) {
+            if (!window.appWindow) return;
+            var state = {};
+            try { state = JSON.parse(json); } catch (e) { return; }
+            if (state.type === "window_hit") {
+                if (state.hit === "moving") window.hostMovesWindow(state.id);
+                else window.windowHits[state.id] = state.hit;
+                return;
+            }
+            if (state.closed) {
+                // The application's window closed by itself (a launcher's,
+                // which starts the program): its next window is asked for,
+                // for a while.
+                if (bridge.opensApp() && !window.closeAsked && !appFollow.running) {
+                    console.log("App window closed by its application: waiting for its next window");
+                    window.appWindowSized = false;
+                    window.startingTries = 0;
+                    appFollow.start();
+                    bridge.startStream();
+                    return;
+                }
+                // The host's window is gone: so is this one.
+                window.exitRequested = true;
+                bridge.stopStream();
+                Qt.quit();
+                return;
+            }
+            if (state.title !== undefined && state.title !== "") window.title = state.title;
+            // Full screen on the host (a game): played in a session of that
+            // whole screen, opened once, with all a screen session has
+            // (pointer lock, system shortcuts, the game mouse); this window
+            // steps aside.
+            if (state.fullscreen && state.monitor && !window.fullRemoteOpened) {
+                window.fullRemoteOpened = true;
+                bridge.openFullRemote(state.monitor.id, state.monitor.width, state.monitor.height);
+                window.showMinimized();
+            }
+            if (!state.fullscreen) window.fullRemoteOpened = false;
+            if (state.fullscreen && state.monitor) {
+                // Shown in the screen session instead.
+            } else if (state.fullscreen && !window.hostFullscreen) {
+                window.visibilityBeforeHostFullscreen = window.visibility === Window.Maximized ? Window.Maximized : Window.Windowed;
+                window.hostFullscreen = true;
+                window.visibility = Window.FullScreen;
+            } else if (!state.fullscreen && window.hostFullscreen) {
+                window.hostFullscreen = false;
+                window.visibility = window.visibilityBeforeHostFullscreen;
+                window.applyVideoSize(window.streamWidth, window.streamHeight);
+            }
+            if (state.id) window.appWindowId = state.id;
+            // Its dialogs, each on an extra track of this session: a window
+            // each, opened when the host says the dialog's size.
+            var slots = state.slots || [];
+            var listed = {};
+            for (var i = 0; i < slots.length; i++) {
+                var info = slots[i];
+                listed[info.slot] = true;
+                var w = window.openedPopups[info.slot];
+                if (w && w.windowId !== info.id) {
+                    w.destroy();
+                    w = null;
+                }
+                if (!w) {
+                    w = popupWindowComponent.createObject(null, { slot: info.slot, windowId: info.id, resizable: info.kind === "window" });
+                    window.openedPopups[info.slot] = w;
+                }
+                w.title = info.title;
+                w.setPictureSize(info.width, info.height);
+            }
+            for (var key in window.openedPopups) {
+                if (!listed[key] && window.openedPopups[key]) {
+                    window.openedPopups[key].destroy();
+                    delete window.openedPopups[key];
+                }
+            }
+        }
+    }
+    // A dialog of the host's application: a window of this computer showing
+    // the dialog's track, with its own pointer and keys.
+    Component {
+        id: popupWindowComponent
+        Window {
+            id: popup
+            property int slot: 0
+            property string windowId: ""
+            // Another window of the application (not a dialog): resized
+            // here, the host's window follows.
+            property bool resizable: false
+            property double resizedAt: 0
+            property bool sizing: false
+            // The host's window draws its own frame and title bar.
+            flags: (resizable ? Qt.Window : Qt.Dialog) | Qt.FramelessWindowHint
+            color: "#000000"
+            visible: false
+            function setPictureSize(w, h) {
+                var dpr = Screen.devicePixelRatio || 1;
+                var lw = Math.round(w / dpr), lh = Math.round(h / dpr);
+                var first = !visible;
+                if (resizable) {
+                    // The person's own resize wins while it settles.
+                    if (!first && Date.now() - resizedAt < 1500) return;
+                    sizing = true;
+                    width = lw; height = lh;
+                    sizing = false;
+                    minimumWidth = 120; minimumHeight = 80;
+                } else {
+                    width = lw; height = lh;
+                    minimumWidth = lw; maximumWidth = lw;
+                    minimumHeight = lh; maximumHeight = lh;
+                }
+                if (first) {
+                    // Where the host shows it, over the main window.
+                    x = window.x + Math.max(0, (window.width - lw) / 2);
+                    y = window.y + Math.max(0, (window.height - lh) / 2);
+                    transientParent = window;
+                    visible = true;
+                    requestActivate();
+                }
+            }
+            function command(type) {
+                bridge.sendWindowCommand(JSON.stringify({ type: type, id: popup.windowId }));
+            }
+            Component.onCompleted: bridge.setPopupSink(slot, popupVideo.videoSink)
+            // Not when a window for the slot's next dialog has its sink already.
+            Component.onDestruction: if (!window.openedPopups[slot]) bridge.setPopupSink(slot, null)
+            onActiveChanged: if (active) command("focus_window")
+            onWidthChanged: popupResize()
+            onHeightChanged: popupResize()
+            function popupResize() {
+                if (!resizable || sizing || !visible) return;
+                resizedAt = Date.now();
+                popupResizeLater.restart();
+            }
+            Timer {
+                id: popupResizeLater
+                interval: 150
+                onTriggered: {
+                    var dpr = Screen.devicePixelRatio || 1;
+                    bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: popup.windowId,
+                        width: Math.round(popup.width * dpr), height: Math.round(popup.height * dpr) }));
+                }
+            }
+            onClosing: (close) => {
+                // As its own close button: the host closes it, and this
+                // window goes when the host says so.
+                close.accepted = false;
+                command("close_window");
+            }
+            VideoOutput {
+                id: popupVideo
+                anchors.fill: parent
+                fillMode: VideoOutput.Stretch
+            }
+            Item {
+                anchors.fill: parent
+                focus: true
+                Keys.onPressed: (event) => {
+                    bridge.sendKeyEventAt(event.key, event.modifiers, event.nativeScanCode, true, event.isAutoRepeat);
+                    event.accepted = true;
+                }
+                Keys.onReleased: (event) => {
+                    bridge.sendKeyEventAt(event.key, event.modifiers, event.nativeScanCode, false, event.isAutoRepeat);
+                    event.accepted = true;
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                    function button(b) {
+                        return b === Qt.LeftButton ? 1 : b === Qt.MiddleButton ? 2 : b === Qt.RightButton ? 3 : 0;
+                    }
+                    function move(mouse) {
+                        bridge.sendMouseMove(Math.round(mouse.x), Math.round(mouse.y), width, height, 0, 0, false);
+                    }
+                    onEntered: popup.command("pointer_window")
+                    onPositionChanged: (mouse) => move(mouse)
+                    onPressed: (mouse) => {
+                        popup.command("pointer_window");
+                        move(mouse);
+                        parent.forceActiveFocus();
+                        window.framePress = window.frameAction(popup, popup.windowId, mouse, popup.resizable);
+                        if (window.framePress) return;
+                        if (mouse.button === Qt.LeftButton) {
+                            window.pressedWindowId = popup.windowId;
+                            window.pressedWindow = popup;
+                        }
+                        bridge.sendMouseClick(button(mouse.button), true);
+                    }
+                    onReleased: (mouse) => {
+                        if (mouse.button === Qt.LeftButton) {
+                            window.pressedWindowId = "";
+                            window.pressedWindow = null;
+                        }
+                        if (window.framePress) { window.framePress = false; return; }
+                        bridge.sendMouseClick(button(mouse.button), false);
+                    }
+                    onWheel: (wheel) => bridge.sendMouseWheel(wheel.angleDelta.x, wheel.angleDelta.y)
+                }
+            }
+            ResizeEdges {
+                target: popup
+                visible: popup.resizable && popup.visibility === Window.Windowed
+            }
+        }
+    }
+    // App window mode: this window has no frame (the host's window draws
+    // its own); its borders still resize it.
+    ResizeEdges {
+        target: window
+        visible: window.appWindow && window.isStreamMode && !window.hostFullscreen && window.visibility === Window.Windowed
+    }
+    Timer {
+        id: videoSizeLater
+        interval: 600
+        onTriggered: if (window.pendingVideoSize) window.applyVideoSize(window.pendingVideoSize[0], window.pendingVideoSize[1])
+    }
+    // This window was resized (by hand, maximized): the host's follows.
+    Timer {
+        id: resizeAsk
+        interval: 150
+        onTriggered: {
+            if (!window.appWindow || !window.isStreamMode || !window.appWindowSized || window.hostFullscreen
+                    || window.visibility === Window.FullScreen || window.visibility === Window.Minimized) return;
+            var dpr = Screen.devicePixelRatio || 1;
+            var w = Math.round(window.width * dpr), h = Math.round(window.height * dpr);
+            if (Math.abs(w - window.streamWidth) <= 2 && Math.abs(h - window.streamHeight) <= 2) return;
+            window.resizeAskedAt = Date.now();
+            bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: window.appWindowId, width: w, height: h }));
+        }
+    }
+    onWidthChanged: if (appWindow) resizeAsk.restart()
+    onHeightChanged: if (appWindow) resizeAsk.restart()
+    onActiveChanged: {
+        if (appWindow && active && isStreamMode) bridge.sendWindowCommand(JSON.stringify({ type: "focus_window", id: window.appWindowId }));
+    }
+    onClosing: (close) => {
+        // Not before the host's window is shown (a failed start): closes.
+        // Quitting (the host's window went): never held back.
+        if (exitRequested) return;
+        if (appWindow && isStreamMode && appWindowSized && !closeAsked) {
+            // As the application's close button: it may ask to save first
+            // (its dialog opens in a window of its own). The window goes
+            // when the host's does.
+            close.accepted = false;
+            closeAsked = true;
+            closeAskedReset.restart();
+            bridge.sendWindowCommand(JSON.stringify({ type: "close_window", id: window.appWindowId }));
+        }
+    }
+    // A window of the host that never showed (it could not be captured):
+    // nothing to show, this window goes.
+    Timer {
+        interval: 20000
+        running: window.appWindow && window.isStreamMode && !window.appWindowSized && window.startingTries === 0
+        onTriggered: { window.exitRequested = true; Qt.quit(); }
+    }
+    // Waiting for the application's next window: given up after this.
+    Timer {
+        id: appFollow
+        interval: 20000
+        onTriggered: if (!window.appWindowSized) { window.exitRequested = true; bridge.stopStream(); Qt.quit(); }
+    }
+    onAppWindowSizedChanged: if (appWindowSized) appFollow.stop()
+    Timer {
+        id: closeAskedReset
+        interval: 5000
+        onTriggered: window.closeAsked = false
+    }
+    // The application is being started on the host: asked again until it
+    // has a window.
+    Timer {
+        id: startingRetry
+        interval: 1000
+        onTriggered: bridge.startStream()
+    }
+
     // This device's display and sound settings (ViewPrefs): saved, and the
     // sound applied to the audio output whenever they change.
     Connections {
@@ -1490,7 +1917,10 @@ ApplicationWindow {
         window.visible = true;
 
         if (bridge.hasConnectionArgs()) {
+            window.appWindow = bridge.appWindowMode();
             window.isStreamMode = true;
+            // Opened for a game gone full screen (openFullRemote).
+            if (!window.appWindow && bridge.startsFullScreen()) window.visibility = Window.FullScreen;
             bridge.setVideoSink(videoOutput.videoSink);
             bridge.startStream();
             bridge.requestSettings();

@@ -582,6 +582,7 @@ pub async fn setup_bridge_session(
     // its viewers (media_hub.rs). A viewer that can decode what a display's
     // running stream encodes joins it, and that stream's size, frame rate
     // and codec are then this session's.
+    let mut popup_stream_config: Option<lunaris_media::types::StreamConfig> = None;
     let media = if from_connector {
         None
     } else {
@@ -602,6 +603,8 @@ pub async fn setup_bridge_session(
             microphone: microphone && !view_only,
         };
         let screen = display_id.clone().unwrap_or_else(|| "default".to_string());
+        // An application window's dialogs: the same stream, no microphone.
+        popup_stream_config = Some(lunaris_media::types::StreamConfig { microphone: false, ..wanted.clone() });
         let joined = crate::media_hub::join(&screen, wanted, |running| {
             viewer_decodes(running, &codec_str, yuv444, decode_codecs.as_deref())
                 && watcher_may_hear(view_only, running.microphone)
@@ -904,6 +907,28 @@ pub async fn setup_bridge_session(
         .add_track(audio_track.clone() as Arc<dyn TrackLocal>)
         .await?;
 
+    // An application window: tracks for its dialogs (app_popups.rs), made
+    // now so that a dialog needs no new negotiation.
+    let mut popup_slots = Vec::new();
+    if display_id.as_deref().is_some_and(|d| d.starts_with("window:")) && !from_connector {
+        for n in 0..crate::app_popups::SLOTS {
+            let ssrc = random_ssrc();
+            let track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+                format!("lunaris-popup{n}"),
+                format!("popup{n}"),
+                format!("popup{n}"),
+                RtpCodecKind::Video,
+                vec![RTCRtpEncodingParameters {
+                    rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
+                    codec: video_codec.clone(),
+                    ..Default::default()
+                }],
+            )));
+            peer_connection.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
+            popup_slots.push(crate::app_popups::SlotTrack { track, ssrc });
+        }
+    }
+
     let mut spawned_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let pipeline_cmd_tx_for_pli = pipeline_cmd_tx_shared.clone();
 
@@ -1042,6 +1067,17 @@ pub async fn setup_bridge_session(
     // Create Data Channels
     let general_channel = peer_connection.create_data_channel("general", None).await?;
     let general_channel_for_cursor = general_channel.clone();
+
+    // A window shown on its own: its viewer hears of its title, fullscreen
+    // and dialogs, which come on the extra tracks (app_popups.rs).
+    if let Some(window) = display_id.clone().filter(|d| d.starts_with("window:")) {
+        let stream = popup_stream_config.clone().map(|config| crate::app_popups::SlotStream {
+            codec: codec_str.clone(),
+            payload_type,
+            config,
+        });
+        spawned_tasks.extend(crate::app_popups::spawn(window, general_channel.clone(), std::mem::take(&mut popup_slots), stream));
+    }
 
     let cursor_channel_init = RTCDataChannelInit {
         ordered: false,
@@ -1400,6 +1436,7 @@ pub async fn setup_bridge_session(
                     encoder,
                     gpu_name,
                     requested_encoder,
+                    size,
                 } => {
                     if let Some(name) = gpu_name.as_ref() {
                         remember_encoder_gpu(name);
@@ -1423,8 +1460,8 @@ pub async fn setup_bridge_session(
                             display_name: None, // Could be resolved from display list if needed
                             // What the encoder was given (the running
                             // stream's size for a viewer that joined it).
-                            width: Some(resolution_width),
-                            height: Some(resolution_height),
+                            width: Some(size.map_or(resolution_width, |s| s.0)),
+                            height: Some(size.map_or(resolution_height, |s| s.1)),
                         },
                     ));
                 }
@@ -1577,6 +1614,16 @@ pub async fn setup_bridge_session(
                     warn!("Media pipeline warning/error: {}", err_str);
                 }
             }
+        }
+        // The picture ended. A window shown on its own ends when it is
+        // closed: its viewer's window closes too.
+        if active_display_id_for_media.as_deref().is_some_and(|d| d.starts_with("window:")) {
+            info!("The window shown to {} is gone: the session ends", client_id_for_media);
+            let _ = ws_tx_for_media.send(common::AgentMessage::Signaling(common::SignalingMessage::SourceStatus {
+                target_id: client_id_for_media.clone(),
+                status: "ended".into(),
+                reason: Some("The window was closed".into()),
+            }));
         }
     });
     spawned_tasks.push(media_event_task);
@@ -2568,6 +2615,15 @@ fn inject_mouse_button(injector: &lunaris_media::input::InputInjector, button: M
     }
 }
 
+/// The window a window command is for: `id` when a session shows it, else
+/// the window the pointer is on (the session's own at first).
+fn session_window_target(id: Option<String>, injector: &lunaris_media::input::InputInjector) -> Option<String> {
+    match id {
+        Some(id) => crate::apps::session_window(&id).then_some(id),
+        None => injector.display().filter(|d| d.starts_with("window:")),
+    }
+}
+
 fn handle_inbound_packet(
     packet: InboundPacket,
     injector: &lunaris_media::input::InputInjector,
@@ -2575,6 +2631,32 @@ fn handle_inbound_packet(
     held_keys: &HeldKeys,
 ) {
     match packet {
+        // A window of the session: the one named (when the session shows
+        // it), else the session's own.
+        InboundPacket::FocusWindow { id } => {
+            if let Some(w) = session_window_target(id, injector) {
+                crate::apps::bring_to_front(&w);
+            }
+        }
+        InboundPacket::ResizeWindow { id, width, height } => {
+            if let Some(w) = session_window_target(id, injector) {
+                crate::apps::resize(&w, width, height);
+            }
+        }
+        InboundPacket::CloseWindow { id } => {
+            match session_window_target(id.clone(), injector) {
+                Some(w) => {
+                    info!("Window {w}: closed by its viewer");
+                    crate::apps::close(&w);
+                }
+                None => info!("A close for window {id:?}: not a window of a session"),
+            }
+        }
+        InboundPacket::PointerWindow { id } => {
+            if crate::apps::session_window(&id) {
+                injector.set_display(&id);
+            }
+        }
         InboundPacket::MousePosition {
             x,
             y,

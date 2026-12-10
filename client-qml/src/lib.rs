@@ -114,12 +114,28 @@ pub extern "C" fn lunaris_handle_opened_url(url: *const std::ffi::c_char) {
 /// and this copy should exit. The channel is private to the user
 /// (single_instance.rs): a listener that is not this user's app never gets
 /// the link, and this copy then runs on its own.
+/// A `lunaris://` link to an application of the host (`app_id` above 0):
+/// its windows are windows of their own, beside any session already open.
+fn link_opens_app(arg: &str) -> bool {
+    arg.starts_with("lunaris://")
+        && url::Url::parse(arg).is_ok_and(|u| {
+            u.query_pairs().any(|(k, v)| {
+                (k == "app_id" && v.parse::<u32>().is_ok_and(|id| id > 0)) || (k == "display" && v.starts_with("window:"))
+            })
+        })
+}
+
 fn handle_single_instance() -> bool {
     // Development/testing: run a second, independent client.
     if std::env::var_os("LUNARIS_ALLOW_SECOND_INSTANCE").is_some() {
         return false;
     }
     let args: Vec<String> = std::env::args().collect();
+    // One application window of a host (`--app-id`, `--display window:<id>`):
+    // each is a window of its own, as the application's windows are.
+    if args.iter().any(|a| a == "--app-id" || a.starts_with("window:") || link_opens_app(a)) {
+        return false;
+    }
     let message = single_instance_message(&args);
     let dir = app_settings_dir();
 
@@ -211,6 +227,8 @@ fn parse_cli_args(
     let mut encoder: Option<String> = None;
     let mut display_id: Option<String> = None;
     let mut render_backend: Option<String> = None;
+    let mut cert_pin: Option<String> = None;
+    let mut res_given = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -240,6 +258,15 @@ fn parse_cli_args(
             }
             "--token" => {
                 token_arg = Some(args[i + 1].clone());
+                i += 2;
+            }
+            // The SHA-256 of the server's own (self-signed) certificate, as
+            // a link's `cert_sha256` gives it (server_cert.rs).
+            "--cert-sha256" => {
+                cert_pin = crate::server_cert::parse_fingerprint(&args[i + 1]);
+                if cert_pin.is_none() {
+                    warnings.push("--cert-sha256 wants 64 hex digits: ignored".to_string());
+                }
                 i += 2;
             }
             "--host-name" => {
@@ -279,6 +306,7 @@ fn parse_cli_args(
                 i += 2;
             }
             "--res" => {
+                res_given = true;
                 let parts: Vec<&str> = args[i + 1].split('x').collect();
                 if parts.len() == 2 {
                     if let (Ok(w), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
@@ -316,6 +344,12 @@ fn parse_cli_args(
         }
     }
 
+    // An application window: the stream has the window's size, up to the
+    // largest screens (the host never enlarges it).
+    if !res_given && (app_id.is_some_and(|id| id > 0) || display_id.as_deref().is_some_and(|d| d.starts_with("window:"))) {
+        width = 3840;
+        height = 2160;
+    }
     let render_backend = render_backend
         .map(|value| bridge::normalize_render_backend(&value, disable_cuda))
         .unwrap_or_else(|| bridge::render_backend_from_disable_cuda(disable_cuda));
@@ -330,6 +364,12 @@ fn parse_cli_args(
         None => env_token.map(|t| t.trim().to_string()).unwrap_or_default(),
     };
 
+    if let (Some(pin), false) = (&cert_pin, server_url.is_empty()) {
+        crate::server_cert::remember(&server_url, pin);
+    }
+    if !host_id.is_empty() && !server_url.is_empty() && token.is_empty() {
+        warnings.push("no sign-in token: set LUNARIS_TOKEN (or give --token -) to open a computer from the command line".to_string());
+    }
     let parsed = if !host_id.is_empty() && !server_url.is_empty() && !token.is_empty() {
         Some(AppArgs {
             host_id,
@@ -629,6 +669,16 @@ mod tests {
         assert_eq!(a.token, "argtok");
         assert_eq!(a.fps, 30);
         assert_eq!(w, vec![TOKEN_ARG_WARNING.to_string()]);
+    }
+
+    #[test]
+    fn links_to_an_application_open_a_window_of_their_own() {
+        assert!(link_opens_app("lunaris://connect?host_id=h&app_id=3&ticket=t"));
+        assert!(!link_opens_app("lunaris://connect?host_id=h&app_id=0&ticket=t"));
+        assert!(!link_opens_app("lunaris://connect?host_id=h&ticket=t"));
+        assert!(!link_opens_app("--app-id"));
+        assert!(link_opens_app("lunaris://connect?host_id=h&app_id=0&display=window%3A123&ticket=t"));
+        assert!(!link_opens_app("lunaris://connect?host_id=h&display=1&ticket=t"));
     }
 
     #[test]

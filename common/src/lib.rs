@@ -252,6 +252,26 @@ pub struct AppInfo {
     pub id: u32,
     pub title: String,
     pub icon_base64: Option<String>,
+    /// The application's open windows (Windows hosts), each streamable on
+    /// its own as display `id` ("window:<hwnd>"). Empty: not running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<AppWindowInfo>,
+}
+
+/// One top-level window of an application offered by the host.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AppWindowInfo {
+    /// The display id to ask for: "window:<hwnd>".
+    pub id: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    /// It covers its monitor: its stream shows that monitor.
+    #[serde(default)]
+    pub fullscreen: bool,
+    /// The foreground window at the host.
+    #[serde(default)]
+    pub focused: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -608,6 +628,123 @@ pub enum SettingsRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretString>,
     },
+    /// The applications offered on their own (`AppsMsg`), with programs to
+    /// add when `suggestions`.
+    Apps {
+        #[serde(default)]
+        suggestions: bool,
+    },
+    /// The applications offered, all of them (they replace the list).
+    SetApps { apps: Vec<AppConfigEntry> },
+}
+
+/// An application a computer offers on its own (each of its windows a
+/// window of the viewer): the agent's apps.json.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppConfigEntry {
+    /// 1 and up; 0 in a change: a new application (the agent numbers it).
+    #[serde(default)]
+    pub id: u32,
+    pub name: String,
+    /// The program started for it.
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    /// Other programs whose windows are its own (a launcher starts the real
+    /// program): file names or full paths.
+    #[serde(default)]
+    pub process_names: Vec<String>,
+}
+
+/// A program to add as an application: running now, or in the Start Menu.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppSuggestion {
+    pub name: String,
+    pub path: String,
+    /// What its shortcut starts it with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    /// A launcher's program (`AppConfigEntry::process_names`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_names: Vec<String>,
+    /// A PNG data URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// It has a window open now (else: the Start Menu has it).
+    #[serde(default)]
+    pub running: bool,
+}
+
+/// A window open on a computer, offered with its applications.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct OpenWindow {
+    /// The display id to ask for: "window:<hwnd>".
+    pub id: String,
+    pub title: String,
+    /// Its program's name ("Notepad").
+    pub name: String,
+    /// A PNG data URL: its program's icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// A computer's applications (`SettingsRequest::Apps`, `SetApps`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppsMsg {
+    pub apps: Vec<AppConfigEntry>,
+    #[serde(default)]
+    pub suggestions: Vec<AppSuggestion>,
+    /// The windows open there now (any program's), to open one on its own
+    /// without setting it up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<OpenWindow>,
+    /// The applications' icons (PNG data URLs), by id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub icons: std::collections::BTreeMap<u32, String>,
+    /// Applications are shown on their own there (Windows only, for now).
+    #[serde(default)]
+    pub supported: bool,
+}
+
+/// At most this many applications on a computer, with names and paths of
+/// these lengths (characters).
+pub const MAX_APPS: usize = 100;
+pub const MAX_APP_NAME_CHARS: usize = 80;
+pub const MAX_APP_PATH_CHARS: usize = 1024;
+pub const MAX_APP_ARGS: usize = 32;
+
+/// Why a list of applications cannot be saved, if it cannot.
+pub fn apps_error(apps: &[AppConfigEntry]) -> Option<String> {
+    if apps.len() > MAX_APPS {
+        return Some(format!("At most {MAX_APPS} applications"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for app in apps {
+        let name = app.name.trim();
+        if name.is_empty() || name.chars().count() > MAX_APP_NAME_CHARS || name.chars().any(char::is_control) {
+            return Some(format!("An application needs a name of 1 to {MAX_APP_NAME_CHARS} characters"));
+        }
+        let path = app.path.trim();
+        if path.is_empty() || path.chars().count() > MAX_APP_PATH_CHARS || path.chars().any(char::is_control) {
+            return Some(format!("{name}: the program's path is missing or too long"));
+        }
+        if app.args.len() > MAX_APP_ARGS
+            || app.args.iter().chain(&app.process_names).chain(app.working_dir.iter()).any(|a| {
+                a.chars().count() > MAX_APP_PATH_CHARS || a.chars().any(char::is_control)
+            })
+            || app.process_names.len() > MAX_APP_ARGS
+        {
+            return Some(format!("{name}: too many or too long arguments or program names"));
+        }
+        if app.id != 0 && !ids.insert(app.id) {
+            return Some(format!("{name}: two applications have number {}", app.id));
+        }
+    }
+    None
 }
 
 /// Why an agent did not do what was asked of its settings.
@@ -1130,6 +1267,9 @@ pub enum AgentMessage {
         request_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<AgentSettingsMsg>,
+        /// For `SettingsRequest::Apps` and `SetApps`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apps: Option<AppsMsg>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretString>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1331,7 +1471,7 @@ mod tests {
             request: SettingsRequest::NewPassword { password: Some(SecretString("hunter22".into())) },
             requester: Some("admin".into()),
         };
-        let answer = AgentMessage::SettingsAnswer { request_id: "r".into(), settings: None, password: Some(SecretString("hunter22".into())), error: None, code: None };
+        let answer = AgentMessage::SettingsAnswer { request_id: "r".into(), settings: None, apps: None, password: Some(SecretString("hunter22".into())), error: None, code: None };
         let printed = format!("{:?} {:?}", set, answer);
         assert!(!printed.contains("hunter22"), "{}", printed);
         // But it is on the wire.

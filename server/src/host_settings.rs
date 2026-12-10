@@ -43,6 +43,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_millis(300);
 /// What an agent answered.
 struct Answer {
     settings: Option<AgentSettingsMsg>,
+    apps: Option<common::AppsMsg>,
     password: Option<SecretString>,
     error: Option<String>,
     code: Option<String>,
@@ -72,6 +73,7 @@ pub(crate) fn answered(
     agent_id: &str,
     request_id: &str,
     settings: Option<AgentSettingsMsg>,
+    apps: Option<common::AppsMsg>,
     password: Option<SecretString>,
     error: Option<String>,
     code: Option<String>,
@@ -82,7 +84,7 @@ pub(crate) fn answered(
     }
     state.host_settings.1.lock().unwrap().insert(agent_id.to_string());
     if let Some((_, waiting)) = pending.remove(request_id) {
-        let _ = waiting.send(Answer { settings, password, error, code });
+        let _ = waiting.send(Answer { settings, apps, password, error, code });
     }
 }
 
@@ -112,7 +114,7 @@ async fn ask(state: &Arc<SignalingState>, host_id: &str, request: SettingsReques
     let (answer_tx, answer_rx) = oneshot::channel();
     state.host_settings.0.lock().unwrap().insert(request_id.clone(), (host_id.to_string(), answer_tx));
     let _waiting = Waiting { state, request_id: request_id.clone() };
-    if !matches!(request, SettingsRequest::Get) {
+    if !matches!(request, SettingsRequest::Get | SettingsRequest::Apps { .. }) {
         // The password is not in it (`SecretString`).
         info!("Settings of {}: {:?} asked for by {}", host_id, request, requester);
     }
@@ -291,6 +293,83 @@ pub async fn password(
     response
 }
 
+/// The applications of an answer, as the response.
+fn apps_response(answer: Answer) -> axum::response::Response {
+    match answer.apps {
+        Some(apps) => Json(apps).into_response(),
+        None => refused(StatusCode::BAD_GATEWAY, common::SETTINGS_FAILED, "That computer did not say what its applications are"),
+    }
+}
+
+/// GET /api/hosts/{id}/apps: the applications a person who may use the
+/// computer can open on their own (number, name and icon; none for a
+/// guest), and the windows open there now (each can be opened on its own
+/// as well: the whole screen is that person's to see anyway).
+pub async fn list_apps(
+    user: crate::auth::AuthenticatedUser,
+    Path(host_id): Path<String>,
+    State(state): State<Arc<SignalingState>>,
+) -> axum::response::Response {
+    if crate::invites::is_guest(&user.user_id) || !crate::security::may_use_host(&state.db, &user.user_id, &host_id).await {
+        return refused(StatusCode::FORBIDDEN, common::SETTINGS_NOT_ALLOWED, "You cannot use that computer");
+    }
+    match ask(&state, &host_id, SettingsRequest::Apps { suggestions: false }, &user.username).await {
+        Ok(Answer { apps: Some(apps), .. }) => Json(serde_json::json!({
+            "supported": apps.supported,
+            "apps": apps
+                .apps
+                .iter()
+                .map(|a| serde_json::json!({ "id": a.id, "name": a.name, "icon": apps.icons.get(&a.id) }))
+                .collect::<Vec<_>>(),
+            "windows": apps.windows,
+        }))
+        .into_response(),
+        Ok(_) => refused(StatusCode::BAD_GATEWAY, common::SETTINGS_FAILED, "That computer did not say what its applications are"),
+        Err(response) => response,
+    }
+}
+
+/// GET /api/admin/hosts/{id}/apps: the applications as they are set up,
+/// with programs running there to add.
+pub async fn get_apps(admin: crate::auth::AdminUser, Path(host_id): Path<String>, State(state): State<Arc<SignalingState>>) -> axum::response::Response {
+    match ask(&state, &host_id, SettingsRequest::Apps { suggestions: true }, &admin.username).await {
+        Ok(answer) => apps_response(answer),
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppsForm {
+    pub apps: Vec<common::AppConfigEntry>,
+}
+
+/// PUT /api/admin/hosts/{id}/apps `{"apps":[...]}`: the applications, all
+/// of them (new ones with id 0); answered with the list as saved.
+pub async fn put_apps(
+    admin: crate::auth::AdminUser,
+    Path(host_id): Path<String>,
+    State(state): State<Arc<SignalingState>>,
+    Json(form): Json<AppsForm>,
+) -> axum::response::Response {
+    if let Some(error) = common::apps_error(&form.apps) {
+        return refused(StatusCode::BAD_REQUEST, common::SETTINGS_INVALID, &error);
+    }
+    let names: Vec<String> = form.apps.iter().map(|a| a.name.clone()).collect();
+    let response = match ask(&state, &host_id, SettingsRequest::SetApps { apps: form.apps }, &admin.username).await {
+        Ok(answer) => apps_response(answer),
+        Err(response) => response,
+    };
+    state.audit.action(
+        &admin.user_id,
+        &admin.username,
+        crate::audit::kind::HOST_SETTINGS,
+        Some(&host_id),
+        serde_json::json!({ "applications": names, "done": response.status().is_success() }),
+    );
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +432,7 @@ mod tests {
             crate::signaling::agent_message(
                 &state,
                 "other",
-                AgentMessage::SettingsAnswer { request_id: request_id.clone(), settings: None, password: None, error: Some("forged".into()), code: None },
+                AgentMessage::SettingsAnswer { request_id: request_id.clone(), settings: None, apps: None, password: None, error: Some("forged".into()), code: None },
             )
             .await;
             crate::signaling::agent_message(
@@ -362,6 +441,7 @@ mod tests {
                 AgentMessage::SettingsAnswer {
                     request_id,
                     settings,
+                    apps: None,
                     password,
                     error: refusal.map(|r| r.1.to_string()),
                     code: refusal.map(|r| r.0.to_string()),
@@ -387,6 +467,37 @@ mod tests {
         assert!(answer.get("password").is_none() && answer.get("direct_password").is_none());
         agent.await.unwrap();
         assert!(state.host_settings.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn applications_are_checked_here_and_saved_by_the_agent() {
+        let state = state().await;
+        // Checked before the agent is asked.
+        let bad = AppsForm { apps: vec![common::AppConfigEntry { name: " ".into(), path: "C:\\x.exe".into(), ..Default::default() }] };
+        let (status, _, _) = body(put_apps(admin(), Path("h1".into()), State(state.clone()), Json(bad)).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let mut to_agent = connect(&state, "h1");
+        let agent_state = state.clone();
+        let agent = tokio::spawn(async move {
+            let Some(ServerToAgentMessage::Settings { request_id, request: SettingsRequest::SetApps { mut apps }, .. }) = to_agent.recv().await else {
+                panic!("no SetApps")
+            };
+            apps[0].id = 1;
+            let apps = common::AppsMsg { apps, supported: true, ..Default::default() };
+            crate::signaling::agent_message(
+                &agent_state,
+                "h1",
+                AgentMessage::SettingsAnswer { request_id, settings: None, apps: Some(apps), password: None, error: None, code: None },
+            )
+            .await;
+        });
+        let form = AppsForm { apps: vec![common::AppConfigEntry { name: "Notepad".into(), path: "C:\\Windows\\notepad.exe".into(), ..Default::default() }] };
+        let (status, answer, _) = body(put_apps(admin(), Path("h1".into()), State(state.clone()), Json(form)).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["apps"][0]["id"], 1);
+        assert_eq!(answer["apps"][0]["name"], "Notepad");
+        agent.await.unwrap();
     }
 
     #[tokio::test]

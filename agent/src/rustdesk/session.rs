@@ -2823,6 +2823,7 @@ mod tests {
                 },
                 gpu_name: None,
                 requested_encoder: None,
+                size: None,
             })
             .await
             .unwrap();

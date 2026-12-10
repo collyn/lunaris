@@ -9,6 +9,7 @@ import { readGamepadEnabled } from '../gamepad';
 import { readSystemKeys } from '../keyboard';
 import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
+import type { AppWindowPrefs } from '../streamPrefs';
 
 /** The settings the dialog edits (same names as the stored settings). */
 export type StreamSettingsValues = {
@@ -84,6 +85,9 @@ type Props = {
   /** This device's display and sound in a session. Without it the dialog
    *  keeps them itself, as this browser's defaults. */
   viewer?: ViewerSettings;
+  /** Application windows' own settings (the desktop app's windows of one
+   *  application): shown when given. */
+  appWindow?: { values: AppWindowPrefs; onChange: (values: AppWindowPrefs) => void };
 };
 
 /** The encoders offered when the remote computer has not said which it has. */
@@ -103,10 +107,11 @@ const encoderChoices = (reported: string[], chosen: string): string[] => {
   return list;
 };
 
-type Category = 'video' | 'display' | 'network' | 'audio' | 'sharing' | 'host' | 'input' | 'controllers';
+type Category = 'video' | 'apps' | 'display' | 'network' | 'audio' | 'sharing' | 'host' | 'input' | 'controllers';
 
 const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'video', label: 'Video', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></> },
+  { key: 'apps', label: 'Application windows', icon: <><rect x="3" y="4" width="11" height="9" rx="1.5" /><rect x="10" y="11" width="11" height="9" rx="1.5" /><path d="M3 7h11M10 14h11" /></> },
   { key: 'display', label: 'Display', icon: <><rect x="3" y="5" width="18" height="12" rx="1.5" /><path d="M7 21h10M9 9l-2 2 2 2M15 9l2 2-2 2" /></> },
   { key: 'network', label: 'Network', icon: <><circle cx="12" cy="5" r="2" /><circle cx="5" cy="19" r="2" /><circle cx="19" cy="19" r="2" /><path d="M12 7v4M12 11l-6 6M12 11l6 6" /></> },
   { key: 'audio', label: 'Audio', icon: <><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a3.5 3.5 0 0 1 0 6M18.5 6.5a7 7 0 0 1 0 11" /></> },
@@ -182,7 +187,7 @@ const useStoredViewer = (): ViewerSettings => {
  */
 export default function StreamSettingsDialog({
   hostName, hostAddress, sourceOnly, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
-  codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings,
+  codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings, appWindow,
 }: Props) {
   const [category, setCategory] = useState<Category>('video');
   // Ask the remote computer to record its microphone too (sent with the
@@ -233,7 +238,7 @@ export default function StreamSettingsDialog({
 
         <div className="ssd-body">
           <nav className="ssd-nav">
-            {CATEGORIES.map(c => (
+            {CATEGORIES.filter(c => c.key !== 'apps' || appWindow).map(c => (
               <button key={c.key} type="button" className={`ssd-nav-item${c.key === category ? ' active' : ''}`} onClick={() => setCategory(c.key)}>
                 <Icon>{c.icon}</Icon>
                 <span>{t(c.label)}</span>
@@ -287,6 +292,52 @@ export default function StreamSettingsDialog({
                 </div>
               </>
             )}
+
+            {category === 'apps' && appWindow && (() => {
+              const a = appWindow.values;
+              const set = (change: Partial<AppWindowPrefs>) => appWindow.onChange({ ...a, ...change });
+              const same = t('Same as the screen');
+              return (
+                <>
+                  <p className="ssd-intro">{t('An application opened in the Lunaris app (from Applications) is sent window by window, at the size of its window. These settings are for those windows; the rest follow the Video settings.')}</p>
+                  <h3 className="ssd-section">{t('Picture')}</h3>
+                  <div className="ssd-card">
+                    <Row title={t('Largest size')} hint={t('A window is sent at its own size, up to this. A larger window (maximized on a big screen) is scaled down to it.')}>
+                      <select value={a.maxSize} onChange={(e) => set({ maxSize: e.target.value })}>
+                        {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label} ({r.width} × {r.height})</option>)}
+                      </select>
+                    </Row>
+                    <Row title={t('Frame rate')} hint={t('An application rarely needs as many frames as a game: fewer use less network and less of the remote computer.')}>
+                      <select value={a.fps} onChange={(e) => set({ fps: Number(e.target.value) })}>
+                        <option value={0}>{same} ({values.fps} FPS)</option>
+                        {FPS_OPTIONS.map(f => <option key={f} value={f}>{f} FPS</option>)}
+                      </select>
+                    </Row>
+                    <Row title={t('Bitrate')} hint={t('Higher looks sharper but needs a faster network.')}>
+                      <select value={a.bitrate} onChange={(e) => set({ bitrate: Number(e.target.value) })}>
+                        <option value={0}>{same} ({bitrateLabel(values.bitrate)})</option>
+                        {BITRATES.map(b => <option key={b} value={b}>{bitrateLabel(b)}</option>)}
+                      </select>
+                    </Row>
+                  </div>
+                  <h3 className="ssd-section">{t('Compression')}</h3>
+                  <div className="ssd-card">
+                    <Row title={t('Codec')} hint={t('Auto: the best codec the app and the remote computer both handle (AV1, then H.265, then H.264).')}>
+                      <select value={a.codec} onChange={(e) => set({ codec: e.target.value })}>
+                        <option value="">{same}</option>
+                        {CODECS.map(c => <option key={c.value} value={c.value}>{codecLabels[c.value] ?? t(c.label)}</option>)}
+                      </select>
+                    </Row>
+                    <Row title={t('Chroma')} hint={t('4:4:4 keeps coloured text sharp, which suits documents and code. H.264 only; the remote computer needs an NVIDIA GPU. Otherwise it sends 4:2:0.')}>
+                      <select value={a.chroma} onChange={(e) => set({ chroma: e.target.value })}>
+                        <option value="">{same}</option>
+                        {CHROMAS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                      </select>
+                    </Row>
+                  </div>
+                </>
+              );
+            })()}
 
             {category === 'display' && (
               <>

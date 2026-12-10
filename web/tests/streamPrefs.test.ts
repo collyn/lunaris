@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   OVERRIDES_STORE, REFRESH_STORE, clearComputerPrefs, differences, fpsForRefresh, hasOverride, hostPrefsKey, linkCodec,
   loadDefaults, loadOverrides, overrideOf, prefsFor, refreshFromIntervals, saveComputerPrefs, saveDefaults, sourcePrefsKey,
-  updateComputerPrefs,
+  updateComputerPrefs, APP_WINDOW_STORE, DEFAULT_APP_WINDOW_PREFS, appWindowStreamPrefs, loadAppWindowPrefs, saveAppWindowPrefs,
 } from '../src/streamPrefs.ts';
 
 const memory = (init: Record<string, string> = {}) => {
@@ -119,4 +119,18 @@ test('a computer reached through another starts from its own display', () => {
   assert.equal(prefsFor(s, sourcePrefsKey('h1', 'vnc-1')).display, 'default');
   saveComputerPrefs(s, sourcePrefsKey('h1', 'vnc-1'), { ...prefsFor(s, sourcePrefsKey('h1', 'vnc-1')), display: '1' });
   assert.equal(prefsFor(s, sourcePrefsKey('h1', 'vnc-1')).display, '1');
+});
+
+test('application windows: their own settings, else the screen\'s', () => {
+  const store = memory();
+  assert.deepEqual(loadAppWindowPrefs(store), DEFAULT_APP_WINDOW_PREFS);
+  const screen = { ...loadDefaults(store), fps: 120, bitrate: 50000, codec: 'av1', chroma: '420' };
+  assert.deepEqual(appWindowStreamPrefs(screen, loadAppWindowPrefs(store)), { ...screen, resolution: '2160p' });
+  saveAppWindowPrefs(store, { fps: 60, bitrate: 0, codec: 'h264', chroma: '444', maxSize: '1440p' });
+  assert.deepEqual(appWindowStreamPrefs(screen, loadAppWindowPrefs(store)),
+    { ...screen, resolution: '1440p', fps: 60, codec: 'h264', chroma: '444' });
+  store.setItem(APP_WINDOW_STORE, '{"fps":-3,"codec":"vp9","maxSize":"huge","chroma":"422"}');
+  assert.deepEqual(loadAppWindowPrefs(store), DEFAULT_APP_WINDOW_PREFS);
+  store.setItem(APP_WINDOW_STORE, 'not json');
+  assert.deepEqual(loadAppWindowPrefs(store), DEFAULT_APP_WINDOW_PREFS);
 });

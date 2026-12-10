@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { accessPasswordOk, portProblem, settingsChanges, type ComputerSettings } from '../computerSettings';
+import HostAppsPanel from './HostAppsPanel';
 
 /**
  * A Lunaris computer's own settings (its agent's: direct access, how
@@ -15,12 +16,13 @@ import { accessPasswordOk, portProblem, settingsChanges, type ComputerSettings }
 
 const TOO_OLD = "That computer did not answer: its Lunaris agent is probably too old for this. Update it first.";
 
-type Category = 'security' | 'network' | 'capture';
+type Category = 'security' | 'network' | 'capture' | 'apps';
 
 const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'security', label: 'Security', icon: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></> },
   { key: 'network', label: 'Network', icon: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></> },
   { key: 'capture', label: 'Capture', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></> },
+  { key: 'apps', label: 'Applications', icon: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M17.5 14v7M14 17.5h7" /></> },
 ];
 
 const Icon = ({ children }: { children: ReactNode }) => (
@@ -49,17 +51,21 @@ type Props = {
   hostName: string;
   token: string;
   apiBase: () => string;
+  /** The part it opens at. */
+  initialCategory?: Category;
   onClose: () => void;
 };
 
-export default function ComputerSettingsDialog({ hostId, hostName, token, apiBase, onClose }: Props) {
-  const [category, setCategory] = useState<Category>('security');
+export default function ComputerSettingsDialog({ hostId, hostName, token, apiBase, initialCategory, onClose }: Props) {
+  const [category, setCategory] = useState<Category>(initialCategory ?? 'security');
   const [loaded, setLoaded] = useState<ComputerSettings | null>(null);
   const [draft, setDraft] = useState<ComputerSettings | null>(null);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [settingsBusy, setBusy] = useState(false);
+  const [appsBusy, setAppsBusy] = useState(false);
+  const busy = settingsBusy || appsBusy;
   const [password, setPassword] = useState<string | null>(null);
   const [customPassword, setCustomPassword] = useState('');
 
@@ -185,6 +191,8 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
           </nav>
 
           <div className="ssd-content">
+            {category === 'apps' && <HostAppsPanel hostId={hostId} token={token} apiBase={apiBase} onBusy={setAppsBusy} />}
+            {category !== 'apps' && <>
             {!draft && !loadError && <p className="csd-status">{t('Asking the computer…')}</p>}
             {loadError && (
               <div className="csd-status">
@@ -332,16 +340,17 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
                 </dl>
               </>
             )}
+            </>}
           </div>
         </div>
 
         <footer className="ssd-footer">
           <span className={`ssd-footer-note${error || draftError ? ' csd-error' : ''}`} role={error ? 'alert' : undefined}>
-            {error || (editable ? draftError : '') || notice || (loaded?.remote_changes ? t('Saving restarts the sharing on that computer: sessions on it end.') : '')}
+            {category === 'apps' ? '' : error || (editable ? draftError : '') || notice || (loaded?.remote_changes ? t('Saving restarts the sharing on that computer: sessions on it end.') : '')}
           </span>
           <div className="ssd-actions">
-            <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>{t(loaded?.remote_changes ? 'Cancel' : 'Close')}</button>
-            {loaded?.remote_changes && (
+            <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>{t(loaded?.remote_changes && category !== 'apps' ? 'Cancel' : 'Close')}</button>
+            {loaded?.remote_changes && category !== 'apps' && (
               <button type="button" className="btn-primary" disabled={!dirty || !!draftError || busy} onClick={save}>{busy ? t('Saving…') : t('Save')}</button>
             )}
           </div>

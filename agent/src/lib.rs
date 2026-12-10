@@ -13,6 +13,9 @@ use common::{
 use webrtc::peer_connection::{PeerConnection, RTCIceCandidateInit, RTCSessionDescription};
 
 pub mod approval;
+mod app_icons;
+mod app_popups;
+mod apps;
 mod chat;
 mod wake;
 mod restart;
@@ -341,6 +344,13 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    // Windows: the window capture helper, started by the SYSTEM agent with
+    // the console user's token (Windows.Graphics.Capture refuses SYSTEM).
+    #[cfg(target_os = "windows")]
+    if args.get(1).is_some_and(|a| a == "--wgc-helper") {
+        let code = lunaris_media::capture::wgc_helper::run_helper();
+        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
+    }
     // The root capture service (Linux, see capture_service.rs).
     #[cfg(target_os = "linux")]
     if let Some(code) = capture_service::dispatch(&args) {
@@ -2482,7 +2492,7 @@ async fn run_session_logic(
                 fps,
                 bitrate,
                 codec,
-                app_id: _,
+                app_id,
                 encoder,
                 display_id,
                 chroma,
@@ -2526,6 +2536,63 @@ async fn run_session_logic(
                         }
                     },
                 };
+                // An application (apps.rs): its window, started first when
+                // it has none open yet (the viewer asks again when it takes
+                // longer than 2.5 s to show one).
+                let mut display_id = display_id;
+                if let (Some(id), None) = (app_id.filter(|id| *id > 0), source.as_ref()) {
+                    let Some(app) = crate::apps::find(id) else {
+                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+                            target_id: client_id.clone(),
+                            status: "failed".into(),
+                            reason: Some("This computer no longer offers that application".into()),
+                        }));
+                        continue;
+                    };
+                    let asked = display_id.clone().filter(|d| d.starts_with("window:"));
+                    match asked.or_else(|| crate::apps::main_window(&app)) {
+                        Some(window) => {
+                            crate::apps::shown_for(&window, app.id);
+                            display_id = Some(window);
+                        }
+                        None => {
+                            let (status, reason) = match crate::apps::launch(&app) {
+                                Ok(()) => {
+                                    // Most applications show a window within a second
+                                    // or two: shown at once, not at the viewer's next ask.
+                                    let started = std::time::Instant::now();
+                                    let mut window = None;
+                                    while window.is_none() && started.elapsed() < std::time::Duration::from_millis(2500) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                        let app = app.clone();
+                                        window = tokio::task::spawn_blocking(move || crate::apps::main_window(&app)).await.ok().flatten();
+                                    }
+                                    if let Some(window) = window {
+                                        crate::apps::shown_for(&window, app.id);
+                                        info!("\"{}\" showed its window after {} ms", app.name, started.elapsed().as_millis());
+                                        display_id = Some(window);
+                                        ("", String::new())
+                                    } else {
+                                        ("starting", format!("Starting {}…", app.name))
+                                    }
+                                }
+                                Err(e) => {
+                                    warn!("Application \"{}\" could not be started: {e}", app.name);
+                                    ("failed", format!("{} could not be started", app.name))
+                                }
+                            };
+                            if !status.is_empty() {
+                                let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+                                    target_id: client_id.clone(),
+                                    status: status.into(),
+                                    reason: Some(reason),
+                                }));
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let shows_window = display_id.clone().filter(|d| d.starts_with("window:"));
                 info!(
                     "Incoming session request from client: {} codec={:?} encoder={:?} res={:?}x{:?} fps={:?} bitrate={:?} display={:?} chroma={:?} encoder_csc_mode={:?} microphone={:?}",
                     client_id, codec, encoder, width, height, fps, bitrate, display_id, chroma, encoder_csc_mode, microphone
@@ -2611,6 +2678,11 @@ async fn run_session_logic(
                         continue;
                     }
                 };
+
+                // Keyboard input goes to the foreground window: the one shown.
+                if let Some(window) = &shows_window {
+                    crate::apps::bring_to_front(window);
+                }
 
                 // Generate SDP Offer
                 let offer = match session.peer_connection.create_offer(None).await {
@@ -2737,11 +2809,7 @@ async fn run_session_logic(
             SignalingMessage::GetAppList { target_id } => {
                 info!("Received GetAppList request from target: {}", target_id);
                 let agent_tx_clone = agent_tx.clone();
-                let apps = vec![common::AppInfo {
-                    id: 0,
-                    title: "Desktop".to_string(),
-                    icon_base64: None,
-                }];
+                let apps = tokio::task::spawn_blocking(crate::apps::app_list).await.unwrap_or_default();
                 let resp = AgentMessage::Signaling(
                     SignalingMessage::AppListResponse {
                         target_id,

@@ -381,6 +381,62 @@ pub static PENDING_SOURCE_STATUS: std::sync::Mutex<Option<(String, String)>> = s
 /// to QML (`source_displays_updated`).
 pub static PENDING_SOURCE_DISPLAYS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
+/// The host's picture size from its last EncoderStatus, for `video_size_changed`.
+pub static PENDING_VIDEO_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+/// The last `window_state` message of the host, for `window_state_changed`.
+pub static PENDING_WINDOW_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The host's `window_hit` messages not yet given to the QML (the part of
+/// a window under the pointer), by window: only the last one of each counts.
+static PENDING_WINDOW_HITS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Text for the host's general data channel (window commands) while a
+/// session has one.
+static GENERAL_OUT: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> = std::sync::Mutex::new(None);
+
+/// The sinks of the dialog windows (app window mode): one per extra track
+/// ("popup<n>") the host sends them on.
+static POPUP_SINKS: std::sync::LazyLock<Vec<Arc<Mutex<Option<usize>>>>> =
+    std::sync::LazyLock::new(|| (0..4).map(|_| Arc::new(Mutex::new(None))).collect());
+
+/// A command for the host's general channel: u16 length (big-endian), text.
+fn general_frame(text: &str) -> bytes::BytesMut {
+    let body = &text.as_bytes()[..text.len().min(u16::MAX as usize)];
+    let mut frame = bytes::BytesMut::with_capacity(2 + body.len());
+    frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    frame.extend_from_slice(body);
+    frame
+}
+
+/// The `window_state` message of an app window stream, if `data` is one.
+fn window_state_of(data: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.contains("window_state") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    (value.get("type")?.as_str()? == "window_state").then(|| text.to_string())
+}
+
+/// A `window_hit` message (window id, part), if `data` is one.
+fn window_hit_of(data: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.contains("window_hit") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "window_hit" {
+        return None;
+    }
+    Some((value.get("id")?.as_str()?.to_string(), value.get("hit")?.as_str()?.to_string()))
+}
+
+/// App window mode for these settings: an application, or one window.
+pub fn app_window_args(args: &AppArgs) -> bool {
+    args.app_id.is_some_and(|id| id > 0) || args.display_id.as_deref().is_some_and(|d| d.starts_with("window:"))
+}
+
 /// The delay between the agent and the computer it shows, there and back,
 /// in microseconds, as the agent last told it on the general data channel
 /// (`session_info::source_latency_ms`); 0 when it told none (it shows its
@@ -736,6 +792,16 @@ pub mod qobject {
         #[qsignal]
         fn source_displays_updated(self: Pin<&mut StreamBridge>, displays_json: QString, current: QString);
 
+        /// The size of the host's picture (EncoderStatus): the stream's, or
+        /// a window's own size in app window mode. Comes again when it changes.
+        #[qsignal]
+        fn video_size_changed(self: Pin<&mut StreamBridge>, width: i32, height: i32);
+
+        /// App window mode: what the host says of the window shown
+        /// (`{"title","fullscreen","popups":[{id,title,width,height}]}`).
+        #[qsignal]
+        fn window_state_changed(self: Pin<&mut StreamBridge>, state_json: QString);
+
         /// Clipboard/file sharing news for the user (progress, saved, error).
         #[qsignal]
         fn share_status(self: Pin<&mut StreamBridge>, message: QString);
@@ -951,6 +1017,43 @@ pub mod qobject {
         /// Refresh rate in Hz of the screen the window is on, 0 when unknown.
         #[qinvokable]
         fn screen_refresh_rate(self: Pin<&mut StreamBridge>) -> f64;
+
+        /// One application window of the host is shown (an `--app-id`, or a
+        /// `window:<hwnd>` display): this window stands for it.
+        #[qinvokable]
+        fn app_window_mode(self: &StreamBridge) -> bool;
+
+        /// An application was asked for (`--app-id`): when its window
+        /// closes, it may show another (a launcher's), asked for again.
+        #[qinvokable]
+        fn opens_app(self: &StreamBridge) -> bool;
+
+        /// A JSON command for the host's window (`focus_window`,
+        /// `resize_window`, `close_window`), on the general channel.
+        #[qinvokable]
+        fn send_window_command(self: Pin<&mut StreamBridge>, json: QString);
+
+        /// Opens another window of the host's application (a dialog) in a
+        /// window of its own: a second client for display `display_id`.
+        #[qinvokable]
+        fn open_app_window(self: Pin<&mut StreamBridge>, display_id: QString);
+
+        /// Opens a session of the host's whole screen `display_id` (a
+        /// monitor, width x height) in full screen: an application window
+        /// that went full screen (a game) is played there, with everything
+        /// a session of the screen has.
+        #[qinvokable]
+        fn open_full_remote(self: Pin<&mut StreamBridge>, display_id: QString, width: i32, height: i32);
+
+        /// This client was opened for a whole screen to show in full
+        /// screen (`open_full_remote`).
+        #[qinvokable]
+        fn starts_full_screen(self: &StreamBridge) -> bool;
+
+        /// The video sink of the window showing the host application's
+        /// dialog on extra track `slot` (app window mode).
+        #[qinvokable]
+        unsafe fn set_popup_sink(self: Pin<&mut StreamBridge>, slot: i32, sink: *mut QVideoSink);
 
     }
 }
@@ -1586,6 +1689,19 @@ impl qobject::StreamBridge {
     }
 
     pub fn poll_events(mut self: Pin<&mut Self>) {
+        let video_size = PENDING_VIDEO_SIZE.lock().unwrap().take();
+        if let Some((w, h)) = video_size {
+            self.as_mut().video_size_changed(w as i32, h as i32);
+        }
+        let window_state = PENDING_WINDOW_STATE.lock().unwrap().take();
+        if let Some(state) = window_state {
+            self.as_mut().window_state_changed(QString::from(&state));
+        }
+        let hits = std::mem::take(&mut *PENDING_WINDOW_HITS.lock().unwrap());
+        for (id, hit) in hits {
+            let message = serde_json::json!({ "type": "window_hit", "id": id, "hit": hit }).to_string();
+            self.as_mut().window_state_changed(QString::from(&message));
+        }
         let events = {
             let mut lock = PENDING_EVENTS.lock().unwrap();
             std::mem::take(&mut *lock)
@@ -1736,6 +1852,88 @@ impl qobject::StreamBridge {
         qobject::window_screen_refresh_rate()
     }
 
+    pub fn app_window_mode(&self) -> bool {
+        let active = ACTIVE_CONFIG.lock().unwrap().clone();
+        active.or_else(|| APP_ARGS.get().cloned()).is_some_and(|a| app_window_args(&a))
+    }
+
+    pub fn opens_app(&self) -> bool {
+        let active = ACTIVE_CONFIG.lock().unwrap().clone();
+        active.or_else(|| APP_ARGS.get().cloned()).is_some_and(|a| a.app_id.is_some_and(|id| id > 0))
+    }
+
+    pub fn send_window_command(self: Pin<&mut Self>, json: QString) {
+        let text = json.to_string();
+        // Only the window commands the agent knows (agent input.rs).
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or_default();
+        if !matches!(kind, "focus_window" | "resize_window" | "close_window" | "pointer_window") {
+            return;
+        }
+        if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
+            let _ = tx.send(text);
+        }
+    }
+
+    pub unsafe fn set_popup_sink(self: Pin<&mut Self>, slot: i32, sink: *mut qobject::QVideoSink) {
+        if let Some(s) = POPUP_SINKS.get(slot.max(0) as usize) {
+            *s.lock().unwrap() = (!sink.is_null()).then_some(sink as usize);
+        }
+    }
+
+    pub fn open_app_window(self: Pin<&mut Self>, display_id: QString) {
+        let display = display_id.to_string();
+        if !display.starts_with("window:") || display[7..].parse::<i64>().is_err() {
+            return;
+        }
+        let Some(mut command) = another_client(&display) else { return };
+        match command.spawn() {
+            Ok(child) => println!("Opened the host's window {} (pid {})", display, child.id()),
+            Err(e) => eprintln!("Could not open the host's window {}: {}", display, e),
+        }
+    }
+
+    pub fn open_full_remote(self: Pin<&mut Self>, display_id: QString, width: i32, height: i32) {
+        let display = display_id.to_string();
+        // A monitor's id (DXGI output index), not a window's.
+        if display.is_empty() || display.len() > 8 || !display.chars().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let Some(mut command) = another_client(&display) else { return };
+        if width > 0 && height > 0 {
+            command.args(["--res", &format!("{width}x{height}")]);
+        }
+        command.env("LUNARIS_START_FULL_SCREEN", "1");
+        match command.spawn() {
+            Ok(child) => println!("Opened the host's screen {} in full screen (pid {})", display, child.id()),
+            Err(e) => eprintln!("Could not open the host's screen {}: {}", display, e),
+        }
+    }
+
+    pub fn starts_full_screen(&self) -> bool {
+        std::env::var_os("LUNARIS_START_FULL_SCREEN").is_some()
+    }
+}
+
+/// A second client of this session's host, for display `display` (a
+/// window, or a monitor), with the session's settings.
+fn another_client(display: &str) -> Option<std::process::Command> {
+    let active = ACTIVE_CONFIG.lock().unwrap().clone();
+    let args = active.or_else(|| APP_ARGS.get().cloned())?;
+    let exe = std::env::current_exe().ok()?;
+    let mut command = std::process::Command::new(exe);
+    command
+        .env_remove("LUNARIS_START_FULL_SCREEN")
+        .args(["--server", &args.server_url, "--host-id", &args.host_id, "--display", display])
+        .args(["--fps", &args.fps.to_string(), "--bitrate", &args.bitrate.to_string(), "--codec", &args.codec])
+        .args(["--render-backend", &args.render_backend, "--input-protocol", &args.input_protocol])
+        .args(["--host-name", &args.host_name])
+        // The sign-in stays off the command line (other users can read it).
+        .env("LUNARIS_TOKEN", &args.token);
+    if let Some(pin) = crate::server_cert::pin_for(&args.server_url) {
+        command.args(["--cert-sha256", &pin]);
+    }
+    Some(command)
 }
 
 // -----------------------------------------------------------------------------
@@ -2320,10 +2518,26 @@ impl PeerConnectionEventHandler for ClientEventHandler {
 
     // Video / audio track handler
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        // A dialog of the application shown (app window mode): its window's
+        // sink, decoded on its own.
+        let track_id = track.track_id().await.to_string();
+        if let Some(slot) = track_id.strip_prefix("popup").and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(sink) = POPUP_SINKS.get(slot) {
+                println!("Host dialog track {}", track_id);
+                tokio::spawn(handle_remote_track(
+                    track,
+                    VideoSinkWrapper { sink: sink.clone() },
+                    Arc::new(Mutex::new(None)),
+                    true,
+                ));
+            }
+            return;
+        }
         tokio::spawn(handle_remote_track(
             track,
             self.sink_wrapper.clone(),
             self.active_decoder.clone(),
+            false,
         ));
     }
 
@@ -2348,6 +2562,21 @@ impl PeerConnectionEventHandler for ClientEventHandler {
             "clipboard" => crate::share::attach_clipboard(channel_ref),
             "gamepad" => crate::gamepad::attach(channel_ref),
             "general" | "cursor" => {
+                if label == "general" {
+                    // Window commands go out on it (send_window_command).
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    *GENERAL_OUT.lock().unwrap() = Some(tx);
+                    let out = Arc::clone(&d);
+                    tokio::spawn(async move {
+                        while let Some(text) = rx.recv().await {
+                            // As the web client frames it: a big-endian u16
+                            // length, then the JSON (agent input.rs).
+                            if out.send(general_frame(&text)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
                 // webrtc 0.21: the channel's events are polled.
                 tokio::spawn(async move {
                     while let Some(event) = d.poll().await {
@@ -2356,6 +2585,12 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                                 // A source lists its displays here too.
                                 if let Some(displays) = crate::session_info::source_displays(&msg.data) {
                                     *PENDING_SOURCE_DISPLAYS.lock().unwrap() = Some(displays);
+                                } else if let Some(state) = window_state_of(&msg.data) {
+                                    *PENDING_WINDOW_STATE.lock().unwrap() = Some(state);
+                                } else if let Some((id, hit)) = window_hit_of(&msg.data) {
+                                    let mut hits = PENDING_WINDOW_HITS.lock().unwrap();
+                                    hits.retain(|(i, _)| *i != id);
+                                    hits.push((id, hit));
                                 } else if let Some(ms) = crate::session_info::source_latency_ms(&msg.data) {
                                     // And how far it is from the computer it shows.
                                     SOURCE_LATENCY_US.store((ms * 1000.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
@@ -2399,6 +2634,9 @@ async fn handle_remote_track(
     track: Arc<dyn TrackRemote>,
     sink_inner: VideoSinkWrapper,
     active_decoder_inner: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    // A dialog's track (app window mode): decoded in software into its
+    // window's sink, outside the stream's statistics.
+    popup: bool,
 ) {
     let track_clone = Arc::clone(&track);
     let Some(media_ssrc) = track.ssrcs().await.first().copied() else {
@@ -2434,8 +2672,11 @@ async fn handle_remote_track(
             if h264_444 {
                 println!("H.264 4:4:4 stream: decoding in software (multi-threaded)");
             }
-            let decoder = match super::decoder::HardwareDecoder::new(codec_type, disable_cuda || h264_444) {
-                Ok(d) => d,
+            let decoder = match super::decoder::HardwareDecoder::new(codec_type, disable_cuda || h264_444 || popup) {
+                Ok(mut d) => {
+                    d.own_picture = popup;
+                    d
+                }
                 Err(e) => {
                     eprintln!("Failed to initialize hardware decoder: {:?}", e);
                     return;
@@ -3311,7 +3552,7 @@ async fn handle_remote_track(
                         let gpu_decode_enabled = decoder.gpu_decode_enabled();
                         let fallback_reason = decoder.fallback_reason();
                         let mut stats_lock = STREAM_STATS.lock().unwrap();
-                        if let Some(ref mut s) = *stats_lock {
+                        if let (Some(ref mut s), false) = (&mut *stats_lock, popup) {
                             s.decode = avg_decode_ms;
                             s.fps = fps;
                             s.bitrate = bitrate_kbps;
@@ -4142,6 +4383,9 @@ async fn run_webrtc_client_task(
                         // The picture's size, to cut an encoder's padding off
                         // the decoded frames (decoder::shown_size).
                         crate::decoder::set_host_picture_size(width.zip(height));
+                        if let Some(size) = width.zip(height) {
+                            *PENDING_VIDEO_SIZE.lock().unwrap() = Some(size);
+                        }
                         let host_os = host_os.unwrap_or_default().to_ascii_lowercase();
                         if !host_os.is_empty() {
                             *PENDING_HOST_OS.lock().unwrap() = Some(host_os.clone());

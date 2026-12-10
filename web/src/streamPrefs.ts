@@ -219,3 +219,54 @@ export function measureRefresh(store: KeyValue, frames = 40): Promise<number | n
     requestAnimationFrame(step);
   });
 }
+
+/**
+ * Application windows (a lunaris://connect link with an app or a window):
+ * their own frame rate, bitrate, codec and chroma (each: as the screen's
+ * when not set) and the largest picture they are sent at (a window is sent
+ * at its own size, up to this).
+ */
+export type AppWindowPrefs = {
+  /** 0: as the screen. */
+  fps: number;
+  /** kbps; 0: as the screen. */
+  bitrate: number;
+  /** '': as the screen. */
+  codec: string;
+  /** '': as the screen; '420' | '444'. */
+  chroma: string;
+  /** A RESOLUTIONS value: the largest size sent. */
+  maxSize: string;
+};
+
+export const APP_WINDOW_STORE = 'lunaris_app_window_stream';
+export const DEFAULT_APP_WINDOW_PREFS: AppWindowPrefs = { fps: 0, bitrate: 0, codec: '', chroma: '', maxSize: '2160p' };
+
+export function loadAppWindowPrefs(store: KeyValue): AppWindowPrefs {
+  const out = { ...DEFAULT_APP_WINDOW_PREFS };
+  let v: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(read(store, APP_WINDOW_STORE) || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) v = parsed;
+  } catch { /* nonsense: the defaults */ }
+  if (typeof v.fps === 'number' && Number.isFinite(v.fps) && v.fps > 0) out.fps = v.fps;
+  if (typeof v.bitrate === 'number' && Number.isFinite(v.bitrate) && v.bitrate > 0) out.bitrate = v.bitrate;
+  if (typeof v.codec === 'string' && /^(auto|h264|h265|av1)$/.test(v.codec)) out.codec = v.codec;
+  if (v.chroma === '420' || v.chroma === '444') out.chroma = v.chroma;
+  if (typeof v.maxSize === 'string' && /^\d{3,4}p$/.test(v.maxSize)) out.maxSize = v.maxSize;
+  return out;
+}
+
+export function saveAppWindowPrefs(store: KeyValue, prefs: AppWindowPrefs): void {
+  try { store.setItem(APP_WINDOW_STORE, JSON.stringify(prefs)); } catch { /* storage unavailable */ }
+}
+
+/** A computer's settings as an application window is sent with them. */
+export const appWindowStreamPrefs = (prefs: ComputerPrefs, app: AppWindowPrefs): ComputerPrefs => ({
+  ...prefs,
+  resolution: app.maxSize,
+  fps: app.fps || prefs.fps,
+  bitrate: app.bitrate || prefs.bitrate,
+  codec: app.codec || prefs.codec,
+  chroma: app.chroma || prefs.chroma,
+});

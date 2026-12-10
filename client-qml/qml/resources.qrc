@@ -22,6 +22,7 @@
     <file>ThemedMenu.qml</file>
     <file>GamepadTester.qml</file>
     <file>FileManager.qml</file>
+    <file>ResizeEdges.qml</file>
     <file>icon.png</file>
     <file>cursors/arrow.png</file>
     <file>cursors/cross.png</file>

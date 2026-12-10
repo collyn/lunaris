@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { LANGUAGES, getLang, setLang, t, type Lang } from './i18n';
 import { ApproveDeviceDialog, DeviceLoginPanel } from './components/DeviceLogin';
 import { loginCodeFromUrl, withoutLoginCode } from './deviceLogin';
@@ -9,6 +9,7 @@ import ComputerSettingsDialog from './components/ComputerSettingsDialog';
 import { resolutionString } from './streamOptions';
 import {
   differences, hostPrefsKey, linkCodec, loadDefaults, measureRefresh, prefsFor, saveComputerPrefs, saveDefaults,
+  appWindowStreamPrefs, loadAppWindowPrefs, saveAppWindowPrefs, type AppWindowPrefs,
   sourcePrefsKey, type ComputerPrefs,
 } from './streamPrefs';
 import {
@@ -46,6 +47,8 @@ import { agentUpdateState, installKindLabel, type AgentBuild } from './agentUpda
 import { gameMouseInfo } from './gameMouse';
 import { parseInstallFetch, type InstallFetch } from './installCommand';
 import { watchForNewBuild } from './freshPage';
+import { type AppChoice, type OpenWindowChoice } from './hostApps';
+import HostAppsDialog from './components/HostAppsDialog';
 import './App.css';
 
 interface Host {
@@ -170,6 +173,7 @@ const cardIcon = (children: React.ReactNode, size = 16) => (
 const ICON_FILES = cardIcon(<><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" /><path d="M12 10v6M9 13l3-3 3 3" /></>);
 const ICON_EDIT = cardIcon(<><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" /></>);
 const ICON_TRASH = cardIcon(<><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></>);
+const ICON_APPS = cardIcon(<><rect x="4" y="4" width="6" height="6" rx="1.2" /><rect x="14" y="4" width="6" height="6" rx="1.2" /><rect x="4" y="14" width="6" height="6" rx="1.2" /><rect x="14" y="14" width="6" height="6" rx="1.2" /></>);
 const ICON_APP = cardIcon(<><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></>);
 const ICON_GEAR = cardIcon(<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.65 1.65 0 0 0 15 19.4a1.65 1.65 0 0 0-1 .6 1.65 1.65 0 0 0-.4 1.08V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 8.6 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-.6-1 1.65 1.65 0 0 0-1.08-.4H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 8.6a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-.6 1.65 1.65 0 0 0 .4-1.08V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15.4 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.38.16.72.4 1 .7.29.29.6.9.6 1.3V12a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></>);
 const ICON_SLIDERS = cardIcon(<><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>);
@@ -444,6 +448,10 @@ function App() {
   const [cardMethods, setCardMethods] = useState<Record<string, string>>(() => loadMethods(localStorage));
   const [pickedMethods, setPickedMethods] = useState<Record<string, string>>({});
   const [chooserCard, setChooserCard] = useState<string | null>(null);
+  // The computer whose applications are shown (HostAppsDialog), opened
+  // from its Connect list.
+  const appsApiBase = useCallback(() => `${getBackendProtocol().http}//${getBackendHost()}`, []);
+  const [appsFor, setAppsFor] = useState<{ host: Host; cardKey: string } | null>(null);
   const [connectorHosts, setConnectorHosts] = useState<ConnectorHost[]>([]);
 
 
@@ -465,6 +473,8 @@ function App() {
   const [pendingDeleteHost, setPendingDeleteHost] = useState<Host | null>(null);
   // The computer's own settings (its agent's), for administrators.
   const [computerSettingsHost, setComputerSettingsHost] = useState<Host | null>(null);
+  // It opens at its Applications (from the Connect list).
+  const [computerSettingsApps, setComputerSettingsApps] = useState(false);
   const [hostAvailableDisplays, setHostAvailableDisplays] = useState<{id: string; name: string; width: number; height: number; refresh_rate: number; is_primary: boolean}[]>([]);
 
 
@@ -803,7 +813,10 @@ function App() {
 
 
 
+  // Application windows' settings as the dialog shows them (saved with Save).
+  const [draftAppWindow, setDraftAppWindow] = useState<AppWindowPrefs>(() => loadAppWindowPrefs(localStorage));
   const openHostSettings = (host: Host) => {
+    setDraftAppWindow(loadAppWindowPrefs(localStorage));
     setHostEncoders([]);
     setSettingsSource(null);
     setSettingsDefaults(false);
@@ -817,6 +830,7 @@ function App() {
     setDraftHostSettings(loadHostStreamSettings(sourcePrefsKey(source.host_id, source.id)));
   };
   const openDefaultSettings = () => {
+    setDraftAppWindow(loadAppWindowPrefs(localStorage));
     setHostEncoders([]);
     setSettingsHost(null);
     setSettingsSource(null);
@@ -864,6 +878,7 @@ function App() {
 
   const applyHostSettings = () => {
     saveHostStreamSettings(draftHostSettings, settingsComputer);
+    if (!settingsSource) saveAppWindowPrefs(localStorage, draftAppWindow);
     closeSettings();
   };
 
@@ -1650,7 +1665,9 @@ function App() {
   // Remote control in the Lunaris desktop app (lunaris:// link), with this
   // page's stream settings: a Lunaris computer (`host`), or a computer of
   // another type shown through one (`source`).
-  const openInDesktopApp = async (target: { host: Host } | { source: Source }) => {
+  // `app`: one of the computer's applications (hostApps.ts), its windows as
+  // windows of their own.
+  const openInDesktopApp = async (target: { host: Host } | { source: Source }, app?: AppChoice, openWindow?: OpenWindowChoice) => {
     const hostId = 'host' in target ? target.host.id : target.source.host_id;
     const sourceId = 'source' in target ? target.source.id : undefined;
     const name = 'host' in target ? target.host.name : target.source.name;
@@ -1662,7 +1679,10 @@ function App() {
     const protocol = getBackendProtocol();
     const serverHost = getBackendHost();
     // This computer's own settings, else the defaults (streamPrefs.ts).
-    const prefs = prefsFor(localStorage, sourceId ? sourcePrefsKey(hostId, sourceId) : hostPrefsKey(hostId));
+    const computerPrefs = prefsFor(localStorage, sourceId ? sourcePrefsKey(hostId, sourceId) : hostPrefsKey(hostId));
+    // An application's windows: with their own settings (Stream settings ›
+    // Application windows).
+    const prefs = app || openWindow ? appWindowStreamPrefs(computerPrefs, loadAppWindowPrefs(localStorage)) : computerPrefs;
     const params = new URLSearchParams({
       host_id: hostId,
       server: `${protocol.ws}//${serverHost}`,
@@ -1679,12 +1699,22 @@ function App() {
       input_protocol: localStorage.getItem('lunaris_input_protocol') || 'webrtc',
     });
     if (sourceId) params.set('source_id', sourceId);
+    if (app) {
+      // The application's own windows, at their own size (up to 4K): not a
+      // screen of the computer.
+      params.set('app_id', String(app.id));
+      params.delete('display');
+    } else if (openWindow) {
+      // One window open there, on its own (as an application's).
+      params.set('display', openWindow.id);
+    }
     // Only for a link to this server's own HTTPS (its self-signed certificate).
     if (linkCertRef.current && (protocol.ws === 'wss:' || linkViaLunadeskRef.current)) params.set('cert_sha256', linkCertRef.current);
     // Opened at the server's Lunadesk address: the app runs TLS inside the
     // tunnel, to the server's own certificate.
     if (linkViaLunadeskRef.current) params.set('via', 'lunadesk');
-    setAppLink({ ticket, name, retry: () => { openInDesktopApp(target); } });
+    const shown = app?.name ?? openWindow?.title;
+    setAppLink({ ticket, name: shown ? `${shown} · ${name}` : name, retry: () => { openInDesktopApp(target, app, openWindow); } });
     window.location.href = `lunaris://connect?${params.toString()}`;
   };
 
@@ -2424,6 +2454,13 @@ function App() {
                             const canAddMethod = userRole === 'admin' && connectorTypes.length > 0
                               && (card.host ? !!card.group && !isPlaceholderHost(card.host) : true);
                             const chooserOpen = chooserCard === card.key;
+                            // A Windows computer's applications, each opened on its own
+                            // in the desktop app (the list under Connect).
+                            const appHost = card.host ?? host;
+                            const offersApps = !!appHost && appHost.status !== 'Offline' && appHost.agent?.os === 'windows' && !isPlaceholderHost(appHost);
+                            const openChooser = () => {
+                              setChooserCard(chooserOpen ? null : card.key);
+                            };
                             return (
                               <div
                                 key={card.key}
@@ -2565,7 +2602,7 @@ function App() {
                                           {t('Connect')}
                                         </button>
                                       )}
-                                      {!simple && (many || (isOnline && (host || source))) && (
+                                      {!simple && (many || offersApps || (isOnline && (host || source))) && (
                                         <button
                                           type="button"
                                           className={`${isOnline ? 'btn-primary' : 'btn-secondary'} connect-more`}
@@ -2573,7 +2610,7 @@ function App() {
                                           aria-label={t('Choose how to connect')}
                                           aria-haspopup="menu"
                                           aria-expanded={chooserOpen}
-                                          onClick={() => setChooserCard(chooserOpen ? null : card.key)}
+                                          onClick={(e) => { e.stopPropagation(); openChooser(); }}
                                         >
                                           {ICON_CHEVRON}
                                         </button>
@@ -2622,6 +2659,12 @@ function App() {
                                       <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); noteUsed(card.key); openInDesktopApp(host ? { host } : { source: source! }); }}>
                                         <span className="card-menu-icon">{ICON_APP}</span>
                                         <span className="method-option-text"><span className="method-option-name">{t('Open in the Lunaris app')}</span></span>
+                                      </button>
+                                    )}
+                                    {simple && offersApps && (
+                                      <button type="button" role="menuitem" className="method-option" onClick={() => { setMenuCard(null); setAppsFor({ host: appHost, cardKey: card.key }); }}>
+                                        <span className="card-menu-icon">{ICON_APPS}</span>
+                                        <span className="method-option-text"><span className="method-option-name">{t('Open an application')}</span></span>
                                       </button>
                                     )}
                                     {simple && isOnline && (host || (source && sourceHasFiles(source))) && (
@@ -2738,6 +2781,20 @@ function App() {
                                         </span>
                                       </button>
                                     ))}
+                                    {offersApps && appHost && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="method-option online"
+                                        onClick={() => { setChooserCard(null); setAppsFor({ host: appHost, cardKey: card.key }); }}
+                                      >
+                                        <span className="card-menu-icon">{ICON_APPS}</span>
+                                        <span className="method-option-text">
+                                          <span className="method-option-name">{t('Open an application…')}</span>
+                                          <span className="method-option-sub">{t('One program, its windows on their own')}</span>
+                                        </span>
+                                      </button>
+                                    )}
                                   </div>
 </CardSheet>
                                 )}
@@ -2858,13 +2915,28 @@ function App() {
         />
       )}
 
+      {appsFor && token && (
+        <HostAppsDialog
+          hostId={appsFor.host.id}
+          hostName={appsFor.host.name}
+          token={token}
+          apiBase={appsApiBase}
+          isAdmin={userRole === 'admin'}
+          onOpen={(app) => { const { host, cardKey } = appsFor; setAppsFor(null); noteUsed(cardKey); openInDesktopApp({ host }, app); }}
+          onOpenWindow={(w) => { const { host, cardKey } = appsFor; setAppsFor(null); noteUsed(cardKey); openInDesktopApp({ host }, undefined, w); }}
+          onManage={() => { const { host } = appsFor; setAppsFor(null); setComputerSettingsApps(true); setComputerSettingsHost(host); }}
+          onClose={() => setAppsFor(null)}
+        />
+      )}
+
       {computerSettingsHost && token && userRole === 'admin' && (
         <ComputerSettingsDialog
           hostId={computerSettingsHost.id}
           hostName={computerSettingsHost.name}
           token={token}
           apiBase={() => `${getBackendProtocol().http}//${getBackendHost()}`}
-          onClose={() => setComputerSettingsHost(null)}
+          initialCategory={computerSettingsApps ? 'apps' : undefined}
+          onClose={() => { setComputerSettingsHost(null); setComputerSettingsApps(false); }}
         />
       )}
 
@@ -3430,6 +3502,7 @@ function App() {
             label: `${d.name} (${d.width}x${d.height} @ ${d.refresh_rate.toFixed(0)}Hz)${d.is_primary ? ' ★' : ''}`,
           })) : []}
           encoders={hostEncoders}
+          appWindow={settingsSource ? undefined : { values: draftAppWindow, onChange: setDraftAppWindow }}
         />
       )}
 

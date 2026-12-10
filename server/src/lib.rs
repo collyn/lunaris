@@ -457,6 +457,9 @@ pub(crate) async fn run_server(
             get(host_settings::get_settings).put(host_settings::put_settings),
         )
         .route("/api/admin/hosts/{id}/settings/password", post(host_settings::password))
+        // Applications offered on their own (host_settings.rs).
+        .route("/api/hosts/{id}/apps", get(host_settings::list_apps))
+        .route("/api/admin/hosts/{id}/apps", get(host_settings::get_apps).put(host_settings::put_apps))
         // The computer's agent becomes this server's version (host_update.rs).
         .route("/api/admin/hosts/{id}/update", post(host_update::update))
         .route("/api/hosts/{id}/wake", post(wake::wake))

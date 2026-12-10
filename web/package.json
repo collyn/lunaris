@@ -30,7 +30,8 @@
     "test:restart": "node --test tests/restartWait.test.ts",
     "test:invite": "node --test tests/invite.test.ts",
     "test:quality": "node --test tests/quality.test.ts",
-    "test:stream-bar": "node --test tests/streamBar.test.ts"
+    "test:stream-bar": "node --test tests/streamBar.test.ts",
+    "test:host-apps": "node --test tests/hostApps.test.ts"
   },
   "dependencies": {
     "react": "^19.2.6",

@@ -389,6 +389,9 @@ pub struct HardwareDecoder {
     dmabuf_size_logged: (i32, i32),
     /// The decoded size last logged as cut to the host's picture.
     cut_logged: (i32, i32),
+    /// A picture of its own (a dialog's track): not cut to the size the
+    /// host says the main stream has.
+    pub own_picture: bool,
     /// (BT.709, full range) of the last frame, to log changes.
     last_color: Option<(bool, bool)>,
     /// The last presentation label with the (decode, present) names it was
@@ -674,6 +677,7 @@ impl HardwareDecoder {
             dmabuf_layout_logged: false,
             dmabuf_size_logged: (0, 0),
             cut_logged: (0, 0),
+            own_picture: false,
             last_color: None,
             presentation_label: std::sync::Mutex::new((String::new(), "", String::new())),
         })
@@ -984,7 +988,7 @@ impl HardwareDecoder {
         // height as the picture's: cut the encoder's padding off here.
         unsafe {
             let decoded = ((*gpu_frame).width, (*gpu_frame).height);
-            let (w, h) = shown_size(decoded, host_picture_size());
+            let (w, h) = if self.own_picture { decoded } else { shown_size(decoded, host_picture_size()) };
             if (w, h) != decoded && self.cut_logged != decoded {
                 self.cut_logged = decoded;
                 println!(

@@ -202,7 +202,7 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
             Some((code, error)) => (Some(code.to_string()), Some(error)),
             None => (None, None),
         };
-        AgentMessage::SettingsAnswer { request_id: request_id.clone(), settings, password, error, code }
+        AgentMessage::SettingsAnswer { request_id: request_id.clone(), settings, apps: None, password, error, code }
     };
     // A server let in without the password is anyone who knows this
     // address: it is not told this computer's settings (nor may it change
@@ -219,6 +219,30 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
             None,
             Some((common::SETTINGS_NOT_ALLOWED, "This computer's settings are shown only to a server that has its access password".into())),
         );
+    }
+    // The applications offered (apps.rs): a file of their own.
+    match request {
+        SettingsRequest::Apps { suggestions } => {
+            let apps = crate::apps::apps_msg(*suggestions);
+            return AgentMessage::SettingsAnswer { request_id, settings: None, apps: Some(apps), password: None, error: None, code: None };
+        }
+        SettingsRequest::SetApps { apps } => {
+            let who = requester.unwrap_or("someone");
+            return match crate::apps::save(apps.clone()) {
+                Ok(saved) => {
+                    info!("Applications: {} saved by {} through {}", saved.len(), who, channel.via);
+                    let mut apps = crate::apps::apps_msg(false);
+                    apps.apps = saved;
+                    AgentMessage::SettingsAnswer { request_id, settings: None, apps: Some(apps), password: None, error: None, code: None }
+                }
+                Err(e) => {
+                    info!("Applications: a change by {} through {}: refused ({})", who, channel.via, e);
+                    let code = if common::apps_error(apps).is_some() { common::SETTINGS_INVALID } else { common::SETTINGS_FAILED };
+                    answer(None, None, Some((code, e)))
+                }
+            };
+        }
+        _ => {}
     }
     // Read, change and save under the lock sources.rs writes the same file
     // with, so a source change at the same moment is not lost.
@@ -240,6 +264,7 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
         }
         SettingsRequest::Change { change } => apply_change(&mut config, change, channel),
         SettingsRequest::NewPassword { password } => apply_password(&mut config, password.as_ref(), channel),
+        SettingsRequest::Apps { .. } | SettingsRequest::SetApps { .. } => unreachable!("answered above"),
     };
     if let Err(refusal) = changed {
         info!("Settings: {:?} asked for by {} through {}: refused ({})", request, who, channel.via, refusal.1);

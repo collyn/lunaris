@@ -210,6 +210,19 @@ pub enum InboundPacket {
     SetBitrate { kbps: u32 },
     /// Dynamic FPS change from web client.
     SetFps { fps: u32 },
+    /// `{"type":"focus_window"}`: the viewer's window of a `window:<hwnd>`
+    /// stream got the focus; that window comes to the front here.
+    /// `id`: which window of the session ("window:<hwnd>"; none: the
+    /// session's own).
+    FocusWindow { id: Option<String> },
+    /// `{"type":"resize_window","width":W,"height":H}`: the viewer's window
+    /// of a `window:<hwnd>` stream was resized; the window follows.
+    ResizeWindow { id: Option<String>, width: u32, height: u32 },
+    /// `{"type":"close_window"}`: the viewer's window was closed.
+    CloseWindow { id: Option<String> },
+    /// `{"type":"pointer_window","id":"window:<hwnd>"}`: the pointer is over
+    /// the viewer's window of that window: absolute moves are relative to it.
+    PointerWindow { id: String },
 }
 
 #[allow(dead_code)]
@@ -425,6 +438,17 @@ impl InboundPacket {
     /// what the command is. The value is bounded by whoever applies it.
     fn parse_general_command(text: &str) -> Option<Self> {
         let json: serde_json::Value = serde_json::from_str(text).ok()?;
+        let id = json.get("id").and_then(|v| v.as_str()).filter(|v| v.starts_with("window:")).map(str::to_string);
+        match json.get("type")?.as_str()? {
+            "focus_window" => return Some(Self::FocusWindow { id }),
+            "close_window" => return Some(Self::CloseWindow { id }),
+            "pointer_window" => return Some(Self::PointerWindow { id: id? }),
+            "resize_window" => {
+                let size = |k: &str| json.get(k).and_then(|v| v.as_u64()).map(|v| v.min(16384) as u32);
+                return Some(Self::ResizeWindow { id, width: size("width")?, height: size("height")? });
+            }
+            _ => {}
+        }
         let value = json.get("value")?;
         // Whole numbers; a fraction is cut (as the text scan did before).
         let value = value
@@ -482,6 +506,18 @@ mod tests {
         assert!(matches!(general(r#"{"type": "set_bitrate", "value": 20000}"#), Some(InboundPacket::SetBitrate { kbps: 20000 })));
         assert!(matches!(general(r#"{"value":60,"type":"set_fps"}"#), Some(InboundPacket::SetFps { fps: 60 })));
         assert!(matches!(general(r#"{"type":"set_fps","value":29.97}"#), Some(InboundPacket::SetFps { fps: 29 })));
+        assert!(matches!(general(r#"{"type":"focus_window"}"#), Some(InboundPacket::FocusWindow { id: None })));
+        assert!(matches!(general(r#"{"type":"close_window"}"#), Some(InboundPacket::CloseWindow { id: None })));
+        assert!(matches!(
+            general(r#"{"type":"resize_window","width":800,"height":600}"#),
+            Some(InboundPacket::ResizeWindow { id: None, width: 800, height: 600 })
+        ));
+        match general(r#"{"type":"pointer_window","id":"window:42"}"#) {
+            Some(InboundPacket::PointerWindow { id }) => assert_eq!(id, "window:42"),
+            _ => panic!("pointer_window"),
+        }
+        assert!(general(r#"{"type":"pointer_window","id":"0"}"#).is_none());
+        assert!(general(r#"{"type":"resize_window","width":800}"#).is_none());
         assert!(matches!(general(r#"{"type":"set_bitrate","value":99999999999}"#), Some(InboundPacket::SetBitrate { kbps: u32::MAX })));
         // A stop, or the word in it, is no command; nor is a broken one.
         assert!(general(r#"{"type":"stop"}"#).is_none());
