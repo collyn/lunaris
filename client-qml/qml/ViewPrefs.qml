@@ -40,6 +40,9 @@ QtObject {
     property real barSpotX: 0
     property real barSpotY: 0
     property bool barPinned: false
+    // A small frame-rate and delay line in the corner of an application's
+    // window (main.qml appWindowStats; Ctrl+Alt+Shift+S).
+    property bool appWindowStats: false
     // The computers (ids) whose game mouse is turned on: a USB mouse their
     // agent plugs in, which games with an anti-cheat accept (off until
     // chosen, per computer; the web client keeps the same per computer).
@@ -64,7 +67,7 @@ QtObject {
                                 recordMicrophone: recordMicrophone, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad,
                                 systemKeys: systemKeys, vsync: vsync,
                                 barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
-                                gameMouseHosts: gameMouseHosts });
+                                appWindowStats: appWindowStats, gameMouseHosts: gameMouseHosts });
     }
     function fromJson(text) {
         if (!text) return;
@@ -84,6 +87,7 @@ QtObject {
             if (typeof p.barSpotX === "number" && isFinite(p.barSpotX)) barSpotX = Math.max(0, Math.min(1, p.barSpotX));
             if (typeof p.barSpotY === "number" && isFinite(p.barSpotY)) barSpotY = Math.max(0, Math.min(1, p.barSpotY));
             if (typeof p.barPinned === "boolean") barPinned = p.barPinned;
+            if (typeof p.appWindowStats === "boolean") appWindowStats = p.appWindowStats;
             if (Array.isArray(p.gameMouseHosts)) gameMouseHosts = p.gameMouseHosts.filter(function (h) { return typeof h === "string"; }).slice(0, 200);
         } catch (e) { console.log("view_prefs: " + e); }
     }

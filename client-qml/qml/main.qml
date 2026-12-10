@@ -1018,6 +1018,16 @@ ApplicationWindow {
             z: 200
         }
 
+    // The stats: in an application's window (no session bar) the line in
+    // its corner, else the stats panel.
+    Shortcut {
+        sequence: "Ctrl+Alt+Shift+S"
+        onActivated: {
+            if (window.appWindow && !window.sessionUiShown) ViewPrefs.appWindowStats = !ViewPrefs.appWindowStats;
+            else window.showStats = !window.showStats;
+        }
+    }
+
     // Global Shortcut to escape pointer lock (always active regardless of focus)
     Shortcut {
         sequences: ["Ctrl+Alt+Escape", "Ctrl+Alt+Esc"]
@@ -1029,6 +1039,32 @@ ApplicationWindow {
     }
 
 
+
+    // An application's window: frames a second, ping and decode time in its
+    // bottom left corner, small, letting the pointer through.
+    Rectangle {
+        id: appWindowStats
+        objectName: "appWindowStats"
+        visible: window.appWindow && !window.sessionUiShown && window.isStreamMode && ViewPrefs.appWindowStats
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: 6
+        z: 300
+        width: appStatsText.implicitWidth + 12
+        height: appStatsText.implicitHeight + 6
+        radius: 4
+        color: "#99000000"
+        Text {
+            id: appStatsText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            color: window.fps > 0 && window.fps < 30 ? "#fb923c" : "#ffffff"
+            font.pixelSize: 11
+            font.family: "monospace"
+            text: window.fps.toFixed(0) + " FPS · " + I18n.t("Ping") + " " + window.pingStatText(window.pingMs)
+                + " · " + I18n.t("Decode") + " " + Number(window.decodeLatencyMs).toFixed(1) + " ms"
+        }
+    }
 
     // Stats overlay: what tells how the session is doing, and a line for
     // each thing that is wrong (shown only then).
@@ -1890,6 +1926,7 @@ ApplicationWindow {
         function onBarSpotXChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onBarSpotYChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onBarPinnedChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
+        function onAppWindowStatsChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onGameMouseHostsChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
     }
     function applySharing() {
