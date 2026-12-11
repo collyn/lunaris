@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { acceptRemoteCandidate, CONNECTION_PATHS, connectionPath, pathRtcConfig, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
+import { acceptRemoteCandidate, CONNECTION_PATHS, connectionPath, pathRtcConfig, readConnectionPath, saveConnectionPath, withExtraServers, type ConnectionPath, type HandedServer } from '../iceServers';
 import { BITRATES, CHROMAS, NATIVE_RESOLUTION, RESOLUTIONS, bitrateLabel, readDisplayMode, readVolume, objectFitFor, pictureClip, pointerReference, resolutionSize, shownPictureSize, type DisplayMode } from '../streamOptions';
 import StreamSettingsDialog, { type StreamSettingsValues, type ViewerSettings } from './StreamSettingsDialog';
 import { t } from '../i18n';
@@ -196,6 +196,9 @@ interface StreamPlayerProps {
    *  mouse, keys and text clipboard; no files, chat, restart, WebTransport,
    *  relay or capabilities before the session. */
   idSession?: boolean;
+  /** STUN/TURN servers the page adds (an ID session's own relay, typed in
+   *  Lunadesk's form): only this browser uses them, to reach the computer. */
+  extraIceServers?: HandedServer[];
   /** Added to the message when the connection to the computer fails. */
   failureNote?: string;
   /** The stream failed and no try is left (status "Error"): an ID session
@@ -257,9 +260,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   viewOnly,
   signaling,
   idSession,
+  extraIceServers,
   failureNote,
   onGiveUp,
 }) => {
+  const extraIceServersRef = useRef(extraIceServers);
+  extraIceServersRef.current = extraIceServers;
   // The files of what is shown can be offered (a computer of another type
   // only when its connector has files).
   const filesOffered = sourceFiles !== false && !idSession;
@@ -2732,7 +2738,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     sourceLatencyRef.current = 0;
     const path = connectionPathRef.current;
     if (path !== 'auto') addLog(`Connection path: ${path} (Stream settings → Network)`);
-    const pc = new RTCPeerConnection(pathRtcConfig(path, iceServers));
+    const pc = new RTCPeerConnection(pathRtcConfig(path, withExtraServers(iceServers, extraIceServersRef.current)));
     pcRef.current = pc;
     (window as any).pc = pc;
 

@@ -93,7 +93,7 @@ export const saveConnectionPath = (path: ConnectionPath) => {
   } catch { /* storage unavailable */ }
 };
 
-type HandedServer = { urls: string[] | string; username?: string | null; credential?: string | null };
+export type HandedServer = { urls: string[] | string; username?: string | null; credential?: string | null };
 
 /** The peer connection's configuration for `path`. */
 export const pathRtcConfig = (path: ConnectionPath, servers: HandedServer[] | null | undefined): RTCConfiguration => {
@@ -139,12 +139,23 @@ export const acceptRemoteCandidate = (path: ConnectionPath, line: string): boole
 /** The servers the server handed out, as they are: an empty list is the
  *  administrator's choice (no STUN/TURN). Only a server that sends none at
  *  all (older ones) gets Google's public STUN. */
+/** Servers the page adds of its own (an ID session's relay, typed in
+ *  Lunadesk's form): after the ones handed over, or after the default STUN
+ *  when none were. Unchanged without any. */
+export const withExtraServers = (
+  servers: HandedServer[] | null | undefined,
+  extra: HandedServer[] | null | undefined,
+): HandedServer[] | null | undefined =>
+  extra && extra.length > 0 ? [...(servers ?? DEFAULT_STUN), ...extra] : servers;
+
+const DEFAULT_STUN: HandedServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+
 export const peerIceServers = (
   servers: { urls: string[] | string; username?: string | null; credential?: string | null }[] | null | undefined,
 ): RTCIceServer[] =>
   servers
     ? servers.map((s) => ({ urls: s.urls, username: s.username ?? undefined, credential: s.credential ?? undefined }))
-    : [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+    : DEFAULT_STUN.map((s) => ({ urls: s.urls }));
 
 /** Which network an address is on, as far as the path of a stream goes. */
 export type AddressNetwork = 'local' | 'lan' | 'tailscale' | 'internet';

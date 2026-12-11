@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { selectedCandidatePair } from '../src/streamStats.ts';
 import assert from 'node:assert/strict';
-import { acceptRemoteCandidate, addressNetwork, candidateFacts, connectionPath, parseConnectionPath, pathRtcConfig, hasAddressDiscovery, iceKind, iceUrls, iceUrlsProblem, sortEntries, type IceServerEntry } from '../src/iceServers.ts';
+import { acceptRemoteCandidate, addressNetwork, candidateFacts, connectionPath, parseConnectionPath, pathRtcConfig, hasAddressDiscovery, iceKind, iceUrls, iceUrlsProblem, sortEntries, withExtraServers, type IceServerEntry } from '../src/iceServers.ts';
 
 test('an entry is TURN when any address relays', () => {
   assert.equal(iceKind('stun:a.example:3478'), 'stun');
@@ -118,4 +118,23 @@ test('stored paths are read back, anything else is not', () => {
   assert.equal(parseConnectionPath('relay'), 'relay');
   assert.equal(parseConnectionPath('vpn'), null);
   assert.equal(parseConnectionPath(null), null);
+});
+
+test('withExtraServers leaves the list alone without extra servers', () => {
+  assert.equal(withExtraServers(null, []), null);
+  const handed = [{ urls: ['stun:a.example:3478'] }];
+  assert.equal(withExtraServers(handed, undefined), handed);
+});
+
+test('withExtraServers adds a relay after the default STUN when nothing was handed over', () => {
+  const relay = { urls: 'turn:relay.example:3478', username: 'u', credential: 'p' };
+  const all = withExtraServers(undefined, [relay])!;
+  assert.equal(all[all.length - 1], relay);
+  assert.ok(all.some((s) => String(s.urls).startsWith('stun:stun.l.google.com')));
+});
+
+test('withExtraServers adds a relay after the servers handed over', () => {
+  const handed = [{ urls: ['stun:a.example:3478'] }];
+  const relay = { urls: 'turn:relay.example:3478' };
+  assert.deepEqual(withExtraServers(handed, [relay]), [...handed, relay]);
 });

@@ -40,10 +40,18 @@ export declare const KEEPALIVE_MS: number;
 export declare function connectById(opts: ConnectOptions): Promise<IdChannel>;
 export declare function loadIdWasm(url: string): Promise<LoadedWasm>;
 export declare function setPageLang(lang: 'en' | 'vi'): void;
+export interface IceServer {
+  urls: string[] | string;
+  username?: string | null;
+  credential?: string | null;
+}
+
 export declare const IdStream: FC<{
   channel: IdChannel;
   id: string;
   name: string;
   failureNote?: string;
   onEnd: (why: string) => void;
+  /** The viewer's own STUN/TURN servers (a relay of its own): this browser only. */
+  iceServers?: IceServer[];
 }>;

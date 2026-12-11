@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import '../App.css';
 import type { IdChannel } from '../idChannel';
+import type { HandedServer } from '../iceServers';
 import { StreamPlayer } from './StreamPlayer';
 
 interface IdStreamProps {
@@ -18,12 +19,15 @@ interface IdStreamProps {
    *  computer or the hub closed the channel), `protocol` (a record that did
    *  not open). */
   onEnd: (why: string) => void;
+  /** The viewer's own STUN/TURN servers (a relay of its own): used by this
+   *  browser only, never sent to the computer or the hub. */
+  iceServers?: HandedServer[];
 }
 
 /** A stream of a computer reached by its ID (ID access): the session's
  *  signaling goes in the sealed channel, and only what an ID session has is
  *  offered. */
-export function IdStream({ channel, id, name, failureNote, onEnd }: IdStreamProps) {
+export function IdStream({ channel, id, name, failureNote, onEnd, iceServers }: IdStreamProps) {
   useEffect(() => channel.onClose(onEnd), [channel, onEnd]);
   return (
     <StreamPlayer
@@ -33,6 +37,7 @@ export function IdStream({ channel, id, name, failureNote, onEnd }: IdStreamProp
       appId={0}
       signaling={() => channel.socket()}
       idSession
+      extraIceServers={iceServers}
       failureNote={failureNote}
       onBack={() => channel.close()}
       onGiveUp={() => channel.fail()}
