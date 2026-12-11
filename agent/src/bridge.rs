@@ -1185,8 +1185,10 @@ pub async fn setup_bridge_session(
         }
     } else {
         drop(source_clipboard_rx);
-        // An ID viewer: clipboard text only while ID access allows it too.
-        let clipboard = agent_config.allow_clipboard && !view_only && (!id_viewer || agent_config.id_access_clipboard);
+        // An ID viewer: clipboard text only while ID access allows it too,
+        // as its config file says now (`lunaris-agent id clipboard off`
+        // changes only the file).
+        let clipboard = agent_config.allow_clipboard && !view_only && (!id_viewer || crate::id_access::clipboard_allowed());
         match crate::share::attach(&peer_connection, clipboard).await {
             Ok(tasks) => spawned_tasks.extend(tasks),
             Err(e) => warn!("Clipboard channel unavailable: {}", e),

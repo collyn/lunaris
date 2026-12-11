@@ -611,7 +611,25 @@ pub(crate) async fn run(hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<Signali
 }
 
 /// `run` with the config file at `path`.
+/// The config file ID access runs from (set by [`run_with`]): sessions read
+/// what may pass from it when they start, not from the agent's copy of
+/// the config, so `lunaris-agent id clipboard off` holds from the next
+/// session on.
+static CONFIG_PATH: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// Whether an ID session starting now gets clipboard text: as the config
+/// file says now; no when it cannot be read.
+pub(crate) fn clipboard_allowed() -> bool {
+    let path = *CONFIG_PATH.lock().unwrap_or_else(|e| e.into_inner());
+    path.is_some_and(clipboard_in)
+}
+
+fn clipboard_in(path: &str) -> bool {
+    load(path).is_some_and(|c| c.id_access_clipboard)
+}
+
 async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<SignalingMessage>) {
+    *CONFIG_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     let mut failures = 0u32;
     loop {
         let Some(config) = load(path) else { return };
@@ -1141,7 +1159,7 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
         }
         IdCommand::Clipboard { value } => {
             config.id_access_clipboard = on_off(value)?;
-            format!("Clipboard in ID sessions: {}.", if config.id_access_clipboard { "on" } else { "off" })
+            format!("Clipboard in ID sessions: {} (from the next ID session).", if config.id_access_clipboard { "on" } else { "off" })
         }
         IdCommand::NewId => {
             config.id_access_key = hex::encode(&random::<32>());
@@ -1376,6 +1394,24 @@ mod tests {
         assert!(check_chosen("huy-desktop-quartz-lamp", id, &names, "").is_err(), "contains a name");
         assert!(check_chosen("violet quartz lamp ninety", id, &names, "violetquartzlampninety").is_err(), "the direct password");
         assert!(check_chosen("violet quartz lamp ninety", id, &names, "").is_ok());
+    }
+
+    #[test]
+    fn a_session_reads_the_clipboard_setting_from_the_file_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("lunaris-id-clipboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_config.json").to_string_lossy().into_owned();
+        assert!(!clipboard_in(&path), "no file: no clipboard");
+        cli(&path, &IdCommand::On).unwrap();
+        assert!(clipboard_in(&path), "on by default");
+        // What the CLI changes in the file holds for the next session of the
+        // agent already running.
+        cli(&path, &IdCommand::Clipboard { value: "off".into() }).unwrap();
+        assert!(!clipboard_in(&path));
+        cli(&path, &IdCommand::Clipboard { value: "on".into() }).unwrap();
+        assert!(clipboard_in(&path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

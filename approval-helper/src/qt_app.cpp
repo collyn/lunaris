@@ -431,7 +431,7 @@ public:
         auto *row = new QHBoxLayout(this);
         row->setContentsMargins(12, 6, 8, 7);
         row->setSpacing(10);
-        auto *dot = new QLabel(QStringLiteral("\u25CF"), this);
+        auto *dot = new QLabel(QString(QChar(0x25CF)), this); // a dot (QChar: MSVC reads \u escapes in the ANSI code page)
         dot->setObjectName(QStringLiteral("dot"));
         row->addWidget(dot);
         auto *texts = new QVBoxLayout();
@@ -505,7 +505,7 @@ private:
                                                 .arg(secs % 60, 2, 10, QLatin1Char('0'))
                                           : QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
         const QString who = name_.isEmpty() ? text("Someone", "Một người") : name_;
-        who_->setText(QStringLiteral("%1 \u00B7 %2").arg(who, time));
+        who_->setText(QStringLiteral("%1 %2 %3").arg(who, QString(QChar(0x00B7)), time));
     }
 
     QLabel *who_ = nullptr;

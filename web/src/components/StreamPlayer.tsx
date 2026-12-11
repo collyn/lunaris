@@ -198,6 +198,9 @@ interface StreamPlayerProps {
   idSession?: boolean;
   /** Added to the message when the connection to the computer fails. */
   failureNote?: string;
+  /** The stream failed and no try is left (status "Error"): an ID session
+   *  ends its channel here, so the computer is not held busy. */
+  onGiveUp?: () => void;
 }
 
 /**
@@ -255,6 +258,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   signaling,
   idSession,
   failureNote,
+  onGiveUp,
 }) => {
   // The files of what is shown can be offered (a computer of another type
   // only when its connector has files).
@@ -368,6 +372,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [escapeHoldProgress, setEscapeHoldProgress] = useState<number>(0); // 0 – 1, 0 = not holding
 
   const [status, setStatus] = useState<string>('Initializing...');
+  const onGiveUpRef = useRef(onGiveUp);
+  useEffect(() => { onGiveUpRef.current = onGiveUp; }, [onGiveUp]);
+  useEffect(() => {
+    if (status === 'Error') onGiveUpRef.current?.();
+  }, [status]);
   const [canvasKey, setCanvasKey] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPointerLocked, setIsPointerLocked] = useState<boolean>(false);

@@ -270,7 +270,7 @@ export class IdChannel {
   }
 
   /** Called once with why the channel ended (`closed`, `host`: the computer
-   *  ended the session, `protocol`, `left`). */
+   *  ended the session, `failed`: the stream failed here, `protocol`, `left`). */
   onClose(listener: (why: string) => void): () => void {
     if (this.closedWhy !== null) {
       listener(this.closedWhy);
@@ -282,6 +282,12 @@ export class IdChannel {
 
   close() {
     this.end('left');
+  }
+
+  /** Ends the channel because the stream failed here (`failed`): the
+   *  computer ends its side and is free again. */
+  fail() {
+    this.end('failed');
   }
 
   private end(why: string) {

@@ -190,3 +190,14 @@ test('the computer ending the session first: the channel ends as host', async ()
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(why, ['host']);
 });
+
+test('the stream failing here ends the channel as failed, and the hub is told', async () => {
+  const { channel, socket } = await connect(computer());
+  const why: string[] = [];
+  channel.onClose((w) => why.push(w));
+  channel.fail();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(why, ['failed']);
+  assert.equal(socket.readyState, 3);
+});
+
