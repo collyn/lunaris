@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -272,7 +272,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approval-channel"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "libc",
  "serde",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "approval-helper"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "approval-channel",
  "cxx",
@@ -310,7 +310,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -969,7 +969,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "client-desktop"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "client-qml",
  "winresource",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "client-qml"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -1058,7 +1058,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1970,7 +1970,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "id-handshake"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "aes-gcm",
  "ed25519-dalek",
@@ -3532,7 +3532,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lunaris-media"
 version = "0.1.0"
-source = "git+https://github.com/collyn/lunaris-media.git#dbf1a1432977e0b20c4a4bcc679d87a629a61860"
+source = "git+https://github.com/collyn/lunaris-media.git#c5ed4fc85468eb5ecbeae6815d76fc86ef144495"
 dependencies = [
  "ashpd",
  "async-trait",
@@ -4308,7 +4308,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4821,7 +4821,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6e4d69d0fa3e7f6f9cf6b53a0e83e4fc99ba3586f65ce166cff30bd13bb4ad2"
 dependencies = [
  "heck",
- "itertools 0.11.0",
+ "itertools 0.15.0",
  "log",
  "multimap",
  "petgraph",
@@ -4840,7 +4840,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.11.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -4993,7 +4993,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5006,7 +5006,7 @@ dependencies = [
  "libc",
  "log",
  "socket2",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5640,7 +5640,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5928,7 +5928,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6584,10 +6584,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7198,7 +7198,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.9.9"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -7588,7 +7588,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
