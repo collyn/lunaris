@@ -937,6 +937,11 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
             out = rx.recv() => {
                 let Some(ServerToClientMessage::Signaling(sig)) = out else { break "the agent stopped" };
                 let Some(sig) = to_viewer(sig) else { continue };
+                // The computer ended the stream (the person here pressed
+                // Disconnect, or a server stopped every stream): an ID
+                // session is that one stream, so it ends too, after the
+                // viewer is told.
+                let ended = matches!(sig, SignalingMessage::EndSession { .. });
                 let Ok(text) = serde_json::to_vec(&ServerToClientMessage::Signaling(sig)) else { continue };
                 if text.len() > MAX_PLAINTEXT {
                     warn!("ID access: a message of {} bytes is too large for a record, dropped", text.len());
@@ -945,6 +950,9 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                 let Ok(record) = sealer.seal(&text) else { break "too many records" };
                 if write.send(WsMessage::Binary(record.into())).await.is_err() {
                     break "the connection was lost";
+                }
+                if ended {
+                    break "the computer ended the session";
                 }
             }
             _ = keepalive.tick() => {
@@ -1629,10 +1637,25 @@ mod through_a_hub {
         }
         assert!(offer(&mut agent, &mut sockets, &id, GUESSER, "198.51.100.8", &password).await.is_none(), "locked");
         // Another account from a fresh address still gets in.
-        let v = offer(&mut agent, &mut sockets, &id, ALLOWED, "203.0.113.9", &password).await.unwrap();
-        assert!(v.channel.is_some());
+        let mut v = offer(&mut agent, &mut sockets, &id, ALLOWED, "203.0.113.9", &password).await.unwrap();
+        let mut ch = v.channel.take().unwrap();
+        let ask = ch.sealer.seal(br#"{"event":"Signaling","data":{"type":"GetCapabilities","payload":{"target_id":"x"}}}"#).unwrap();
+        send_bin(&mut v.answer, ask).await;
+        let conn_id = match next_inbound(&mut inbound).await {
+            SignalingMessage::GetCapabilities { target_id } => target_id,
+            other => panic!("{other:?}"),
+        };
+        // The computer ends the stream (the person here pressed Disconnect):
+        // the viewer is told, and the ID session ends with it.
+        hub.route(common::AgentMessage::Signaling(SignalingMessage::EndSession { target_id: conn_id.clone() }));
+        let record = binary(&mut v.answer).await.expect("the end is told");
+        assert!(String::from_utf8(ch.opener.open(&record).unwrap()).unwrap().contains("EndSession"));
+        assert!(binary(&mut v.answer).await.is_none(), "closed after the computer ended it");
+        match next_inbound(&mut inbound).await {
+            SignalingMessage::EndSession { target_id } => assert_eq!(target_id, conn_id),
+            other => panic!("{other:?}"),
+        }
         drop(v);
-        let _ = next_inbound(&mut inbound).await; // its EndSession
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // The owner link: once.

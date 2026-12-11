@@ -44,7 +44,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QScreen>
+#include <QMouseEvent>
 #include <QWidget>
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <atomic>
@@ -399,53 +401,149 @@ void update_tray_icon(bool watched) {
     g_tray->setIcon(icons[wanted]);
 }
 
-// While someone is connected through ID access (Lunadesk), a frame round
-// every screen, on top of the other windows and not taking any click: what
-// the person here sees at a glance, and what the viewer sees in the picture
-// too. Four thin windows per screen, not one over the whole screen (that
-// one would be taken for a full-screen program). Not on Wayland, where a
-// program cannot keep a window over the others where it wants it: there the
-// tray's icon and notice say it.
-class EdgeWindow : public QWidget {
+QString manage_people();
+void manage_disconnect(const QString &id);
+
+// While someone controls this computer through Lunadesk ID access (a
+// password only: nobody here was asked), a bar at the top of the screen
+// says so, how long, and ends it with one click, like the panels of
+// TeamViewer and RustDesk. Over every window and never taking the focus;
+// it can be dragged along the top edge. Not on Wayland, where a program
+// cannot place a window or keep it on top: the tray says it there.
+class IdBar : public QWidget {
 public:
-    EdgeWindow()
-        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowTransparentForInput |
-                               Qt::WindowDoesNotAcceptFocus | Qt::X11BypassWindowManagerHint) {
+    IdBar()
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowDoesNotAcceptFocus |
+                               Qt::X11BypassWindowManagerHint) {
         setAttribute(Qt::WA_ShowWithoutActivating);
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-        QPalette pal = palette();
-        pal.setColor(QPalette::Window, QColor(255, 122, 0));
-        setPalette(pal);
-        setAutoFillBackground(true);
-        setWindowTitle(QStringLiteral("Lunaris: someone is connected through Lunadesk ID"));
+        setAttribute(Qt::WA_StyledBackground);
+        setObjectName(QStringLiteral("idbar"));
+        setWindowTitle(text("Lunaris: this computer is controlled through Lunadesk",
+                            "Lunaris: máy này đang được điều khiển qua Lunadesk"));
+        setStyleSheet(QStringLiteral(
+            "#idbar { background: #1f2329; border: 1px solid #ff7a00; border-top: none; }"
+            "QLabel { color: #f2f2f2; }"
+            "#dot { color: #ff7a00; font-size: 15px; }"
+            "#who { color: #b8bec6; }"
+            "QPushButton { background: #d93025; color: white; border: none; border-radius: 4px; padding: 5px 12px; }"
+            "QPushButton:hover { background: #b3261e; }"
+            "QPushButton:disabled { background: #6b6f75; }"));
+        auto *row = new QHBoxLayout(this);
+        row->setContentsMargins(12, 6, 8, 7);
+        row->setSpacing(10);
+        auto *dot = new QLabel(QStringLiteral("\u25CF"), this);
+        dot->setObjectName(QStringLiteral("dot"));
+        row->addWidget(dot);
+        auto *texts = new QVBoxLayout();
+        texts->setSpacing(1);
+        auto *title = new QLabel(text("This computer is controlled through Lunadesk",
+                                      "Máy này đang được điều khiển qua Lunadesk"), this);
+        QFont bold = title->font();
+        bold.setBold(true);
+        title->setFont(bold);
+        who_ = new QLabel(this);
+        who_->setObjectName(QStringLiteral("who"));
+        // The name comes from the other side (cleaned by the agent): text only.
+        who_->setTextFormat(Qt::PlainText);
+        texts->addWidget(title);
+        texts->addWidget(who_);
+        row->addLayout(texts);
+        end_ = new QPushButton(text("Disconnect", "Ngắt kết nối"), this);
+        end_->setCursor(Qt::PointingHandCursor);
+        end_->setFocusPolicy(Qt::NoFocus);
+        row->addWidget(end_);
+        QObject::connect(end_, &QPushButton::clicked, this, [this] {
+            if (!id_.isEmpty())
+                manage_disconnect(id_);
+            end_->setEnabled(false);
+        });
+        auto *tick = new QTimer(this);
+        QObject::connect(tick, &QTimer::timeout, this, [this] { update_who(); });
+        tick->start(1000);
     }
+
+    // The session shown: connection id, who (as the agent says) and since
+    // when (seconds since 1970).
+    void set_person(const QString &id, const QString &name, qint64 since) {
+        if (id != id_) {
+            id_ = id;
+            end_->setEnabled(true);
+        }
+        name_ = name;
+        since_ = since;
+        update_who();
+        adjustSize();
+        place();
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override { grab_ = e->globalPosition().toPoint().x() - x(); }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (grab_ < 0)
+            return;
+        offset_ = e->globalPosition().toPoint().x() - grab_ - centred_x();
+        place();
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { grab_ = -1; }
+
+private:
+    QRect area() const {
+        QScreen *s = QGuiApplication::primaryScreen();
+        return s ? s->geometry() : QRect(0, 0, 1280, 720);
+    }
+    int centred_x() const { return area().center().x() - width() / 2; }
+    void place() {
+        const QRect a = area();
+        const int x = std::clamp(centred_x() + offset_, a.left(), a.right() - width() + 1);
+        move(x, a.top());
+    }
+    void update_who() {
+        const qint64 secs = std::max<qint64>(0, QDateTime::currentSecsSinceEpoch() - since_);
+        const QString time = secs >= 3600 ? QStringLiteral("%1:%2:%3")
+                                                .arg(secs / 3600)
+                                                .arg(secs / 60 % 60, 2, 10, QLatin1Char('0'))
+                                                .arg(secs % 60, 2, 10, QLatin1Char('0'))
+                                          : QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
+        const QString who = name_.isEmpty() ? text("Someone", "Một người") : name_;
+        who_->setText(QStringLiteral("%1 \u00B7 %2").arg(who, time));
+    }
+
+    QLabel *who_ = nullptr;
+    QPushButton *end_ = nullptr;
+    QString id_, name_;
+    qint64 since_ = 0;
+    int grab_ = -1;
+    int offset_ = 0;
 };
 
-void show_id_frame(bool on) {
-    static QList<EdgeWindow *> edges;
-    static bool shown = false;
+// Shows the bar while an ID session is open (`on`), for the first one the
+// agent lists; hides it otherwise.
+void show_id_bar(bool on) {
+    static IdBar *bar = nullptr;
     if (QGuiApplication::platformName() == QLatin1String("wayland"))
         return;
-    if (on == shown && (!on || edges.size() == 4 * QGuiApplication::screens().size()))
-        return;
-    qDeleteAll(edges);
-    edges.clear();
-    shown = on;
-    if (!on)
-        return;
-    const int w = 4;
-    for (QScreen *screen : QGuiApplication::screens()) {
-        const QRect r = screen->geometry();
-        const QRect sides[4] = {QRect(r.left(), r.top(), r.width(), w), QRect(r.left(), r.bottom() - w + 1, r.width(), w),
-                                QRect(r.left(), r.top(), w, r.height()), QRect(r.right() - w + 1, r.top(), w, r.height())};
-        for (const QRect &side : sides) {
-            auto *edge = new EdgeWindow();
-            edge->setGeometry(side);
-            edge->show();
-            edge->raise();
-            edges.append(edge);
+    QJsonObject person;
+    if (on) {
+        const QJsonArray people = QJsonDocument::fromJson(manage_people().toUtf8()).array();
+        for (const QJsonValue &v : people) {
+            if (v.toObject().value(QStringLiteral("id")).toString().startsWith(QLatin1String("id-"))) {
+                person = v.toObject();
+                break;
+            }
         }
     }
+    if (person.isEmpty()) {
+        if (bar)
+            bar->hide();
+        return;
+    }
+    if (!bar)
+        bar = new IdBar();
+    bar->set_person(person.value(QStringLiteral("id")).toString(), person.value(QStringLiteral("name")).toString(),
+                    static_cast<qint64>(person.value(QStringLiteral("since")).toDouble()));
+    if (!bar->isVisible())
+        bar->show();
+    bar->raise();
 }
 
 // Who is connected to this computer now, one name per session (an empty
@@ -692,7 +790,7 @@ void create_tray() {
         const QStringList names = viewers_now(&watched);
         watched = watched && connected;
         update_tray_icon(watched);
-        show_id_frame(watched && lunaris_helper_id_session());
+        show_id_bar(watched && lunaris_helper_id_session());
         if (g_tray->isVisible() != g_primary)
             g_tray->setVisible(g_primary);
         if (!watched)

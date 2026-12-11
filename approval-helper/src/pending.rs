@@ -63,8 +63,8 @@ pub fn people_json() -> Option<String> {
 }
 
 /// Someone is connected through ID access (Lunadesk): their connection ids
-/// begin with `id-` (agent/src/id_access.rs). The frame round the screens
-/// (qt_app.cpp) is shown while one is.
+/// begin with `id-` (agent/src/id_access.rs). The bar at the top of the
+/// screen (qt_app.cpp, `IdBar`) is shown while one is.
 pub fn id_session_open() -> bool {
     PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.iter().any(|v| v.id.starts_with("id-")))
 }
@@ -233,7 +233,7 @@ mod tests {
         disconnect("c9");
         disconnect("c2");
         assert_eq!(rx.recv().await, Some(HelperRequest::Disconnect("c2".into())));
-        // Someone through ID access: the frame round the screens.
+        // Someone through ID access: the bar at the top of the screen.
         let by_id = Viewer { id: "id-0f3c".into(), name: "Lunadesk ID: account abcd… at 192.0.2.1".into(), since: 1_765_000_001 };
         on_viewers(Viewers { names: vec![by_id.name.clone()], people: Some(vec![by_id]) });
         assert!(id_session_open());

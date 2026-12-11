@@ -180,3 +180,13 @@ test('the hub closing ends the channel', async () => {
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(why, ['closed']);
 });
+
+test('the computer ending the session first: the channel ends as host', async () => {
+  const { channel, socket } = await connect(computer());
+  const why: string[] = [];
+  channel.onClose((w) => why.push(w));
+  socket.say(new Uint8Array([1, ...enc.encode('{"event":"Signaling","data":{"type":"EndSession","payload":{"target_id":"x"}}}')]));
+  socket.close();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(why, ['host']);
+});

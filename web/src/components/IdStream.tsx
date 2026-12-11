@@ -12,7 +12,8 @@ interface IdStreamProps {
   name: string;
   /** Added to the message when the two computers cannot reach each other. */
   failureNote?: string;
-  /** The session is over (keep it the same function across renders): `left` (the viewer ended it), `closed` (the
+  /** The session is over (keep it the same function across renders): `left` (the viewer ended it), `host` (the
+   *  computer ended it: the person there, or a server), `closed` (the
    *  computer or the hub closed the channel), `protocol` (a record that did
    *  not open). */
   onEnd: (why: string) => void;

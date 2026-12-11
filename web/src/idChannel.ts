@@ -200,13 +200,15 @@ export class IdChannel {
   private closeListeners = new Set<(why: string) => void>();
   private keepalive: ReturnType<typeof setInterval>;
   private closedWhy: string | null = null;
+  /** The computer said the session is over (EndSession) before closing. */
+  private hostEnded = false;
 
   constructor(ws: WebSocket, sealer: SealChannel, frames: Frames, ice: string[]) {
     this.ws = ws;
     this.sealer = sealer;
     this.ice = ice;
     ws.onmessage = (e) => this.onFrame(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));
-    ws.onclose = () => this.end('closed');
+    ws.onclose = () => this.end(this.hostEnded ? 'host' : 'closed');
     this.keepalive = setInterval(() => this.sendText(''), KEEPALIVE_MS);
     // Anything that came right after the handshake.
     for (const f of frames.drain()) {
@@ -231,6 +233,11 @@ export class IdChannel {
       return this.end('protocol');
     }
     if (text === '') return; // keepalive
+    if (text.includes('"EndSession"')) {
+      try {
+        if (JSON.parse(text)?.data?.type === 'EndSession') this.hostEnded = true;
+      } catch { /* not for us to judge: StreamPlayer reads it */ }
+    }
     for (const s of this.sockets) s.deliver(text);
   }
 
@@ -262,7 +269,8 @@ export class IdChannel {
     this.sockets.delete(s);
   }
 
-  /** Called once with why the channel ended (`closed`, `protocol`, `left`). */
+  /** Called once with why the channel ended (`closed`, `host`: the computer
+   *  ended the session, `protocol`, `left`). */
   onClose(listener: (why: string) => void): () => void {
     if (this.closedWhy !== null) {
       listener(this.closedWhy);

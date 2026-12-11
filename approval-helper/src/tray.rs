@@ -78,8 +78,8 @@ pub extern "C" fn lunaris_helper_viewers() -> *mut std::os::raw::c_char {
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
-/// Someone is connected through ID access (Lunadesk) now: the screens get a
-/// frame (qt_app.cpp).
+/// Someone is connected through ID access (Lunadesk) now: the
+/// bar at the top of the screen says so (qt_app.cpp).
 #[no_mangle]
 pub extern "C" fn lunaris_helper_id_session() -> bool {
     crate::pending::id_session_open()
