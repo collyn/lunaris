@@ -11,6 +11,8 @@ export interface IdWasm {
   ViewerHandshake: new (id: string, password: string, session: string, seed: Uint8Array) => {
     hello(): string;
     onChallenge(text: string): string;
+    /** The computer's public key (hex), once its challenge checked out. */
+    agentKey(): string | undefined;
     onPakeReply(text: string): { confirm(): string; channel(): SealChannel; free?(): void };
     free?(): void;
   };
@@ -28,6 +30,8 @@ interface SealChannel {
  * - from the hub: `ticket`, `offline`, `timeout` (the computer did not answer:
  *   not allowed, or locked for a while), `busy`, `limit`;
  * - from the computer: `password`, or another code it refused with;
+ * - `key_changed`: the computer's key is not the one kept for this ID (see
+ *   ConnectOptions.knownKey);
  * - `id`: not a computer ID; `network`: the hub could not be reached or
  *   closed; `protocol`: an answer that makes no sense.
  */
@@ -109,6 +113,11 @@ export interface ConnectOptions {
   /** The computer's ID as typed (spaces and dashes are fine). */
   id: string;
   password: string;
+  /** The computer's key (hex) from an earlier session with this ID. An ID
+   *  is only 40 bits of its key's hash, so a key made to give the same ID can
+   *  be found with enough work; another key than this one ends the try with
+   *  `key_changed`, before anything that depends on the password is sent. */
+  knownKey?: string;
   wasm: IdWasm;
   /** For tests: makes the WebSocket. */
   openSocket?: (url: string) => WebSocket;
@@ -164,7 +173,13 @@ export async function connectById(opts: ConnectOptions): Promise<IdChannel> {
   };
   try {
     send(hs!.hello());
-    send(hs!.onChallenge(await step()));
+    const pake = hs!.onChallenge(await step());
+    const agentKey = hs!.agentKey() ?? '';
+    if (opts.knownKey && agentKey.toLowerCase() !== opts.knownKey.toLowerCase()) {
+      send('{"t":"abort"}');
+      fail('key_changed');
+    }
+    send(pake);
     const reply = await step();
     let done: ReturnType<NonNullable<typeof hs>['onPakeReply']>;
     try {
@@ -181,7 +196,7 @@ export async function connectById(opts: ConnectOptions): Promise<IdChannel> {
     const channel = done!.channel();
     done!.free?.();
     const ice = Array.isArray(ready!.ice) ? (ready!.ice as unknown[]).filter((u): u is string => typeof u === 'string') : [];
-    return new IdChannel(ws, channel, frames, ice);
+    return new IdChannel(ws, channel, frames, ice, agentKey.toLowerCase());
   } catch (e) {
     if (e instanceof IdConnectError) throw e;
     return fail('protocol');
@@ -194,6 +209,8 @@ export async function connectById(opts: ConnectOptions): Promise<IdChannel> {
 export class IdChannel {
   /** The hub's STUN servers for this session. */
   readonly ice: string[];
+  /** The computer's public key (hex): kept by the page for the next time. */
+  readonly agentKey: string;
   private ws: WebSocket;
   private sealer: SealChannel;
   private sockets = new Set<VirtualSocket>();
@@ -203,8 +220,9 @@ export class IdChannel {
   /** The computer said the session is over (EndSession) before closing. */
   private hostEnded = false;
 
-  constructor(ws: WebSocket, sealer: SealChannel, frames: Frames, ice: string[]) {
+  constructor(ws: WebSocket, sealer: SealChannel, frames: Frames, ice: string[], agentKey: string) {
     this.ws = ws;
+    this.agentKey = agentKey;
     this.sealer = sealer;
     this.ice = ice;
     ws.onmessage = (e) => this.onFrame(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));

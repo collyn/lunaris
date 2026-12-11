@@ -22,6 +22,8 @@ export declare class IdConnectError extends Error {
 
 export declare class IdChannel {
   readonly ice: string[];
+  /** The computer's public key (hex): keep it for the next connection to this ID. */
+  readonly agentKey: string;
   readonly open: boolean;
   socket(): SignalingSocket;
   onClose(listener: (why: string) => void): () => void;
@@ -33,6 +35,8 @@ export interface ConnectOptions {
   ticket: string;
   id: string;
   password: string;
+  /** The key kept from an earlier session with this ID: another one fails with `key_changed`. */
+  knownKey?: string;
   wasm: IdWasm;
 }
 

@@ -29,6 +29,7 @@ const fakeWasm = (rightPassword = 'good'): IdWasm => ({
     }
     hello() { return '{"t":"hello"}'; }
     onChallenge() { return '{"t":"pake"}'; }
+    agentKey() { return 'AB'.repeat(32); }
     onPakeReply() {
       if (this.password !== rightPassword) throw new Error('wrong password');
       return { confirm: () => '{"t":"confirm"}', channel: fakeChannel };
@@ -129,6 +130,26 @@ test('a wrong password: the computer\'s proof fails here, and the try is aborted
   });
   assert.equal(await code(p), 'password');
   assert.equal(text(socket!.sent.at(-1)!), '{"t":"abort"}');
+});
+
+test('the key kept for the ID: the same one connects and is given back; another aborts before the PAKE', async () => {
+  const kept = 'ab'.repeat(32);
+  const ok = await connectById({
+    hub: 'wss://x', ticket: 'tk', id: '123456789012', password: 'good', knownKey: kept, wasm: fakeWasm(),
+    openSocket: () => new FakeSocket(computer()) as unknown as WebSocket,
+  });
+  assert.equal(ok.agentKey, kept);
+  ok.close();
+
+  let socket: FakeSocket | null = null;
+  const p = connectById({
+    hub: 'wss://x', ticket: 'tk', id: '123456789012', password: 'good', knownKey: 'cd'.repeat(32), wasm: fakeWasm(),
+    openSocket: () => { socket = new FakeSocket(computer()); return socket as unknown as WebSocket; },
+  });
+  assert.equal(await code(p), 'key_changed');
+  const sent = socket!.sent.map(text);
+  assert.ok(!sent.includes('{"t":"pake"}'), 'nothing that depends on the password');
+  assert.equal(sent.at(-1), '{"t":"abort"}');
 });
 
 test('the computer refuses (its password check, or locked)', async () => {
