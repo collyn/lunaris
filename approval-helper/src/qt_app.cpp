@@ -427,11 +427,13 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(text("Lunaris: this computer is controlled through Lunadesk",
                             "Lunaris: máy này đang được điều khiển qua Lunadesk"));
-        // The look of the Lunaris session bar (web/src/App.css:
-        // .stream-header-bar, .simple-bar-*, .simple-btn, .simple-caption).
+        // Dark like the Lunaris session bar, but a warning and not a menu: an
+        // amber edge, square corners, and in the bottom right corner above
+        // the taskbar (the session bar of a viewer is at the top, and the
+        // picture of this screen is shown under it).
         setStyleSheet(QStringLiteral(
-            "#card { background: rgba(17, 17, 20, 242); border: 1px solid rgba(255, 255, 255, 20); border-radius: 22px; }"
-            "#card[folded=\"true\"] { border-radius: 16px; }"
+            "#card { background: rgba(17, 17, 20, 245); border: 1px solid rgba(245, 158, 11, 140); border-radius: 10px; }"
+            "#card[folded=\"true\"] { border-radius: 8px; }"
             "QLabel { background: transparent; }"
             "#dot { background: #f59e0b; border-radius: 4px; }"
             "#title { color: #fafafa; font-size: 14px; font-weight: 600; }"
@@ -446,7 +448,7 @@ public:
         // Room around the pill for its shadow (clicks pass through there:
         // the window is transparent).
         auto *outer = new QVBoxLayout(this);
-        outer->setContentsMargins(16, 6, 16, 22);
+        outer->setContentsMargins(16, 10, 16, 22);
         card_ = new QWidget(this);
         card_->setObjectName(QStringLiteral("card"));
         card_->setAttribute(Qt::WA_StyledBackground);
@@ -497,6 +499,13 @@ public:
         auto *tick = new QTimer(this);
         QObject::connect(tick, &QTimer::timeout, this, [this] { update_who(); });
         tick->start(1000);
+        // Where it was left (its distance from the bottom right corner).
+        const QPoint kept = QSettings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper"))
+                                .value(QStringLiteral("idBarCorner"), QPoint(0, 0))
+                                .toPoint();
+        corner_ = QPoint(std::max(0, kept.x()), std::max(0, kept.y()));
+        if (QScreen *screen = QGuiApplication::primaryScreen())
+            QObject::connect(screen, &QScreen::availableGeometryChanged, this, [this] { place(); });
         set_folded(false);
     }
 
@@ -519,17 +528,22 @@ public:
 
 protected:
     void mousePressEvent(QMouseEvent *e) override {
-        grab_ = e->globalPosition().toPoint().x() - x();
-        press_x_ = e->globalPosition().toPoint().x();
+        press_ = e->globalPosition().toPoint();
+        grab_ = press_ - pos();
+        grabbing_ = true;
         dragged_ = false;
     }
+    // Moved anywhere on the screen; it keeps its distance from the bottom
+    // right corner, so folding or a longer name grows it to the left.
     void mouseMoveEvent(QMouseEvent *e) override {
-        if (grab_ < 0)
+        if (!grabbing_)
             return;
-        const int gx = e->globalPosition().toPoint().x();
-        if (std::abs(gx - press_x_) > 4)
+        const QPoint g = e->globalPosition().toPoint();
+        if ((g - press_).manhattanLength() > 4)
             dragged_ = true;
-        offset_ = gx - grab_ - centred_x();
+        const QRect a = area();
+        const QPoint top_left = g - grab_;
+        corner_ = QPoint(a.right() + 1 - (top_left.x() + width()), a.bottom() + 1 - (top_left.y() + height()));
         place();
     }
     // Folded it stays faint, clear under the pointer.
@@ -537,9 +551,11 @@ protected:
     void leaveEvent(QEvent *) override { setWindowOpacity(folded_ ? kFaint : 1.0); }
     void mouseReleaseEvent(QMouseEvent *) override {
         // A click (not a drag) on the folded tab opens it.
-        if (grab_ >= 0 && !dragged_ && folded_)
+        if (grabbing_ && !dragged_ && folded_)
             set_folded(false);
-        grab_ = -1;
+        if (grabbing_ && dragged_)
+            QSettings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper")).setValue(QStringLiteral("idBarCorner"), corner_);
+        grabbing_ = false;
     }
 
 private:
@@ -574,15 +590,16 @@ private:
         resize(sizeHint());
         place();
     }
+    // The screen without the taskbar.
     QRect area() const {
         QScreen *s = QGuiApplication::primaryScreen();
-        return s ? s->geometry() : QRect(0, 0, 1280, 720);
+        return s ? s->availableGeometry() : QRect(0, 0, 1280, 720);
     }
-    int centred_x() const { return area().center().x() - width() / 2; }
     void place() {
         const QRect a = area();
-        const int x = std::clamp(centred_x() + offset_, a.left(), a.right() - width() + 1);
-        move(x, a.top() + 4); // the pill 10 px from the top, as the session bar
+        corner_.setX(std::clamp(corner_.x(), 0, std::max(0, a.width() - width())));
+        corner_.setY(std::clamp(corner_.y(), 0, std::max(0, a.height() - height())));
+        move(a.right() + 1 - width() - corner_.x(), a.bottom() + 1 - height() - corner_.y());
     }
     void update_who() {
         const qint64 secs = std::max<qint64>(0, QDateTime::currentSecsSinceEpoch() - since_);
@@ -611,11 +628,13 @@ private:
     QPushButton *fold_ = nullptr;
     QString id_, name_;
     qint64 since_ = 0;
-    int grab_ = -1;
-    int press_x_ = 0;
+    QPoint press_, grab_;
+    bool grabbing_ = false;
     bool dragged_ = false;
     bool folded_ = false;
-    int offset_ = 0;
+    // The distance of the window from the bottom right corner of the screen
+    // without the taskbar (its transparent margins leave a gap at 0, 0).
+    QPoint corner_;
 };
 
 // Shows the bar while an ID session is open (`on`), for the first one the
