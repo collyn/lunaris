@@ -12,8 +12,9 @@
 //!
 //! Less than a direct or server session may do (plan §4.3): the screen and
 //! its sound, the pointer and keyboard, clipboard text. No files, apps,
-//! sources, controllers, chat, microphone or WebTransport (`from_viewer`,
-//! `to_viewer`, and bridge.rs for the client ids of `CLIENT_PREFIX`).
+//! sources, controllers, game mouse, chat, microphone or WebTransport
+//! (`from_viewer`, `to_viewer`, `input_allowed`, and bridge.rs for the client
+//! ids of `CLIENT_PREFIX`). A session ends after 30 minutes without input.
 //!
 //! Off by default, and changed only here (`lunaris-agent id`): by default
 //! only the accounts added through the owner link may connect. Wrong
@@ -67,6 +68,10 @@ const KEEPALIVE: Duration = Duration::from_secs(30);
 const SETTINGS_CHECK: Duration = Duration::from_secs(10);
 /// The longest session.
 const SESSION_MOST: Duration = Duration::from_secs(12 * 3600);
+/// A session with no input (pointer, keys, typed text) for this long ends:
+/// someone who walked away does not leave the screen open to the hub's
+/// side of the world.
+const IDLE_MOST: Duration = Duration::from_secs(30 * 60);
 /// Signaling messages a viewer may send per 10 s (a session's set-up is
 /// some tens: SDP, candidates, capabilities).
 const SIGNALS_PER_10S: u32 = 400;
@@ -206,8 +211,8 @@ fn allowed(config: &AgentConfig, account: &str) -> bool {
     valid_account(account) && (config.id_access_any_account || config.id_access_accounts.iter().any(|a| a == account))
 }
 
-fn load() -> Option<AgentConfig> {
-    match crate::pairing::load_config(crate::pairing::config_path()) {
+fn load(path: &str) -> Option<AgentConfig> {
+    match crate::pairing::load_config(path) {
         Ok(config) => Some(config),
         Err(e) => {
             warn!("ID access: the config could not be read ({e})");
@@ -394,10 +399,63 @@ fn guard() -> &'static Mutex<Guard> {
     GUARD.get_or_init(Mutex::default)
 }
 
-fn turn_off(why: &str) {
+// ---------------------------------------------------------------------------
+// The viewer's input (bridge.rs gives an ID session's data channels to
+// `filter_input`)
+
+type InputItem = (crate::input::InboundPacket, Arc<std::sync::atomic::AtomicU32>);
+
+/// What of the viewer's input an ID session lets through: the pointer, the
+/// keys, typed text and touch. Not the game mouse (on Windows it plugs in a
+/// USB mouse), controllers or the window commands of app streams.
+pub(crate) fn input_allowed(packet: &crate::input::InboundPacket) -> bool {
+    use crate::input::InboundPacket::*;
+    matches!(
+        packet,
+        MouseMove { .. } | MousePosition { .. } | MouseButton { .. } | HighResScroll { .. } | Scroll { .. } | Key { .. } | Text { .. } | Touch { .. }
+    )
+}
+
+/// When each ID session (by its client id) last had input.
+fn last_input() -> &'static Mutex<HashMap<String, Instant>> {
+    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    LAST.get_or_init(Default::default)
+}
+
+fn note_input(conn_id: &str) {
+    if let Some(at) = last_input().lock().unwrap().get_mut(conn_id) {
+        *at = Instant::now();
+    }
+}
+
+/// How long the session has had no input (since it began, before any).
+fn idle_for(conn_id: &str) -> Duration {
+    last_input().lock().unwrap().get(conn_id).map(Instant::elapsed).unwrap_or_default()
+}
+
+/// The sender an ID session's data channels put their input into: what
+/// `input_allowed` lets through goes on to `to`, and counts as the
+/// viewer's activity.
+pub(crate) fn filter_input(conn_id: String, to: mpsc::UnboundedSender<InputItem>) -> mpsc::UnboundedSender<InputItem> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<InputItem>();
+    tokio::spawn(async move {
+        while let Some(item) = rx.recv().await {
+            if !input_allowed(&item.0) {
+                debug!("ID access: input an ID session may not send, dropped");
+                continue;
+            }
+            note_input(&conn_id);
+            if to.send(item).is_err() {
+                break;
+            }
+        }
+    });
+    tx
+}
+
+fn turn_off(path: &str, why: &str) {
     error!("ID access turned OFF: {why}. Turn it on again with `lunaris-agent id on` after checking who tried");
-    let path = crate::pairing::config_path();
-    let current = load().unwrap_or_default();
+    let current = load(path).unwrap_or_default();
     if let Err(e) = crate::pairing::update_config_file(path, &current, |c| c.id_access_enabled = false) {
         error!("ID access could not be turned off in {path}: {e}");
     }
@@ -549,9 +607,14 @@ fn field<'a>(v: &'a Value, name: &str) -> &'a str {
 /// again from the config file: `lunaris-agent id off` stops it without a
 /// restart, a new key registers the new ID).
 pub(crate) async fn run(hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<SignalingMessage>) {
+    run_with(crate::pairing::config_path(), hub, inbound_tx).await
+}
+
+/// `run` with the config file at `path`.
+async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<SignalingMessage>) {
     let mut failures = 0u32;
     loop {
-        let Some(config) = load() else { return };
+        let Some(config) = load(path) else { return };
         if !config.id_access_enabled {
             info!("ID access is off");
             return;
@@ -561,7 +624,7 @@ pub(crate) async fn run(hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<Signali
             return;
         };
         let started = Instant::now();
-        match serve_hub(&config, key, &hub, &inbound_tx).await {
+        match serve_hub(path, &config, key, &hub, &inbound_tx).await {
             Ok(Stop::Off) => {
                 info!("ID access was turned off");
                 return;
@@ -589,7 +652,7 @@ enum Stop {
     Again,
 }
 
-async fn serve_hub(config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, inbound_tx: &mpsc::UnboundedSender<SignalingMessage>) -> Res<Stop> {
+async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, inbound_tx: &mpsc::UnboundedSender<SignalingMessage>) -> Res<Stop> {
     let base = hub_base(config);
     let mut ws = dial(&base, "/v1/id/agent").await?;
     let challenge = next_json(&mut ws, HUB_REPLY).await?;
@@ -624,7 +687,7 @@ async fn serve_hub(config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, 
                     Some(Err(e)) => return Err(e.into()),
                 };
                 let msg: Value = serde_json::from_str(&text)?;
-                let Some(now) = load() else { continue };
+                let Some(now) = load(path) else { continue };
                 if !now.id_access_enabled {
                     return Ok(Stop::Off);
                 }
@@ -656,6 +719,7 @@ async fn serve_hub(config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, 
                             continue;
                         }
                         let ctx = SessionCtx {
+                            path,
                             base: base.clone(),
                             key: key.clone(),
                             session,
@@ -677,7 +741,6 @@ async fn serve_hub(config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, 
                         let Some(code) = hex::decode::<16>(field(&msg, "code")) else { continue };
                         let ok = valid_account(&account) && claim_matches(&now.id_access_claim, &code, now_unix());
                         if ok {
-                            let path = crate::pairing::config_path();
                             let saved = crate::pairing::update_config_file(path, &now, |c| {
                                 c.id_access_claim.clear();
                                 if !c.id_access_accounts.contains(&account) {
@@ -698,7 +761,7 @@ async fn serve_hub(config: &AgentConfig, key: ed25519_key::Key, hub: &Arc<Hub>, 
             }
             _ = ping.tick() => {
                 ws.send(WsMessage::Ping(Default::default())).await?;
-                let Some(now) = load() else { continue };
+                let Some(now) = load(path) else { continue };
                 if !now.id_access_enabled {
                     let _ = ws.close(None).await;
                     return Ok(Stop::Off);
@@ -723,6 +786,8 @@ impl Drop for Busy {
 }
 
 struct SessionCtx {
+    /// The config file.
+    path: &'static str,
     base: String,
     key: ed25519_key::Key,
     session: [u8; 16],
@@ -749,7 +814,7 @@ async fn answer(ctx: SessionCtx) -> Res<()> {
         .map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
 
-    let Some(config) = load() else { return Err("the config could not be read".into()) };
+    let Some(config) = load(ctx.path) else { return Err("the config could not be read".into()) };
     let password = config.id_access_password.clone();
     let channel = match handshake(&mut ws, &ctx, &password).await {
         Ok(channel) => channel,
@@ -784,7 +849,7 @@ async fn handshake(ws: &mut HubSocket, ctx: &SessionCtx, password: &str) -> Res<
         return Err("the viewer stopped (this computer's key was not the one it expected)".into());
     }
     if guard().lock().unwrap().fail(&ctx.account, ctx.ip, Instant::now()) == Failed::TurnOff {
-        turn_off(&format!("{DAY_FAILS} wrong passwords within a day"));
+        turn_off(ctx.path, &format!("{DAY_FAILS} wrong passwords within a day"));
     }
     let reply = agent.on_pake(&pake, password, &mut rng)?;
     send_hs(ws, &reply).await?;
@@ -814,6 +879,7 @@ struct SessionGone {
 
 impl Drop for SessionGone {
     fn drop(&mut self) {
+        last_input().lock().unwrap().remove(&self.conn_id);
         self.hub.remove_direct_client(&self.conn_id);
         let _ = self.inbound_tx.send(SignalingMessage::EndSession { target_id: self.conn_id.clone() });
     }
@@ -826,6 +892,7 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
     let requester = format!("Lunadesk ID: account {} at {}", short(&ctx.account), ctx.ip);
     warn!("ID access: {} connected ({})", requester, conn_id);
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
+    last_input().lock().unwrap().insert(conn_id.clone(), Instant::now());
     ctx.hub.add_direct_client(conn_id.clone(), tx);
     let _gone = SessionGone { hub: ctx.hub.clone(), inbound_tx: ctx.inbound_tx.clone(), conn_id: conn_id.clone() };
     let Channel { mut sealer, mut opener } = channel;
@@ -887,7 +954,10 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                 }
             }
             _ = check.tick() => {
-                if let Some(now) = load() {
+                if idle_for(&conn_id) >= IDLE_MOST {
+                    break "30 minutes without input";
+                }
+                if let Some(now) = load(ctx.path) {
                     if !now.id_access_enabled {
                         break "ID access was turned off";
                     }
@@ -1329,5 +1399,270 @@ mod tests {
         // The default config: off, and nothing of ID access written.
         let fresh = serde_json::to_value(crate::pairing::new_config()).unwrap();
         assert!(fresh.get("id_access_enabled").is_none() && fresh.get("id_access_key").is_none());
+    }
+}
+
+/// The agent's side of ID access end to end, against a hub played by the
+/// test (`/v1/id/agent` and `/v1/id/answer`), which is also the viewer: the
+/// lockouts, what passes the filter, a changed record, the owner link and
+/// turning off, through the code that runs, with a config file of its own.
+#[cfg(test)]
+// tungstenite's handshake callback returns its whole response as the error.
+#[allow(clippy::result_large_err)]
+mod through_a_hub {
+    use super::*;
+    use id_handshake::handshake::Viewer;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::WebSocketStream;
+
+    type Ws = WebSocketStream<TcpStream>;
+    const ALLOWED: &str = "aaaaaaaaaaaaaaaa";
+    const STRANGER: &str = "bbbbbbbbbbbbbbbb";
+    const GUESSER: &str = "cccccccccccccccc";
+    const OWNER: &str = "dddddddddddddddd";
+    const QUIET: Duration = Duration::from_millis(1500);
+
+    /// Accepts the agent's sockets, each with the path it asked for.
+    async fn fake_hub() -> (String, mpsc::UnboundedReceiver<(String, Ws)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("ws://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let path = Arc::new(Mutex::new(String::new()));
+                    let seen = path.clone();
+                    let callback = move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                                         res: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        *seen.lock().unwrap() = req.uri().path().to_string();
+                        Ok(res)
+                    };
+                    if let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
+                        let p = path.lock().unwrap().clone();
+                        let _ = tx.send((p, ws));
+                    }
+                });
+            }
+        });
+        (base, rx)
+    }
+
+    async fn next_socket(rx: &mut mpsc::UnboundedReceiver<(String, Ws)>, path: &str, wait: Duration) -> Option<Ws> {
+        let (p, ws) = tokio::time::timeout(wait, rx.recv()).await.ok()??;
+        assert_eq!(p, path);
+        Some(ws)
+    }
+
+    async fn text(ws: &mut Ws) -> Value {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("an answer in time") {
+                Some(Ok(WsMessage::Text(t))) => return serde_json::from_str(&t).unwrap(),
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                other => panic!("expected text, got {other:?}"),
+            }
+        }
+    }
+
+    /// The next binary frame, or None when the socket closed.
+    async fn binary(ws: &mut Ws) -> Option<Vec<u8>> {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), ws.next()).await.expect("a frame in time") {
+                Some(Ok(WsMessage::Binary(b))) => return Some(b.to_vec()),
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                _ => return None,
+            }
+        }
+    }
+
+    async fn send_text(ws: &mut Ws, v: Value) {
+        ws.send(WsMessage::Text(v.to_string().into())).await.unwrap();
+    }
+
+    async fn send_bin(ws: &mut Ws, b: Vec<u8>) {
+        ws.send(WsMessage::Binary(b.into())).await.unwrap();
+    }
+
+    fn incoming(account: &str, ip: &str) -> ([u8; 16], Value) {
+        let session: [u8; 16] = random();
+        (session, json!({"t": "incoming", "session": hex::encode(&session), "account": account, "ip": ip}))
+    }
+
+    struct Viewing {
+        answer: Ws,
+        channel: Option<Channel>,
+        refused: Option<String>,
+    }
+
+    /// The hub offers a viewer; the agent answers (or None in QUIET); the
+    /// test, as the viewer, tries `password`.
+    async fn offer(
+        agent: &mut Ws,
+        sockets: &mut mpsc::UnboundedReceiver<(String, Ws)>,
+        id: &str,
+        account: &str,
+        ip: &str,
+        password: &str,
+    ) -> Option<Viewing> {
+        let (session, msg) = incoming(account, ip);
+        send_text(agent, msg).await;
+        let mut answer = next_socket(sockets, "/v1/id/answer", QUIET).await?;
+        let hello = text(&mut answer).await;
+        assert_eq!(field(&hello, "t"), "answer");
+        assert_eq!(field(&hello, "session"), hex::encode(&session));
+        send_text(&mut answer, json!({"t": "ready", "session": hex::encode(&session), "ice": ["stun:stun.example.org:3478", "turn:relay.example.org:3478"]})).await;
+
+        let mut rng = SeededRng::new(&random::<32>());
+        let (mut viewer, hello) = Viewer::start(id, password, session, rng.bytes()).unwrap();
+        send_bin(&mut answer, hello.to_json().into_bytes()).await;
+        let challenge = Hs::from_json(&binary(&mut answer).await.unwrap()).unwrap();
+        let pake = viewer.on_challenge(&challenge, &mut rng).unwrap();
+        send_bin(&mut answer, pake.to_json().into_bytes()).await;
+        let reply = Hs::from_json(&binary(&mut answer).await.unwrap()).unwrap();
+        let (confirm, channel) = match viewer.on_pake_reply(&reply) {
+            Ok(done) => done,
+            Err(_) => {
+                send_bin(&mut answer, Hs::Abort.to_json().into_bytes()).await;
+                let verdict = Hs::from_json(&binary(&mut answer).await.unwrap()).unwrap();
+                let Hs::Refused { code } = verdict else { panic!("{verdict:?}") };
+                return Some(Viewing { answer, channel: None, refused: Some(code) });
+            }
+        };
+        send_bin(&mut answer, confirm.to_json().into_bytes()).await;
+        let verdict = Hs::from_json(&binary(&mut answer).await.unwrap()).unwrap();
+        assert!(matches!(verdict, Hs::Ok), "{verdict:?}");
+        Some(Viewing { answer, channel: Some(channel), refused: None })
+    }
+
+    async fn next_inbound(rx: &mut mpsc::UnboundedReceiver<SignalingMessage>) -> SignalingMessage {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a message for the session logic").unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_agent_through_a_hub() {
+        let dir = std::env::temp_dir().join(format!("lunaris-id-access-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path: &'static str = Box::leak(dir.join("agent_config.json").to_string_lossy().into_owned().into_boxed_str());
+
+        let (base, mut sockets) = fake_hub().await;
+        let mut config = crate::pairing::new_config();
+        apply(&mut config, &IdCommand::On, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::Hub { url: base.clone() }, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::Allow { code: ALLOWED.into() }, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::Allow { code: GUESSER.into() }, |_| unreachable!()).unwrap();
+        let link = apply(&mut config, &IdCommand::Claim, |_| unreachable!()).unwrap();
+        let claim_code = link.split('#').nth(1).unwrap().lines().next().unwrap().split('.').nth(1).unwrap().to_string();
+        crate::pairing::save_config(&config, path).unwrap();
+        let id = computer_id(&config).unwrap();
+        let password = config.id_access_password.clone();
+
+        let hub = Hub::new("test-agent".into());
+        let (inbound_tx, mut inbound) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run_with(path, hub.clone(), inbound_tx));
+
+        // Registration: the key signs the hub's nonce and gives the ID.
+        let mut agent = next_socket(&mut sockets, "/v1/id/agent", Duration::from_secs(10)).await.unwrap();
+        let nonce: [u8; 32] = random();
+        send_text(&mut agent, json!({"t": "challenge", "nonce": hex::encode(&nonce)})).await;
+        let register = text(&mut agent).await;
+        assert_eq!(field(&register, "id"), id);
+        let key = hex::decode::<32>(field(&register, "key")).unwrap();
+        let sig = hex::decode::<64>(field(&register, "sig")).unwrap();
+        id::verify_register(&id, &key, &nonce, &sig).expect("a valid registration");
+        send_text(&mut agent, json!({"t": "registered"})).await;
+
+        // An account not on the list: no answer at all.
+        assert!(offer(&mut agent, &mut sockets, &id, STRANGER, "192.0.2.1", &password).await.is_none());
+
+        // The right password: a session; only what ID access allows passes.
+        let mut v = offer(&mut agent, &mut sockets, &id, ALLOWED, "192.0.2.2", &password).await.unwrap();
+        let mut ch = v.channel.take().unwrap();
+        let mut say = |v: Value| ch.sealer.seal(json!({"event": "Signaling", "data": v}).to_string().as_bytes()).unwrap();
+        let files = say(json!({"type": "RequestFileSession", "payload": {"host_id": "x"}}));
+        let apps = say(json!({"type": "GetAppList", "payload": {"target_id": "x"}}));
+        let caps = say(json!({"type": "GetCapabilities", "payload": {"target_id": "x"}}));
+        let app = say(json!({"type": "RequestSession", "payload": {"host_id": "x", "app_id": 3}}));
+        let screen = say(json!({"type": "RequestSession", "payload": {"host_id": "x", "microphone": true}}));
+        for record in [files, apps, caps, app, screen] {
+            send_bin(&mut v.answer, record).await;
+        }
+        let conn_id = match next_inbound(&mut inbound).await {
+            SignalingMessage::GetCapabilities { target_id } => target_id,
+            other => panic!("the file and app requests must not pass: {other:?}"),
+        };
+        assert!(is_id_client(&conn_id), "{conn_id}");
+        match next_inbound(&mut inbound).await {
+            SignalingMessage::IncomingSession { client_id, app_id, microphone, ice_servers, requester, .. } => {
+                assert_eq!(client_id, conn_id);
+                assert_eq!(app_id, None, "the app session must not pass");
+                assert_eq!(microphone, None, "no microphone for an ID viewer");
+                let urls: Vec<String> = ice_servers.unwrap().into_iter().flat_map(|s| s.urls).collect();
+                assert_eq!(urls, vec!["stun:stun.example.org:3478".to_string()], "STUN only, no relay");
+                assert!(requester.unwrap().contains("Lunadesk ID: account aaaa"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // The agent's answers reach the viewer sealed.
+        hub.route(common::AgentMessage::Signaling(SignalingMessage::Error { message: "hello viewer".into() }));
+        let record = binary(&mut v.answer).await.unwrap();
+        let plain = ch.opener.open(&record).unwrap();
+        assert!(String::from_utf8(plain).unwrap().contains("hello viewer"));
+        // A record changed on the way (a hub editing the SDP): the session ends.
+        let mut changed = ch.sealer.seal(br#"{"event":"Signaling","data":{"type":"GetCapabilities","payload":{"target_id":"x"}}}"#).unwrap();
+        changed[20] ^= 1;
+        send_bin(&mut v.answer, changed).await;
+        assert!(binary(&mut v.answer).await.is_none(), "closed after a changed record");
+        match next_inbound(&mut inbound).await {
+            SignalingMessage::EndSession { target_id } => assert_eq!(target_id, conn_id),
+            other => panic!("{other:?}"),
+        }
+        assert!(idle_for(&conn_id).is_zero(), "nothing kept of the ended session");
+
+        // Wrong passwords: three, then the account is not answered, not even
+        // with the right one.
+        for i in 0..ACCOUNT_FAILS {
+            let v = offer(&mut agent, &mut sockets, &id, GUESSER, "198.51.100.7", &format!("wrong-{i}")).await.expect("answered while not locked");
+            assert_eq!(v.refused.as_deref(), Some(refusal::PASSWORD));
+            drop(v);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert!(offer(&mut agent, &mut sockets, &id, GUESSER, "198.51.100.8", &password).await.is_none(), "locked");
+        // Another account from a fresh address still gets in.
+        let v = offer(&mut agent, &mut sockets, &id, ALLOWED, "203.0.113.9", &password).await.unwrap();
+        assert!(v.channel.is_some());
+        drop(v);
+        let _ = next_inbound(&mut inbound).await; // its EndSession
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // The owner link: once.
+        send_text(&mut agent, json!({"t": "claim", "account": OWNER, "code": claim_code})).await;
+        let claimed = text(&mut agent).await;
+        assert_eq!((field(&claimed, "t"), claimed["ok"].as_bool()), ("claimed", Some(true)));
+        assert!(crate::pairing::load_config(path).unwrap().id_access_accounts.contains(&OWNER.to_string()));
+        send_text(&mut agent, json!({"t": "claim", "account": "eeeeeeeeeeeeeeee", "code": claim_code})).await;
+        assert_eq!(text(&mut agent).await["ok"].as_bool(), Some(false));
+        assert!(!crate::pairing::load_config(path).unwrap().id_access_accounts.contains(&"eeeeeeeeeeeeeeee".to_string()));
+
+        // Turned off in the file: the agent leaves the hub at the next message.
+        let now = crate::pairing::load_config(path).unwrap();
+        crate::pairing::update_config_file(path, &now, |c| c.id_access_enabled = false).unwrap();
+        let (_, msg) = incoming(ALLOWED, "192.0.2.2");
+        send_text(&mut agent, msg).await;
+        tokio::time::timeout(Duration::from_secs(10), running).await.expect("stopped").unwrap();
+        assert!(next_socket(&mut sockets, "/v1/id/answer", QUIET).await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_id_session_sends_the_pointer_keys_and_text_only() {
+        use crate::input::{InboundPacket as P, KeyAction, KeyFlags, KeyModifiers};
+        assert!(input_allowed(&P::MouseMove { delta_x: 1, delta_y: 1, timestamp: 0 }));
+        assert!(input_allowed(&P::Text { text: "a".into() }));
+        assert!(input_allowed(&P::Key { action: KeyAction::Down, modifiers: KeyModifiers::empty(), key: 65, flags: KeyFlags::NONE }));
+        assert!(!input_allowed(&P::GameMouse { on: true }), "the game mouse plugs in a USB mouse on Windows");
+        assert!(!input_allowed(&P::ControllerDisconnected { id: 0 }));
+        assert!(!input_allowed(&P::CloseWindow { id: None }));
+        assert!(!input_allowed(&P::PointerWindow { id: "window:1".into() }));
     }
 }

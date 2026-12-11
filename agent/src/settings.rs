@@ -464,4 +464,44 @@ mod tests {
         apply_change(&mut c, &AgentSettingsChange { direct_enabled: Some(true), ..Default::default() }, &Channel::server()).unwrap();
         assert!(!c.direct_password.is_empty());
     }
+
+    /// ID access is changed on the computer only (`lunaris-agent id`): a
+    /// server's settings change cannot turn it on, allow an account or set
+    /// its password, whatever fields it adds, and is not told the password.
+    #[test]
+    fn a_server_cannot_turn_on_or_read_id_access() {
+        let (dir, path) = temp_config("id", &base(true));
+        let mut change = serde_json::to_value(SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(false), ..Default::default() } }).unwrap();
+        let at = ["/change", "/payload/change", "/Change/change"].into_iter().find(|p| change.pointer(p).is_some()).unwrap_or_else(|| panic!("the change's fields in {change}"));
+        let fields = change.pointer_mut(at).unwrap();
+        let fields = fields.as_object_mut().unwrap();
+        for (name, value) in [
+            ("id_access_enabled", serde_json::json!(true)),
+            ("id_access_any_account", serde_json::json!(true)),
+            ("id_access_accounts", serde_json::json!(["aaaaaaaaaaaaaaaa"])),
+            ("id_access_password", serde_json::json!("chosen-by-the-server")),
+            ("id_access_hub", serde_json::json!("ws://evil.example")),
+        ] {
+            fields.insert(name.into(), value);
+        }
+        let request: SettingsRequest = serde_json::from_value(change).unwrap();
+        assert!(unpack(reply("r".into(), &request, None, &Channel::server(), &path)).2.is_none());
+        let after = crate::pairing::load_config(&path).unwrap();
+        assert!(!after.allow_clipboard, "the change itself was made");
+        assert!(!after.id_access_enabled && !after.id_access_any_account && after.id_access_accounts.is_empty());
+        assert!(after.id_access_password.is_empty() && after.id_access_hub.is_empty());
+
+        // On, with a password: neither the settings nor "show password" tell it.
+        let mut on = after.clone();
+        crate::id_access::ensure_ready(&mut on);
+        on.id_access_enabled = true;
+        crate::pairing::save_config(&on, &path).unwrap();
+        for request in [SettingsRequest::Get, SettingsRequest::ShowPassword] {
+            let message = reply("r".into(), &request, None, &Channel::server(), &path);
+            let text = serde_json::to_string(&message).unwrap();
+            assert!(!text.contains(&on.id_access_password), "{text}");
+            assert!(!text.contains(&on.id_access_key));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -62,6 +62,13 @@ pub fn people_json() -> Option<String> {
     PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| serde_json::to_string(p).ok())
 }
 
+/// Someone is connected through ID access (Lunadesk): their connection ids
+/// begin with `id-` (agent/src/id_access.rs). The frame round the screens
+/// (qt_app.cpp) is shown while one is.
+pub fn id_session_open() -> bool {
+    PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.iter().any(|v| v.id.starts_with("id-")))
+}
+
 /// The person here disconnects the session of connection `id` (only one
 /// the agent listed, of an agent that takes it).
 pub fn disconnect(id: &str) {
@@ -222,9 +229,16 @@ mod tests {
         let bob = Viewer { id: "c2".into(), name: "bob".into(), since: 1_765_000_000 };
         on_viewers(Viewers { names: vec!["bob".into()], people: Some(vec![bob]) });
         assert_eq!(people_json().as_deref(), Some(r#"[{"id":"c2","name":"bob","since":1765000000}]"#));
+        assert!(!id_session_open());
         disconnect("c9");
         disconnect("c2");
         assert_eq!(rx.recv().await, Some(HelperRequest::Disconnect("c2".into())));
+        // Someone through ID access: the frame round the screens.
+        let by_id = Viewer { id: "id-0f3c".into(), name: "Lunadesk ID: account abcd… at 192.0.2.1".into(), since: 1_765_000_001 };
+        on_viewers(Viewers { names: vec![by_id.name.clone()], people: Some(vec![by_id]) });
+        assert!(id_session_open());
+        on_viewers(Viewers::default());
+        assert!(!id_session_open());
         assert!(chat_available());
         assert_eq!(take_chat_json(), None);
         on_chat(ChatEntry { id: "m1".into(), text: "hi".into(), from: "alice".into(), sent_at: 3, ..Default::default() });

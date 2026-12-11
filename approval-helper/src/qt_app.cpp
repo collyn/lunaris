@@ -43,6 +43,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QScreen>
 #include <QWidget>
 #include <cstddef>
 #include <cstdlib>
@@ -71,6 +72,7 @@ void lunaris_helper_string_free(char *s);
 void lunaris_helper_chat_send(const char *text, const char *file_path);
 char *lunaris_helper_viewers();
 char *lunaris_helper_people();
+bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
 }
 
@@ -397,6 +399,55 @@ void update_tray_icon(bool watched) {
     g_tray->setIcon(icons[wanted]);
 }
 
+// While someone is connected through ID access (Lunadesk), a frame round
+// every screen, on top of the other windows and not taking any click: what
+// the person here sees at a glance, and what the viewer sees in the picture
+// too. Four thin windows per screen, not one over the whole screen (that
+// one would be taken for a full-screen program). Not on Wayland, where a
+// program cannot keep a window over the others where it wants it: there the
+// tray's icon and notice say it.
+class EdgeWindow : public QWidget {
+public:
+    EdgeWindow()
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowTransparentForInput |
+                               Qt::WindowDoesNotAcceptFocus | Qt::X11BypassWindowManagerHint) {
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        QPalette pal = palette();
+        pal.setColor(QPalette::Window, QColor(255, 122, 0));
+        setPalette(pal);
+        setAutoFillBackground(true);
+        setWindowTitle(QStringLiteral("Lunaris: someone is connected through Lunadesk ID"));
+    }
+};
+
+void show_id_frame(bool on) {
+    static QList<EdgeWindow *> edges;
+    static bool shown = false;
+    if (QGuiApplication::platformName() == QLatin1String("wayland"))
+        return;
+    if (on == shown && (!on || edges.size() == 4 * QGuiApplication::screens().size()))
+        return;
+    qDeleteAll(edges);
+    edges.clear();
+    shown = on;
+    if (!on)
+        return;
+    const int w = 4;
+    for (QScreen *screen : QGuiApplication::screens()) {
+        const QRect r = screen->geometry();
+        const QRect sides[4] = {QRect(r.left(), r.top(), r.width(), w), QRect(r.left(), r.bottom() - w + 1, r.width(), w),
+                                QRect(r.left(), r.top(), w, r.height()), QRect(r.right() - w + 1, r.top(), w, r.height())};
+        for (const QRect &side : sides) {
+            auto *edge = new EdgeWindow();
+            edge->setGeometry(side);
+            edge->show();
+            edge->raise();
+            edges.append(edge);
+        }
+    }
+}
+
 // Who is connected to this computer now, one name per session (an empty
 // name: not known); empty while nobody is.
 QStringList viewers_now(bool *anyone) {
@@ -641,6 +692,7 @@ void create_tray() {
         const QStringList names = viewers_now(&watched);
         watched = watched && connected;
         update_tray_icon(watched);
+        show_id_frame(watched && lunaris_helper_id_session());
         if (g_tray->isVisible() != g_primary)
             g_tray->setVisible(g_primary);
         if (!watched)

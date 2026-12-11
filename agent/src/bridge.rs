@@ -471,6 +471,16 @@ pub async fn setup_bridge_session(
     let (key_input_tx, mut key_input_rx) =
         tokio::sync::mpsc::unbounded_channel::<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>(
         );
+    // An ID viewer's input goes through ID access first: only the pointer,
+    // keys and typed text, and it keeps the session from ending as idle.
+    let (input_tx, key_input_tx) = if id_viewer {
+        (
+            crate::id_access::filter_input(client_id.clone(), input_tx),
+            crate::id_access::filter_input(client_id.clone(), key_input_tx),
+        )
+    } else {
+        (input_tx, key_input_tx)
+    };
 
     // No size asked (the viewer's "Native"): the size of the display shown,
     // else 1080p as before.
