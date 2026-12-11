@@ -945,6 +945,11 @@ pub async fn setup_bridge_session(
     let pipeline_cmd_tx_for_pli = pipeline_cmd_tx_shared.clone();
 
     let video_track_for_rtcp = video_track.clone();
+    // Video bytes this session has sent (the RTP writer counts them): the
+    // REMB handling below compares the rate really sent with the client's
+    // estimate, to tell a congested path from a still screen.
+    let video_bytes_sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let video_bytes_for_remb = video_bytes_sent.clone();
     // The client's RTCP about the video stream (PLI, FIR, NACK, REMB), which
     // 0.17 returned from `RTCRtpSender::read`, arrives as track events (see
     // rtcp_forward.rs).
@@ -953,6 +958,8 @@ pub async fn setup_bridge_session(
         let mut last_bitrate_change = Instant::now();
         let remb_started = Instant::now();
         let mut low_remb_samples: u32 = 0;
+        let mut remb_bytes_seen: u64 = 0;
+        let mut remb_seen_at = Instant::now();
         // PLI debounce: only generate one IDR per second from PLI requests.
         // Without debouncing, on slow networks (low REMB), PLI every 200ms causes
         // 5 large IDR floods/sec, saturating the network and making REMB unable to climb.
@@ -1026,8 +1033,19 @@ pub async fn setup_bridge_session(
                     // REMB drop too low during window dragging, causing visible lag.
                     let bitrate_floor = stream_bitrate
                         .min((stream_bitrate / 2).max(realtime_floor).max(2_000));
-                    let clamped_bitrate_kbps = estimated_bitrate_kbps.clamp(bitrate_floor, stream_bitrate);
                     let now = Instant::now();
+                    // What was really sent since the last REMB.
+                    let bytes = video_bytes_for_remb.load(std::sync::atomic::Ordering::Relaxed);
+                    let secs = now.duration_since(remb_seen_at).as_secs_f64();
+                    let sent_kbps = if secs >= 0.2 {
+                        ((bytes.saturating_sub(remb_bytes_seen)) as f64 * 8.0 / 1000.0 / secs) as u32
+                    } else {
+                        0
+                    };
+                    remb_bytes_seen = bytes;
+                    remb_seen_at = now;
+                    let (clamped_bitrate_kbps, congested) =
+                        remb_target(estimated_bitrate_kbps, sent_kbps, bitrate_floor, stream_bitrate, last_bitrate_kbps);
                     if now.duration_since(remb_started) < Duration::from_secs(5)
                         && estimated_bitrate_kbps < bitrate_floor
                     {
@@ -1037,7 +1055,10 @@ pub async fn setup_bridge_session(
                         );
                         continue;
                     }
-                    if clamped_bitrate_kbps < last_bitrate_kbps
+                    // A congested path is followed at once: every second at
+                    // the old rate adds to the queue the client waits on.
+                    if !congested
+                        && clamped_bitrate_kbps < last_bitrate_kbps
                         && clamped_bitrate_kbps < stream_bitrate.saturating_mul(2) / 3
                     {
                         low_remb_samples += 1;
@@ -1060,8 +1081,9 @@ pub async fn setup_bridge_session(
                         && now.duration_since(last_bitrate_change).as_millis() >= 1000
                     {
                         info!(
-                            "REMB bitrate change: {} kbps -> {} kbps (estimated={} kbps, floor={}, max={})",
-                            last_bitrate_kbps, clamped_bitrate_kbps, estimated_bitrate_kbps, bitrate_floor, stream_bitrate
+                            "REMB bitrate change: {} kbps -> {} kbps (estimated={} kbps, sent={} kbps, floor={}, max={}{})",
+                            last_bitrate_kbps, clamped_bitrate_kbps, estimated_bitrate_kbps, sent_kbps, bitrate_floor, stream_bitrate,
+                            if congested { ", congested" } else { "" }
                         );
                         if let Some(ref cmd_tx) = *pipeline_cmd_tx_for_pli.lock().unwrap() {
                             let _ = cmd_tx.try_send(lunaris_media::pipeline::PipelineCommand::SetBitrate(clamped_bitrate_kbps));
@@ -1795,6 +1817,7 @@ pub async fn setup_bridge_session(
                     }
                     packet.header.sequence_number = seq;
                     seq = seq.wrapping_add(1);
+                    video_bytes_sent.fetch_add(packet.payload.len() as u64 + 12, std::sync::atomic::Ordering::Relaxed);
                     let write_started = Instant::now();
                     if let Err(e) = video_track_clone
                         .write_rtp_with_extensions(packet, &extensions)
@@ -2104,6 +2127,69 @@ const WEBTRANSPORT_MAX_TRACKED: usize = 1024;
 
 /// A random per-session secret, 32 bytes as hex, from the OS random source
 /// (through rustls' ring provider, which wtransport already uses).
+/// The lowest bitrate a congested path is followed down to (kbps).
+const CONGESTED_FLOOR_KBPS: u32 = 3_000;
+
+/// The encoder bitrate for a REMB from the client (kbps), and whether the path
+/// is congested.
+///
+/// Chrome's estimate is also low while the screen is still (it is bounded by
+/// what arrives), so an estimate under `floor` is normally not followed: the
+/// bitrate stays at the floor, or where a congestion left it. But when this
+/// session really sent well over the estimate, the path cannot carry it:
+/// keeping the floor then grows the queue the client waits on (frames late,
+/// the picture stalls while a window is dragged over a slow tunnel,
+/// 2026-12-11), so the estimate is followed, down to `CONGESTED_FLOOR_KBPS`.
+fn remb_target(estimated: u32, sent: u32, floor: u32, max: u32, last: u32) -> (u32, bool) {
+    if estimated >= floor {
+        return (estimated.clamp(floor, max), false);
+    }
+    let congested = sent >= 2_000 && sent >= estimated.saturating_mul(3) / 2;
+    if congested {
+        return (estimated.clamp(CONGESTED_FLOOR_KBPS.min(max), max), true);
+    }
+    // A still screen: up to the floor, but not back up from a congestion
+    // (that is for the estimate to say when the path carries more).
+    (last.clamp(CONGESTED_FLOOR_KBPS.min(max), floor.max(CONGESTED_FLOOR_KBPS).min(max)), false)
+}
+
+#[cfg(test)]
+mod remb_target_tests {
+    use super::remb_target;
+
+    #[test]
+    fn an_estimate_over_the_floor_is_followed_up_to_the_maximum() {
+        assert_eq!(remb_target(15_000, 15_000, 12_000, 20_000, 20_000), (15_000, false));
+        assert_eq!(remb_target(25_000, 15_000, 12_000, 20_000, 15_000), (20_000, false));
+    }
+
+    #[test]
+    fn a_still_screen_keeps_the_floor() {
+        // Chrome says 400 kbps while little is sent: not a congestion.
+        assert_eq!(remb_target(400, 300, 12_000, 20_000, 20_000), (12_000, false));
+        assert_eq!(remb_target(400, 300, 12_000, 20_000, 12_000), (12_000, false));
+    }
+
+    #[test]
+    fn a_congested_path_is_followed_below_the_floor() {
+        // 12 Mbit/s sent, the client says 3.2 can pass.
+        assert_eq!(remb_target(3_200, 12_000, 12_000, 20_000, 12_000), (3_200, true));
+        // Never under the congestion floor.
+        assert_eq!(remb_target(500, 12_000, 12_000, 20_000, 12_000), (3_000, true));
+    }
+
+    #[test]
+    fn a_still_screen_after_a_congestion_does_not_raise_it_again() {
+        assert_eq!(remb_target(400, 300, 12_000, 20_000, 3_200), (3_200, false));
+    }
+
+    #[test]
+    fn a_small_maximum_is_kept() {
+        assert_eq!(remb_target(500, 2_500, 2_000, 2_000, 2_000), (2_000, true));
+        assert_eq!(remb_target(1_000, 2_500, 2_000, 2_000, 2_000), (2_000, true));
+    }
+}
+
 fn new_webtransport_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     wtransport::tls::rustls::crypto::ring::default_provider()
