@@ -22,6 +22,12 @@ let lang: Lang = readLang();
 
 export const getLang = (): Lang => lang;
 
+/** The language of a page that embeds the stream (the ID viewer of
+ *  Lunadesk): set before anything is shown, not saved. */
+export const setPageLang = (next: Lang) => {
+  lang = next;
+};
+
 /** Saves the language and reloads the page so every text follows. */
 export const setLang = (next: Lang) => {
   try { localStorage.setItem('lunaris_lang', next); } catch { /* private mode */ }

@@ -24,6 +24,7 @@ import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } fro
 import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
 import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
 import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, comboStrokes, escapeCanBeKept, keyboardLockFor, readSystemKeys, secureAddress, tapsUnderMeta, vkOfCode } from '../keyboard';
+import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
@@ -187,6 +188,16 @@ interface StreamPlayerProps {
   isAdmin?: boolean;
   /** A guest who may only watch: no keys to send. */
   viewOnly?: boolean;
+  /** The signaling goes through this instead of the server's /ws/client
+   *  (ID access, idChannel.ts: a channel sealed between the page and the
+   *  computer). */
+  signaling?: () => SignalingSocket;
+  /** A session by the computer's ID (IdStream.tsx): only the picture, sound,
+   *  mouse, keys and text clipboard; no files, chat, restart, WebTransport,
+   *  relay or capabilities before the session. */
+  idSession?: boolean;
+  /** Added to the message when the connection to the computer fails. */
+  failureNote?: string;
 }
 
 /**
@@ -241,10 +252,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   guest,
   isAdmin,
   viewOnly,
+  signaling,
+  idSession,
+  failureNote,
 }) => {
   // The files of what is shown can be offered (a computer of another type
   // only when its connector has files).
-  const filesOffered = sourceFiles !== false;
+  const filesOffered = sourceFiles !== false && !idSession;
+  /** A failure's message, with what the page adds to it. */
+  const withFailureNote = (message: string) => (failureNote ? `${message} ${failureNote}` : message);
   const videoRef = useRef<HTMLVideoElement | HTMLCanvasElement>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -424,7 +440,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
     return Number(val);
   });
-  const [activeInputProtocol, setActiveInputProtocol] = useState<string>(() => localStorage.getItem('lunaris_input_protocol') || 'webrtc');
+  const [activeInputProtocol, setActiveInputProtocol] = useState<string>(() => (idSession ? 'webrtc' : localStorage.getItem('lunaris_input_protocol') || 'webrtc'));
 
   const [draftResolution, setDraftResolution] = useState<string>(activeResolution);
   const [draftFps, setDraftFps] = useState<number>(activeFps);
@@ -475,7 +491,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [sourceRestart, setSourceRestart] = useState(0);
   // Which way the picture travels (Stream settings → Network); a change
   // connects again (in the effect's dependencies below).
-  const [connectionPathPref, setConnectionPathPref] = useState<ConnectionPath>(readConnectionPath);
+  const [connectionPathPref, setConnectionPathPref] = useState<ConnectionPath>(() => (idSession ? 'auto' : readConnectionPath()));
   const connectionPathRef = useRef<ConnectionPath>(connectionPathPref);
   connectionPathRef.current = connectionPathPref;
   const sourceRestartsRef = useRef(0);
@@ -527,7 +543,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         r.deadline = null;
         if (pcRef.current?.connectionState === 'connected') return;
         if (!tryReconnect('no answer')) {
-          setErrorMsg(t('Could not connect again to the remote computer.'));
+          setErrorMsg(withFailureNote(t('Could not connect again to the remote computer.')));
           setStatus("Error");
         }
       }, CONNECT_TIMEOUT_MS);
@@ -927,7 +943,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // The chat of the computer's sessions (ChatPanel.tsx): its lines come and
   // go on the stream's own connection. Not for a source of the host (a
   // computer it shows through a connector): the chat is the host's.
-  const chatOffered = !sourceId;
+  const chatOffered = !sourceId && !idSession;
   const [chatOpen, setChatOpen] = useState(false);
   const chatOpenRef = useRef(false);
   chatOpenRef.current = chatOpen;
@@ -1681,7 +1697,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     const wsUrl = `${protocol}//${host}/ws/client?token=${encodeURIComponent(token)}`;
     
     addLog(`Connecting to signaling server...`);
-    const ws = new WebSocket(wsUrl);
+    const ws = signaling ? (signaling() as unknown as WebSocket) : new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -1944,7 +1960,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
   // Fetch display/encoder capabilities from agent when host is selected (before stream starts)
   useEffect(() => {
-    if (!hostId || !token || status === 'Streaming') return;
+    if (!hostId || !token || status === 'Streaming' || signaling) return;
 
     const protocol = getBackendProtocol().ws;
     const host = getBackendHost();
@@ -2730,7 +2746,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       const r = reconnectRef.current;
       const lost = (why: string, message: string) => {
         if (!tryReconnect(why)) {
-          setErrorMsg(message);
+          setErrorMsg(withFailureNote(message));
           setStatus("Error");
         }
       };
@@ -3436,6 +3452,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     setFileTransfer: (v) => { setFileTransfer(v); localStorage.setItem('lunaris_file_transfer', String(v)); },
     connectionPath: connectionPathPref,
     setConnectionPath: (p) => {
+      // No relay for an ID session: its path stays automatic (STUN only).
+      if (idSession) return;
       saveConnectionPath(p);
       if (p !== connectionPathPref) {
         setConnectionPathPref(p);
@@ -3521,7 +3539,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       // Update active values to trigger reconnect
       setActiveResolution(draftResolution);
       setActiveCodec(draftCodec);
-      setActiveInputProtocol(draftInputProtocol);
+      // An ID session has no WebTransport (the agent sends it no port).
+      if (!idSession) setActiveInputProtocol(draftInputProtocol);
       setUseCanvasRenderer(draftUseCanvasRenderer);
       setActiveEncoder(draftEncoder);
       setActiveDisplay(draftDisplay);
@@ -3569,6 +3588,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       setMouseQueueLimit(numValue);
       setDraftMouseQueueLimit(numValue);
     } else if (key === 'inputProtocol') {
+      if (idSession) return;
       localStorage.setItem('lunaris_input_protocol', value);
       setActiveInputProtocol(value);
       setDraftInputProtocol(value);
@@ -4918,7 +4938,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 choices: CHROMAS.map((c) => ({ value: c.value, label: c.label, small: c.value === '444' ? t('4:4:4 keeps coloured text sharp. H.264 only; the remote computer needs an NVIDIA GPU (on Linux also the CPU can do it). Otherwise it sends 4:2:0.') : undefined })),
                 pick: (v) => updateSetting('chroma', v),
               },
-              ...(viewOnly ? [] : [{
+              ...(viewOnly || idSession ? [] : [{
                 id: 'path', title: t('Connection path'), current: connectionPathPref,
                 choices: CONNECTION_PATHS.map((c) => ({ value: c.value, label: t(c.label), small: t(c.hint) })),
                 pick: (v: string) => viewerSettings.setConnectionPath(v as ConnectionPath),
@@ -4930,14 +4950,14 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 choices: [0, 64, 256, 1024, 4096, 16384].map((q) => ({ value: String(q), label: q === 16384 ? '16 KB' : `${q} B` })),
                 pick: (v) => updateSetting('mouseQueueLimit', v),
               },
-              {
+              ...(idSession ? [] : [{
                 id: 'inputProtocol', title: t('Input protocol'), current: activeInputProtocol,
                 choices: [
                   { value: 'webrtc', label: 'WebRTC' },
                   { value: 'webtransport', label: 'WebTransport', disabled: typeof (window as any).WebTransport === 'undefined' },
                 ],
-                pick: (v) => updateSetting('inputProtocol', v),
-              },
+                pick: (v: string) => updateSetting('inputProtocol', v),
+              }]),
             ]}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
