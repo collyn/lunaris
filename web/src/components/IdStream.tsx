@@ -22,12 +22,14 @@ interface IdStreamProps {
   /** The viewer's own STUN/TURN servers (a relay of its own): used by this
    *  browser only, never sent to the computer or the hub. */
   iceServers?: HandedServer[];
+  /** The computer's system once it says (windows, linux, macos, …). */
+  onHostOs?: (os: string) => void;
 }
 
 /** A stream of a computer reached by its ID (ID access): the session's
  *  signaling goes in the sealed channel, and only what an ID session has is
  *  offered. */
-export function IdStream({ channel, id, name, failureNote, onEnd, iceServers }: IdStreamProps) {
+export function IdStream({ channel, id, name, failureNote, onEnd, iceServers, onHostOs }: IdStreamProps) {
   useEffect(() => channel.onClose(onEnd), [channel, onEnd]);
   return (
     <StreamPlayer
@@ -38,6 +40,7 @@ export function IdStream({ channel, id, name, failureNote, onEnd, iceServers }: 
       signaling={() => channel.socket()}
       idSession
       extraIceServers={iceServers}
+      onHostOs={onHostOs}
       failureNote={failureNote}
       onBack={() => channel.close()}
       onGiveUp={() => channel.fail()}

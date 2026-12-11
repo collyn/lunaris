@@ -199,6 +199,8 @@ interface StreamPlayerProps {
   /** STUN/TURN servers the page adds (an ID session's own relay, typed in
    *  Lunadesk's form): only this browser uses them, to reach the computer. */
   extraIceServers?: HandedServer[];
+  /** Told the computer's system once it says (windows, linux, macos, …). */
+  onHostOs?: (os: string) => void;
   /** Added to the message when the connection to the computer fails. */
   failureNote?: string;
   /** The stream failed and no try is left (status "Error"): an ID session
@@ -261,6 +263,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   signaling,
   idSession,
   extraIceServers,
+  onHostOs,
   failureNote,
   onGiveUp,
 }) => {
@@ -480,6 +483,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // For handlers made before the host said its system.
   const agentHostOsRef = useRef<string>('unknown');
   agentHostOsRef.current = agentHostOs;
+  const onHostOsRef = useRef(onHostOs);
+  onHostOsRef.current = onHostOs;
+  useEffect(() => {
+    if (agentHostOs !== 'unknown') onHostOsRef.current?.(agentHostOs);
+  }, [agentHostOs]);
   // The picture's size (EncoderStatus, else the size asked for) and what of
   // the decoded frame is cropped to show only it (shownPictureSize).
   const pictureSizeRef = useRef<{ width: number; height: number } | null>(null);

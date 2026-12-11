@@ -54,4 +54,6 @@ export declare const IdStream: FC<{
   onEnd: (why: string) => void;
   /** The viewer's own STUN/TURN servers (a relay of its own): this browser only. */
   iceServers?: IceServer[];
+  /** The computer's system once it says (windows, linux, macos, …). */
+  onHostOs?: (os: string) => void;
 }>;
