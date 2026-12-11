@@ -1225,8 +1225,12 @@ fn start_local_services(
     // ID access through the Lunadesk hub (id_access.rs): turned on and set
     // up only by `lunaris-agent id` (or the tray's window) on this
     // computer. Always started: while off it only looks at the config file
-    // every few seconds, so turning it on needs no restart.
-    tasks.push(tokio::spawn(id_access::run(hub.clone(), inbound_tx.clone())));
+    // every few seconds, so turning it on needs no restart. Not in unit
+    // tests: it reads the real user's config and would connect as this
+    // computer (id_access.rs tests it with a config of its own).
+    if !cfg!(test) {
+        tasks.push(tokio::spawn(id_access::run(hub.clone(), inbound_tx.clone())));
+    }
     LocalServices(tasks)
 }
 
