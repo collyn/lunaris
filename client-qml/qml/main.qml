@@ -1526,6 +1526,8 @@ ApplicationWindow {
     // A session of the host's whole screen was opened for the window gone
     // full screen (openFullRemote): once until it leaves full screen.
     property bool fullRemoteOpened: false
+    // Hidden while that session is open (fullRemoteWatch).
+    property bool hiddenForFullRemote: false
     property int visibilityBeforeHostFullscreen: Window.Windowed
     readonly property bool sessionUiShown: !appWindow || hostFullscreen
     // The close button asked the host's window to close; a second click
@@ -1645,7 +1647,8 @@ ApplicationWindow {
                 // The application's window closed by itself (a launcher's,
                 // which starts the program): its next window is asked for,
                 // for a while.
-                if (bridge.opensApp() && !window.closeAsked && !appFollow.running) {
+                // Its application exited as well: nothing to wait for.
+                if (bridge.opensApp() && !window.closeAsked && !appFollow.running && state.running !== false) {
                     console.log("App window closed by its application: waiting for its next window");
                     window.appWindowSized = false;
                     window.startingTries = 0;
@@ -1663,11 +1666,16 @@ ApplicationWindow {
             // Full screen on the host (a game): played in a session of that
             // whole screen, opened once, with all a screen session has
             // (pointer lock, system shortcuts, the game mouse); this window
-            // steps aside.
+            // hides until that session is closed (shown, it would draw the
+            // host's pointer a second time).
             if (state.fullscreen && state.monitor && !window.fullRemoteOpened) {
                 window.fullRemoteOpened = true;
                 bridge.openFullRemote(state.monitor.id, state.monitor.width, state.monitor.height);
-                window.showMinimized();
+                window.hiddenForFullRemote = true;
+                window.hide();
+                for (var p in window.openedPopups) {
+                    if (window.openedPopups[p]) window.openedPopups[p].hide();
+                }
             }
             if (!state.fullscreen) window.fullRemoteOpened = false;
             if (state.fullscreen && state.monitor) {
@@ -1722,6 +1730,8 @@ ApplicationWindow {
             property bool resizable: false
             property double resizedAt: 0
             property bool sizing: false
+            // Placed and shown once (setPictureSize).
+            property bool placed: false
             // The host's window draws its own frame and title bar.
             flags: (resizable ? Qt.Window : Qt.Dialog) | Qt.FramelessWindowHint
             color: "#000000"
@@ -1742,11 +1752,17 @@ ApplicationWindow {
                     minimumWidth = lw; maximumWidth = lw;
                     minimumHeight = lh; maximumHeight = lh;
                 }
-                if (first) {
+                if (first && !placed) {
                     // Where the host shows it, over the main window.
                     x = window.x + Math.max(0, (window.width - lw) / 2);
                     y = window.y + Math.max(0, (window.height - lh) / 2);
-                    transientParent = window;
+                    // A dialog goes with the main window (minimised with
+                    // it, kept above it); another window of the
+                    // application is a window of its own.
+                    if (!resizable) transientParent = window;
+                    placed = true;
+                    // Not while the session of the whole screen is open.
+                    if (window.hiddenForFullRemote) return;
                     visible = true;
                     requestActivate();
                 }
@@ -1771,7 +1787,8 @@ ApplicationWindow {
                 onTriggered: {
                     var dpr = Screen.devicePixelRatio || 1;
                     bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: popup.windowId,
-                        width: Math.round(popup.width * dpr), height: Math.round(popup.height * dpr) }));
+                        width: Math.round(popup.width * dpr), height: Math.round(popup.height * dpr),
+                        maximized: popup.visibility === Window.Maximized }));
                 }
             }
             onClosing: (close) => {
@@ -1849,6 +1866,8 @@ ApplicationWindow {
         onTriggered: if (window.pendingVideoSize) window.applyVideoSize(window.pendingVideoSize[0], window.pendingVideoSize[1])
     }
     // This window was resized (by hand, maximized): the host's follows.
+    property bool askedMaximized: false
+    onVisibilityChanged: if (appWindow && isStreamMode) resizeAsk.restart()
     Timer {
         id: resizeAsk
         interval: 150
@@ -1857,9 +1876,32 @@ ApplicationWindow {
                     || window.visibility === Window.FullScreen || window.visibility === Window.Minimized) return;
             var dpr = Screen.devicePixelRatio || 1;
             var w = Math.round(window.width * dpr), h = Math.round(window.height * dpr);
-            if (Math.abs(w - window.streamWidth) <= 2 && Math.abs(h - window.streamHeight) <= 2) return;
+            // Maximised here, maximised there (drawn as the host draws it).
+            var maximized = window.visibility === Window.Maximized;
+            if (maximized === window.askedMaximized
+                    && Math.abs(w - window.streamWidth) <= 2 && Math.abs(h - window.streamHeight) <= 2) return;
             window.resizeAskedAt = Date.now();
-            bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: window.appWindowId, width: w, height: h }));
+            window.askedMaximized = maximized;
+            bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: window.appWindowId, width: w, height: h, maximized: maximized }));
+        }
+    }
+    // The screen session opened for a full-screen window closed: this
+    // window is back.
+    Timer {
+        id: fullRemoteWatch
+        interval: 1000
+        repeat: true
+        running: window.hiddenForFullRemote
+        onTriggered: {
+            if (bridge.fullRemoteOpen()) return;
+            window.hiddenForFullRemote = false;
+            window.show();
+            for (var p in window.openedPopups) {
+                var w = window.openedPopups[p];
+                if (w && w.placed) w.show();
+            }
+            window.raise();
+            window.requestActivate();
         }
     }
     onWidthChanged: if (appWindow) resizeAsk.restart()

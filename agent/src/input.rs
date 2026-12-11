@@ -215,9 +215,10 @@ pub enum InboundPacket {
     /// `id`: which window of the session ("window:<hwnd>"; none: the
     /// session's own).
     FocusWindow { id: Option<String> },
-    /// `{"type":"resize_window","width":W,"height":H}`: the viewer's window
-    /// of a `window:<hwnd>` stream was resized; the window follows.
-    ResizeWindow { id: Option<String>, width: u32, height: u32 },
+    /// `{"type":"resize_window","width":W,"height":H,"maximized":bool}`:
+    /// the viewer's window of a `window:<hwnd>` stream was resized (or
+    /// maximised); the window follows.
+    ResizeWindow { id: Option<String>, width: u32, height: u32, maximized: bool },
     /// `{"type":"close_window"}`: the viewer's window was closed.
     CloseWindow { id: Option<String> },
     /// `{"type":"pointer_window","id":"window:<hwnd>"}`: the pointer is over
@@ -445,7 +446,8 @@ impl InboundPacket {
             "pointer_window" => return Some(Self::PointerWindow { id: id? }),
             "resize_window" => {
                 let size = |k: &str| json.get(k).and_then(|v| v.as_u64()).map(|v| v.min(16384) as u32);
-                return Some(Self::ResizeWindow { id, width: size("width")?, height: size("height")? });
+                let maximized = json.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false);
+                return Some(Self::ResizeWindow { id, width: size("width")?, height: size("height")?, maximized });
             }
             _ => {}
         }
@@ -510,7 +512,7 @@ mod tests {
         assert!(matches!(general(r#"{"type":"close_window"}"#), Some(InboundPacket::CloseWindow { id: None })));
         assert!(matches!(
             general(r#"{"type":"resize_window","width":800,"height":600}"#),
-            Some(InboundPacket::ResizeWindow { id: None, width: 800, height: 600 })
+            Some(InboundPacket::ResizeWindow { id: None, width: 800, height: 600, maximized: false })
         ));
         match general(r#"{"type":"pointer_window","id":"window:42"}"#) {
             Some(InboundPacket::PointerWindow { id }) => assert_eq!(id, "window:42"),

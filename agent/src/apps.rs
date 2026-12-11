@@ -290,6 +290,16 @@ pub fn window_closed(window: &str) {
     }
 }
 
+/// The application `window` was shown for still runs (a launcher that
+/// closed its window to start the program's: its next window may come).
+/// Not known: true.
+pub fn app_running(window: &str) -> bool {
+    let app = SHOWN_FOR.lock().unwrap().iter().find(|(w, _)| w == window).map(|(_, a)| *a);
+    let Some(app) = app.and_then(find) else { return true };
+    let programs = platform::running_programs();
+    programs.is_empty() || programs.iter().any(|p| app.owns_program(p))
+}
+
 /// Not started again within this of the last start.
 const RELAUNCH_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -312,6 +322,16 @@ pub fn launch(app: &AppEntry) -> Result<(), String> {
     result
 }
 
+/// Shows display id `window:<hwnd>` again when it is minimised: a
+/// minimised window draws nothing, its capture would stay black. True when
+/// it was.
+pub fn restore_if_minimized(display_id: &str) -> bool {
+    display_id
+        .strip_prefix("window:")
+        .and_then(|h| h.parse::<isize>().ok())
+        .is_some_and(platform::restore_if_minimized)
+}
+
 /// Brings display id `window:<hwnd>` to the front (keyboard input goes there).
 pub fn bring_to_front(display_id: &str) {
     if let Some(hwnd) = display_id.strip_prefix("window:").and_then(|h| h.parse::<isize>().ok()) {
@@ -325,8 +345,10 @@ pub fn bring_to_front(display_id: &str) {
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct WindowState {
     pub title: String,
+    /// The window, or another window of the application, covers its
+    /// monitor.
     pub fullscreen: bool,
-    /// The monitor the window covers when fullscreen: its display id and
+    /// The monitor that window covers when fullscreen: its display id and
     /// size (its viewer opens a session of the whole screen for it).
     pub monitor: Option<(String, u32, u32)>,
     /// The application's other windows (another window it opened, as
@@ -419,10 +441,11 @@ fn hit_name(code: i64) -> &'static str {
 }
 
 /// Gives the window a client area of `width` x `height` (the viewer's
-/// window was resized).
-pub fn resize(display_id: &str, width: u32, height: u32) {
+/// window was resized); `maximized`: maximised there, the window is
+/// maximised too (drawn as maximised: no border, its restore button).
+pub fn resize(display_id: &str, width: u32, height: u32, maximized: bool) {
     if let Some(h) = hwnd_of(display_id) {
-        platform::resize(h, width.clamp(64, 16384), height.clamp(64, 16384));
+        platform::resize(h, width.clamp(64, 16384), height.clamp(64, 16384), maximized);
     }
 }
 
@@ -471,6 +494,24 @@ mod platform {
         let map = std::sync::Arc::new(snapshot_parents());
         *cache = Some((std::time::Instant::now(), map.clone()));
         map
+    }
+
+    /// The file names of the programs running now.
+    pub fn running_programs() -> Vec<String> {
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        let mut names = Vec::new();
+        unsafe {
+            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return names };
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+            while ok {
+                let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+                names.push(String::from_utf16_lossy(&entry.szExeFile[..len]));
+                ok = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+        }
+        names
     }
 
     fn snapshot_parents() -> std::collections::HashMap<u32, u32> {
@@ -664,7 +705,7 @@ mod platform {
             })
             .collect();
 
-        let others = windows
+        let others: Vec<super::OtherWindow> = windows
             .into_iter()
             .map(|w| (w, None))
             .chain(dialogs.into_iter().map(|(w, o)| (w, Some(o))))
@@ -677,14 +718,21 @@ mod platform {
                         title: text_of(HWND(w as *mut _)),
                         width: (r - l) as u32,
                         height: (b - t) as u32,
-                        fullscreen: false,
+                        fullscreen: owner.is_none() && fullscreen_monitor_rect(w).is_some(),
                         focused: w == foreground,
                     },
                     owner: owner.map(|o| format!("window:{o}")),
                 })
             })
             .collect();
-        let rect = fullscreen_monitor_rect(hwnd);
+        // The window, or another window of the application (the game a
+        // launcher started) covers its screen.
+        let rect = fullscreen_monitor_rect(hwnd).or_else(|| {
+            others
+                .iter()
+                .filter(|o| o.info.fullscreen)
+                .find_map(|o| super::hwnd_of(&o.info.id).and_then(fullscreen_monitor_rect))
+        });
         let monitor = rect.and_then(|r| Some((monitor_display(r)?, (r.2 - r.0) as u32, (r.3 - r.1) as u32)));
         Some(super::WindowState { title, fullscreen: rect.is_some(), monitor, others })
     }
@@ -723,12 +771,15 @@ mod platform {
         }
     }
 
-    pub fn resize(hwnd: isize, width: u32, height: u32) {
+    pub fn resize(hwnd: isize, width: u32, height: u32, maximized: bool) {
         use windows::Win32::Foundation::RECT;
         let h = HWND(hwnd as *mut _);
         unsafe {
-            if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            if IsIconic(h).as_bool() || (!maximized && IsZoomed(h).as_bool()) {
                 let _ = ShowWindow(h, SW_RESTORE);
+            }
+            if maximized && !IsZoomed(h).as_bool() {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
             }
             let mut outer = RECT::default();
             if GetWindowRect(h, &mut outer).is_err() {
@@ -857,6 +908,17 @@ mod platform {
         unsafe {
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, Default::default(), Default::default());
         }
+    }
+
+    pub fn restore_if_minimized(hwnd: isize) -> bool {
+        let h = HWND(hwnd as *mut _);
+        unsafe {
+            if !IsIconic(h).as_bool() {
+                return false;
+            }
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        true
     }
 
     pub fn bring_to_front(hwnd: isize) {
@@ -1025,11 +1087,19 @@ mod platform {
 
     pub fn bring_to_front(_hwnd: isize) {}
 
+    pub fn restore_if_minimized(_hwnd: isize) -> bool {
+        false
+    }
+
+    pub fn running_programs() -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn window_state(_hwnd: isize) -> Option<super::WindowState> {
         None
     }
 
-    pub fn resize(_hwnd: isize, _width: u32, _height: u32) {}
+    pub fn resize(_hwnd: isize, _width: u32, _height: u32, _maximized: bool) {}
 
     pub fn close(_hwnd: isize) {}
 
