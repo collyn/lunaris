@@ -41,5 +41,10 @@ void manage_relaunch();
 // Who is connected (JSON, "" while not known) and disconnecting one.
 QString manage_people();
 void manage_disconnect(const QString &id);
+// ID access: its state (JSON, "" while not known), changing it, copying.
+void manage_id_ask(bool password);
+QString manage_id_state();
+QString manage_id(const QString &action, const QString &value);
+void manage_copy(const QString &text);
 
 #endif

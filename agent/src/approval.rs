@@ -267,6 +267,7 @@ impl approval_channel::Answerer for HelperQuestions {
             chat: true,
             viewers: true,
             joined: Some(JOINED.load(std::sync::atomic::Ordering::SeqCst)),
+            id_access: true,
         }
     }
     fn chat_attach(&self, sink: Box<dyn Fn(approval_channel::ChatEntry) + Send + Sync>) -> u64 {
@@ -283,6 +284,9 @@ impl approval_channel::Answerer for HelperQuestions {
     }
     fn disconnect(&self, id: &str) {
         crate::viewers::disconnect(id)
+    }
+    fn id_state(&self, password: bool) -> Option<approval_channel::IdState> {
+        crate::id_access::helper_state(crate::pairing::config_path(), password)
     }
     fn viewers_detach(&self, token: u64) {
         crate::viewers::detach(token)

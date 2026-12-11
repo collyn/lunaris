@@ -92,7 +92,46 @@ Window {
         "Check for updates": "Kiểm tra cập nhật",
         "Checking…": "Đang kiểm tra…",
         "Lunaris Agent %1 is available": "Đã có Lunaris Agent %1",
-        "Open \"Manage Lunaris Agent\" from this icon to update.": "Mở \"Quản lý Lunaris Agent\" từ biểu tượng này để cập nhật."
+        "Open \"Manage Lunaris Agent\" from this icon to update.": "Mở \"Quản lý Lunaris Agent\" từ biểu tượng này để cập nhật.",
+        "Remote by ID": "Remote bằng ID",
+        "Let Lunadesk accounts you allow control this computer with its ID and password, from lunadesk.net, without a Lunaris server.": "Cho phép tài khoản Lunadesk bạn cấp quyền điều khiển máy này bằng ID và mật khẩu, ngay trên lunadesk.net, không cần máy chủ Lunaris.",
+        "It may not connect when either computer is behind a strict NAT (there is no relay).": "Có thể không kết nối được khi một trong hai máy nằm sau NAT chặt (không có máy chuyển tiếp).",
+        "ID": "ID",
+        "Copy": "Sao chép",
+        "Copied": "Đã sao chép",
+        "Show": "Hiện",
+        "Hide": "Ẩn",
+        "New password": "Mật khẩu mới",
+        "Choose…": "Tự đặt…",
+        "Generated": "Tự sinh",
+        "Chosen by you": "Do bạn đặt",
+        "At least 12 characters (spaces do not count) and hard to guess; not the ID, the computer's name or your name.": "Ít nhất 12 ký tự (không tính dấu cách) và khó đoán; không chứa ID, tên máy hay tên của bạn.",
+        "the password needs at least 12 characters (spaces do not count)": "Mật khẩu cần ít nhất 12 ký tự (không tính dấu cách).",
+        "the password may have at most 128 characters": "Mật khẩu dài tối đa 128 ký tự.",
+        "the password must not contain this computer's ID": "Mật khẩu không được chứa ID của máy này.",
+        "the password must not contain the computer's or the user's name": "Mật khẩu không được chứa tên máy hay tên người dùng.",
+        "the ID password must differ from the direct-access password": "Mật khẩu ID phải khác mật khẩu truy cập trực tiếp.",
+        "the password is too easy to guess: use a longer one, or `random`": "Mật khẩu quá dễ đoán: hãy dùng mật khẩu dài hơn, hoặc bấm \"Mật khẩu mới\".",
+        "Save": "Lưu",
+        "The old password stops working at once. Make a new one?": "Mật khẩu cũ hết hiệu lực ngay. Tạo mật khẩu mới?",
+        "Make it": "Tạo",
+        "Who may connect": "Ai được kết nối",
+        "No account may connect yet. Allow your Lunadesk account: the link opens in your browser, where you are signed in to Lunadesk.": "Chưa tài khoản nào được kết nối. Hãy cho phép tài khoản Lunadesk của bạn: link sẽ mở trong trình duyệt, nơi bạn đã đăng nhập Lunadesk.",
+        "Any signed-in Lunadesk account that knows the password may connect: only the password protects this computer.": "Mọi tài khoản Lunadesk đã đăng nhập mà biết mật khẩu đều kết nối được: chỉ có mật khẩu bảo vệ máy này.",
+        "Allow my Lunadesk account": "Cho phép tài khoản Lunadesk của tôi",
+        "Allow another account": "Cho phép thêm tài khoản",
+        "Account %1": "Tài khoản %1",
+        "Remove": "Gỡ",
+        "Remove now": "Gỡ ngay",
+        "The link opened in your browser. Confirm there within 10 minutes, signed in to the Lunadesk account that may connect.": "Link đã mở trong trình duyệt. Hãy xác nhận ở đó trong 10 phút, khi đang đăng nhập tài khoản Lunadesk được phép kết nối.",
+        "Clipboard text": "Văn bản clipboard",
+        "Copy and paste text between the two computers (from the next session).": "Sao chép và dán văn bản giữa hai máy (từ phiên sau).",
+        "ID access is on.": "Đã bật remote bằng ID.",
+        "ID access is off. Open sessions end within seconds.": "Đã tắt remote bằng ID. Các phiên đang mở sẽ kết thúc sau vài giây.",
+        "The new password is in effect.": "Mật khẩu mới đã có hiệu lực.",
+        "The account was removed. Its open session, if any, ends within seconds.": "Đã gỡ tài khoản. Phiên đang mở của tài khoản đó (nếu có) sẽ kết thúc sau vài giây.",
+        "The agent does not say its ID here. Update the agent, or run `lunaris-agent id status` as administrator.": "Agent không cho biết ID ở đây. Hãy cập nhật agent, hoặc chạy `lunaris-agent id status` với quyền quản trị.",
+        "Changes ask for an administrator.": "Mỗi thay đổi cần quyền quản trị."
     })
     function t(text) { return (vi && viText[text] !== undefined) ? viText[text] : text }
 
@@ -149,6 +188,61 @@ Window {
     Timer { interval: win.visible ? 1500 : 60000; repeat: true; running: true; triggeredOnStart: false; onTriggered: win.readUpdate() }
     Timer { id: relaunch; interval: 4000; onTriggered: agentBridge.relaunch() }
 
+    // ---- ID access (agents that say it; none: null) ----
+    property var idInfo: null
+    property int idReads: 0                // looked at since the agent came
+    property bool showPassword: false
+    property string idPassword: ""         // only while shown
+    property bool copyWanted: false        // copy the password once it comes
+    property bool choosing: false
+    property bool confirmNewPassword: false
+    property string confirmForget: ""
+    property string copiedWhat: ""
+    readonly property bool idOn: idInfo !== null && idInfo.enabled === true
+    function groupId(id) { return (id || "").replace(/(\d{3})(?=\d)/g, "$1 ") }
+    function readId() {
+        var text = agentBridge.idState();
+        if (text !== "") {
+            try {
+                var st = JSON.parse(text);
+                if (st.password !== undefined) {
+                    if (copyWanted) { agentBridge.copyText(st.password); copyWanted = false; copied("password") }
+                    if (showPassword) idPassword = st.password;
+                    delete st.password;
+                }
+                idInfo = st;
+            } catch (e) {}
+        }
+        if (!showPassword) idPassword = "";
+        agentBridge.idAsk(showPassword || copyWanted);
+        idReads++;
+    }
+    function copied(what) { copiedWhat = what; copiedEnd.restart() }
+    Timer { id: copiedEnd; interval: 2000; onTriggered: win.copiedWhat = "" }
+    // Quickly at first (the answer comes a moment after the question), then
+    // every two seconds while the window is open.
+    Timer { id: idTimer; interval: 2000; repeat: true; running: win.visible && win.running; triggeredOnStart: true
+        onTriggered: win.readId() }
+    function idSoon() { idQuick.count = 0; idQuick.restart() }
+    Timer { id: idQuick; interval: 300; repeat: true; property int count: 0
+        onTriggered: { win.readId(); if (++count >= 4) stop() } }
+    onVisibleChanged: if (!visible) { idSaid = ""; showPassword = false; idPassword = ""; choosing = false; confirmNewPassword = false; confirmForget = "" }
+    // What came of the last change, said in the card itself (the window's
+    // message is at its top, out of sight from here).
+    property string idSaid: ""
+    property bool idSaidBad: false
+    // The agent's own words come with "error: " in front, in English.
+    function idSay(text, bad) { idSaid = t(text.replace(/^error: /, "")); idSaidBad = bad === true }
+    function idChange(action, value, doneText) {
+        idSay("");
+        later(function () {
+            var why = agentBridge.idChange(action, value || "");
+            if (why !== "") idSay(why, true);
+            else idSay(doneText || "", false);
+            idSoon();
+        });
+    }
+
     // ---- Who is connected now (agents from 0.9.8 say it; none: null) ----
     property var people: null
     property string peopleText: ""
@@ -200,6 +294,7 @@ Window {
 
     function open() {
         refresh();
+        idSoon();
         readUpdate();
         confirmLeave = false;
         show(); raise(); requestActivate();
@@ -298,6 +393,23 @@ Window {
             color: btn.kind === "primary" ? Theme.textOnAccent : btn.kind === "danger" ? Theme.danger : Theme.textStrong }
         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; enabled: btn.on
             cursorShape: Qt.PointingHandCursor; onClicked: btn.clicked() }
+    }
+    // The web page's switch.
+    component Toggle: Rectangle {
+        id: sw
+        property bool checked: false
+        property bool known: true
+        signal flipped()
+        implicitWidth: 40; implicitHeight: 22; radius: 11
+        opacity: known && !win.busy ? 1 : 0.5
+        color: checked ? Theme.accent : Theme.surface3
+        border.width: 1
+        border.color: checked ? Theme.accent : Theme.borderStrong
+        activeFocusOnTab: true
+        Keys.onSpacePressed: if (known && !win.busy) flipped()
+        Rectangle { width: 16; height: 16; radius: 8; y: 3; x: sw.checked ? 21 : 3; color: "#ffffff"
+            Behavior on x { NumberAnimation { duration: 120 } } }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (sw.known && !win.busy) sw.flipped() }
     }
     component Field: ColumnLayout {
         property alias text: input.text
@@ -597,6 +709,148 @@ Window {
                             } }
                     }
                 }
+            }
+
+            // Remote by ID (Lunadesk): the ID and password to give, who may
+            // connect, and the switches.
+            Card {
+                // Not said by the agent after a few questions: an older one.
+                visible: win.running && (win.idInfo !== null || win.idReads >= 4)
+                RowLayout { Layout.fillWidth: true; spacing: 12
+                    Heading { text: win.t("Remote by ID"); Layout.fillWidth: true }
+                    Toggle { visible: win.idInfo !== null; checked: win.idOn
+                        onFlipped: win.idChange(win.idOn ? "off" : "on", "",
+                            win.idOn ? win.t("ID access is off. Open sessions end within seconds.") : win.t("ID access is on.")) }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: win.idSaid !== ""
+                    implicitHeight: idSaidText.implicitHeight + 16
+                    radius: Theme.radius
+                    readonly property color tone: win.idSaidBad ? Theme.danger : Theme.success
+                    color: Qt.rgba(tone.r, tone.g, tone.b, 0.10)
+                    border.width: 1
+                    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.35)
+                    Text { id: idSaidText; anchors.fill: parent; anchors.margins: 8; text: win.idSaid; wrapMode: Text.WordWrap
+                        color: win.idSaidBad ? "#fca5a5" : "#86efac"; font.pixelSize: 12 }
+                }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                    visible: win.idInfo === null
+                    text: win.t("The agent does not say its ID here. Update the agent, or run `lunaris-agent id status` as administrator.") }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                    visible: win.idInfo !== null && !win.idOn
+                    text: win.t("Let Lunadesk accounts you allow control this computer with its ID and password, from lunadesk.net, without a Lunaris server.") }
+
+                // The ID and the password.
+                RowLayout { Layout.fillWidth: true; spacing: 12
+                    visible: win.idOn && win.idInfo.id !== ""
+                    ColumnLayout { Layout.fillWidth: true; spacing: 2
+                        Text { text: win.t("ID"); color: Theme.textMuted; font.pixelSize: 12 }
+                        TextEdit { Layout.fillWidth: true; text: win.idOn ? win.groupId(win.idInfo.id) : ""; readOnly: true; selectByMouse: true
+                            color: Theme.textStrong; font.pixelSize: 22; font.weight: Font.DemiBold; font.family: "monospace" }
+                    }
+                    Btn { label: win.copiedWhat === "id" ? win.t("Copied") : win.t("Copy"); Layout.alignment: Qt.AlignBottom
+                        onClicked: { agentBridge.copyText(win.groupId(win.idInfo.id)); win.copied("id") } }
+                }
+                RowLayout { Layout.fillWidth: true; spacing: 8
+                    visible: win.idOn && win.idInfo.id !== ""
+                    ColumnLayout { Layout.fillWidth: true; spacing: 2
+                        Text { color: Theme.textMuted; font.pixelSize: 12
+                            text: win.t("Password") + (win.idOn ? " · " + (win.idInfo.chosen ? win.t("Chosen by you") : win.t("Generated")) : "") }
+                        TextEdit { Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
+                            text: win.showPassword && win.idPassword !== "" ? win.idPassword : "••••••••••••"
+                            color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; font.family: "monospace" }
+                    }
+                    Btn { Layout.alignment: Qt.AlignBottom; label: win.showPassword ? win.t("Hide") : win.t("Show")
+                        onClicked: { win.showPassword = !win.showPassword; if (!win.showPassword) win.idPassword = ""; win.idSoon() } }
+                    Btn { Layout.alignment: Qt.AlignBottom; label: win.copiedWhat === "password" ? win.t("Copied") : win.t("Copy")
+                        onClicked: { win.copyWanted = true; win.idSoon() } }
+                }
+                // A new password: made, or chosen here; asked once more.
+                RowLayout { Layout.fillWidth: true; spacing: 8
+                    visible: win.idOn && !win.choosing && !win.confirmNewPassword
+                    Btn { label: win.t("New password"); on: !win.busy; onClicked: win.confirmNewPassword = true }
+                    Btn { label: win.t("Choose…"); on: !win.busy; onClicked: { win.choosing = true; chosenPassword.text = ""; chosenPassword.forceActiveFocus() } }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout { Layout.fillWidth: true; spacing: 8; visible: win.confirmNewPassword
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                        text: win.t("The old password stops working at once. Make a new one?") }
+                    Btn { label: win.t("Cancel"); onClicked: win.confirmNewPassword = false }
+                    Btn { label: win.t("Make it"); kind: "primary"; on: !win.busy
+                        onClicked: { win.confirmNewPassword = false; win.idChange("password-random", "", win.t("The new password is in effect.")) } }
+                }
+                ColumnLayout { Layout.fillWidth: true; spacing: 8; visible: win.choosing
+                    Field { id: chosenPassword; label: win.t("New password"); echoMode: TextInput.Password
+                        onAccepted: saveChosen.clicked() }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textSubtle; font.pixelSize: 11
+                        text: win.t("At least 12 characters (spaces do not count) and hard to guess; not the ID, the computer's name or your name.") }
+                    RowLayout { Layout.fillWidth: true; spacing: 8
+                        Item { Layout.fillWidth: true }
+                        Btn { label: win.t("Cancel"); onClicked: { win.choosing = false; chosenPassword.text = "" } }
+                        Btn { id: saveChosen; label: win.t("Save"); kind: "primary"; on: !win.busy && chosenPassword.text !== ""
+                            onClicked: {
+                                var chosen = chosenPassword.text;
+                                win.later(function () {
+                                    var why = agentBridge.idChange("password", chosen);
+                                    if (why !== "") { win.idSay(why, true); return }
+                                    chosenPassword.text = ""; win.choosing = false;
+                                    win.idSay(win.t("The new password is in effect."), false); win.idSoon();
+                                });
+                            } }
+                    }
+                }
+
+                // Who may connect.
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border; visible: win.idOn }
+                Text { visible: win.idOn; text: win.t("Who may connect"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12
+                    visible: win.idOn && (win.idInfo.any_account || win.idInfo.accounts.length === 0)
+                    color: win.idInfo !== null && win.idInfo.any_account ? Theme.warning : Theme.textMuted
+                    text: win.idInfo !== null && win.idInfo.any_account
+                        ? win.t("Any signed-in Lunadesk account that knows the password may connect: only the password protects this computer.")
+                        : win.t("No account may connect yet. Allow your Lunadesk account: the link opens in your browser, where you are signed in to Lunadesk.") }
+                Repeater {
+                    model: win.idOn ? win.idInfo.accounts : []
+                    delegate: RowLayout {
+                        id: account
+                        required property string modelData
+                        readonly property bool asked: win.confirmForget === modelData
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight; font.family: "monospace"
+                            text: win.t("Account %1").replace("%1", account.modelData); color: Theme.textStrong; font.pixelSize: 13 }
+                        Btn { visible: account.asked; label: win.t("Cancel"); onClicked: win.confirmForget = "" }
+                        Btn { kind: "danger"; on: !win.busy; label: account.asked ? win.t("Remove now") : win.t("Remove")
+                            onClicked: {
+                                if (!account.asked) { win.confirmForget = account.modelData; return }
+                                win.confirmForget = "";
+                                win.idChange("forget", account.modelData, win.t("The account was removed. Its open session, if any, ends within seconds."));
+                            } }
+                    }
+                }
+                RowLayout { Layout.fillWidth: true; spacing: 8; visible: win.idOn
+                    Btn { label: win.idOn && win.idInfo.accounts.length === 0 ? win.t("Allow my Lunadesk account") : win.t("Allow another account")
+                        kind: win.idOn && win.idInfo.accounts.length === 0 && !win.idInfo.any_account ? "primary" : "secondary"; on: !win.busy
+                        onClicked: win.idChange("claim", "", win.t("The link opened in your browser. Confirm there within 10 minutes, signed in to the Lunadesk account that may connect.")) }
+                    Item { Layout.fillWidth: true }
+                }
+
+                // Clipboard text.
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border; visible: win.idOn }
+                RowLayout { Layout.fillWidth: true; spacing: 12; visible: win.idOn
+                    ColumnLayout { Layout.fillWidth: true; spacing: 2
+                        Text { text: win.t("Clipboard text"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                        Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                            text: win.t("Copy and paste text between the two computers (from the next session).") }
+                    }
+                    Toggle { checked: win.idOn && win.idInfo.clipboard
+                        onFlipped: win.idChange(win.idInfo.clipboard ? "clipboard-off" : "clipboard-on", "", "") }
+                }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textSubtle; font.pixelSize: 11
+                    visible: win.idInfo !== null
+                    text: win.t("It may not connect when either computer is behind a strict NAT (there is no relay).")
+                        + (Qt.platform.os === "windows" ? " " + win.t("Changes ask for an administrator.") : "") }
             }
 
             // The agent on this computer.

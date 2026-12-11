@@ -76,6 +76,8 @@ char *lunaris_helper_viewers();
 char *lunaris_helper_people();
 bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
+void lunaris_helper_id_ask(bool password);
+char *lunaris_helper_id_state();
 }
 
 namespace {
@@ -603,9 +605,17 @@ const QString kCodeNeeded = QStringLiteral("\x01code");
 // person can read (`@file` in place of `-` in the arguments), and
 // `restart` starts the service again. Elsewhere `restart` asks the running
 // agent to start again.
-QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000) {
+// `out`, when given, gets what the agent printed (its standard output).
+QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000, QString *out = nullptr) {
 #ifdef Q_OS_WIN
     QTemporaryFile file(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX.txt")));
+    // The elevated agent writes what it prints here (this person's folder).
+    QTemporaryFile printed(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-out-XXXXXX.txt")));
+    if (out) {
+        if (!printed.open())
+            return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
+        printed.close();
+    }
     if (!input.isEmpty()) {
         if (!file.open())
             return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
@@ -616,6 +626,8 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
     QString command = QStringLiteral("\"%1\" --system").arg(QDir::toNativeSeparators(agent_program()));
     for (const QString &arg : args)
         command += QStringLiteral(" \"%1\"").arg(arg);
+    if (out)
+        command += QStringLiteral(" > \"%1\"").arg(QDir::toNativeSeparators(printed.fileName()));
     if (restart)
         command += QStringLiteral(" && (net stop LunarisAgentService & net start LunarisAgentService)");
     const std::wstring wide = QStringLiteral("/c \"%1\"").arg(command).toStdWString();
@@ -638,6 +650,10 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
     if (exit_code != 0)
         return text("The agent could not do it (wrong details, or the server cannot be reached)",
                     "Agent không làm được việc này (sai thông tin, hoặc không tới được máy chủ)");
+    if (out && printed.open()) {
+        *out = QString::fromUtf8(printed.readAll());
+        printed.close();
+    }
     return QString();
 #else
     QProcess agent;
@@ -658,6 +674,8 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
         const QStringList lines = QString::fromUtf8(agent.readAllStandardError()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         return lines.isEmpty() ? text("The agent could not do it", "Agent không làm được việc này") : lines.last().right(300);
     }
+    if (out)
+        *out = QString::fromUtf8(agent.readAllStandardOutput());
     if (restart)
         lunaris_helper_restart();
     return QString();
@@ -1016,4 +1034,70 @@ QString manage_people() {
 void manage_disconnect(const QString &id) {
     const QByteArray utf8 = id.toUtf8();
     lunaris_helper_disconnect(utf8.constData());
+}
+
+// ---- ID access (remote by ID and password through Lunadesk) ----
+
+// Asks the agent for its ID state (the password only when `password`);
+// manage_id_state gives the answer once it came.
+void manage_id_ask(bool password) {
+    lunaris_helper_id_ask(password);
+}
+
+// JSON of approval_channel::IdState ("" while not known: no agent, an
+// older one, or not asked yet). A password in it is given out this once.
+QString manage_id_state() {
+    char *raw = lunaris_helper_id_state();
+    if (!raw)
+        return QString();
+    const QString json = QString::fromUtf8(raw);
+    lunaris_helper_string_free(raw);
+    return json;
+}
+
+// Changes ID access with the agent's own command (`lunaris-agent id …`; on
+// Windows as administrator): `action` is on, off, clipboard-on,
+// clipboard-off, password-random, password (the chosen one in `value`, on
+// standard input or in a file, never on the command line), forget (the
+// account in `value`), or claim (the owner link, opened in the browser).
+// Empty when done; otherwise why not.
+QString manage_id(const QString &action, const QString &value) {
+    const QString id = QStringLiteral("id");
+    if (action == QLatin1String("on") || action == QLatin1String("off"))
+        return run_agent({id, action}, QString(), false);
+    if (action == QLatin1String("clipboard-on") || action == QLatin1String("clipboard-off"))
+        return run_agent({id, QStringLiteral("clipboard"), action.mid(10)}, QString(), false);
+    if (action == QLatin1String("password-random"))
+        return run_agent({id, QStringLiteral("password"), QStringLiteral("random")}, QString(), false);
+    if (action == QLatin1String("password")) {
+        if (value.trimmed().isEmpty() || value.contains(QLatin1Char('\n')))
+            return text("Enter the new password", "Hãy nhập mật khẩu mới");
+        return run_agent({id, QStringLiteral("password"), QStringLiteral("-")}, value, false);
+    }
+    if (action == QLatin1String("forget")) {
+        static const QRegularExpression account(QStringLiteral("^[a-z0-9]{16}$"));
+        if (!account.match(value).hasMatch())
+            return text("Not an account code", "Không phải mã tài khoản");
+        return run_agent({id, QStringLiteral("forget"), value}, QString(), false);
+    }
+    if (action == QLatin1String("claim")) {
+        QString printed;
+        const QString why = run_agent({id, QStringLiteral("claim")}, QString(), false, 60000, &printed);
+        if (!why.isEmpty())
+            return why;
+        for (const QString &line : printed.split(QLatin1Char('\n'))) {
+            const QString link = line.trimmed();
+            if (link.startsWith(QLatin1String("https://")) && link.contains(QLatin1String("/id/claim#"))) {
+                QDesktopServices::openUrl(QUrl(link));
+                return QString();
+            }
+        }
+        return text("The agent gave no link", "Agent không đưa ra link");
+    }
+    return text("Unknown request", "Yêu cầu không rõ");
+}
+
+// Puts `text` on the clipboard (the ID, or the password when asked to).
+void manage_copy(const QString &text) {
+    QGuiApplication::clipboard()->setText(text);
 }

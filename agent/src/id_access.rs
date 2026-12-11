@@ -610,7 +610,9 @@ pub(crate) async fn run(hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<Signali
     run_with(crate::pairing::config_path(), hub, inbound_tx).await
 }
 
-/// `run` with the config file at `path`.
+/// How often the config is looked at while ID access is off.
+const OFF_LOOK: Duration = Duration::from_secs(4);
+
 /// The config file ID access runs from (set by [`run_with`]): sessions read
 /// what may pass from it when they start, not from the agent's copy of
 /// the config, so `lunaris-agent id clipboard off` holds from the next
@@ -631,21 +633,35 @@ fn clipboard_in(path: &str) -> bool {
 async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<SignalingMessage>) {
     *CONFIG_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     let mut failures = 0u32;
+    // Said once each time it is found off (or without a key), not every
+    // few seconds.
+    let mut said_off = false;
     loop {
-        let Some(config) = load(path) else { return };
-        if !config.id_access_enabled {
-            info!("ID access is off");
-            return;
-        }
-        let Some(key) = signing_key(&config) else {
-            error!("ID access: the config has no ID key; turn it on with `lunaris-agent id on`");
-            return;
+        // Off: looked at again every few seconds, so `lunaris-agent id on`
+        // (or the tray's switch) starts it without a restart.
+        let Some(config) = load(path).filter(|c| c.id_access_enabled) else {
+            if !said_off {
+                info!("ID access is off");
+                said_off = true;
+            }
+            tokio::time::sleep(OFF_LOOK).await;
+            continue;
         };
+        let Some(key) = signing_key(&config) else {
+            if !said_off {
+                error!("ID access: the config has no ID key; turn it on with `lunaris-agent id on`");
+                said_off = true;
+            }
+            tokio::time::sleep(OFF_LOOK).await;
+            continue;
+        };
+        said_off = false;
         let started = Instant::now();
         match serve_hub(path, &config, key, &hub, &inbound_tx).await {
             Ok(Stop::Off) => {
                 info!("ID access was turned off");
-                return;
+                failures = 0;
+                continue;
             }
             Ok(Stop::Again) => failures = 0,
             Err(e) => {
@@ -1018,6 +1034,7 @@ pub enum IdCommand {
     /// Turn ID access off (open ID sessions end within seconds)
     Off,
     /// A new ID password: `random`, or `-` to read one you choose from stdin
+    /// (`@file`: from the first line of that file)
     Password { value: String },
     /// Print the owner link: opened while signed in to Lunadesk, it lets
     /// that account connect (valid 10 minutes, once)
@@ -1045,13 +1062,22 @@ fn on_off(value: &str) -> Res<bool> {
     }
 }
 
-fn read_secret(what: &str) -> Res<String> {
+/// The chosen password: from stdin (`-`), or the first line of a file
+/// (`@file`: the tray on Windows, which runs the agent as administrator
+/// without a stdin).
+fn read_secret(from: &str) -> Res<String> {
     use std::io::{BufRead, IsTerminal};
-    if std::io::stdin().is_terminal() {
-        eprintln!("{what} (then Enter):");
-    }
+    let what = "the new ID password";
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    if let Some(file) = from.strip_prefix('@') {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+        line = text.lines().next().unwrap_or_default().to_string();
+    } else {
+        if std::io::stdin().is_terminal() {
+            eprintln!("{what} (then Enter):");
+        }
+        std::io::stdin().lock().read_line(&mut line)?;
+    }
     let line = line.trim_end_matches(['\r', '\n']).to_string();
     if line.is_empty() {
         return Err(format!("no {what} on stdin").into());
@@ -1100,15 +1126,15 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
                     config.id_access_password_chosen = false;
                     format!("New ID password: {}", password::display(&config.id_access_password))
                 }
-                "-" => {
-                    let chosen = stdin("the new ID password")?;
+                from if from == "-" || from.starts_with('@') => {
+                    let chosen = stdin(from)?;
                     let id = computer_id(config).unwrap_or_default();
                     check_chosen(&chosen, &id, &names(config), &config.direct_password)?;
                     config.id_access_password = password::normalize(&chosen).to_string();
                     config.id_access_password_chosen = true;
                     "ID password changed.".into()
                 }
-                _ => return Err("the password is `random` or `-` (read from stdin, not given on the command line)".into()),
+                _ => return Err("the password is `random`, `-` (read from stdin) or `@file`, not given on the command line".into()),
             }
         }
         IdCommand::Claim => {
@@ -1177,6 +1203,23 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
     })
 }
 
+/// The ID access state for the tray's window (approval channel), from the
+/// config file at `path`; the password only when `password`. None when the
+/// file cannot be read.
+pub(crate) fn helper_state(path: &str, password: bool) -> Option<approval_channel::IdState> {
+    let config = load(path)?;
+    Some(approval_channel::IdState {
+        enabled: config.id_access_enabled,
+        id: computer_id(&config).unwrap_or_default(),
+        password_set: !config.id_access_password.is_empty(),
+        password: (password && !config.id_access_password.is_empty()).then(|| password::display(&config.id_access_password)),
+        chosen: config.id_access_password_chosen,
+        accounts: config.id_access_accounts.clone(),
+        any_account: config.id_access_any_account,
+        clipboard: config.id_access_clipboard,
+    })
+}
+
 /// One line for `lunaris-agent status`.
 pub(crate) fn status_line(config: &AgentConfig) -> String {
     if !config.id_access_enabled {
@@ -1226,9 +1269,6 @@ pub fn cli(config_path: &str, action: &IdCommand) -> Res<()> {
     }
     crate::pairing::save_config(&config, config_path)?;
     println!("{out}");
-    if matches!(action, IdCommand::On) && matches!(crate::status::read(config_path), crate::status::Seen::Running(_)) {
-        println!("Restart the running agent to start ID access (it stops by itself when turned off).");
-    }
     Ok(())
 }
 
@@ -1411,6 +1451,32 @@ mod tests {
         assert!(!clipboard_in(&path));
         cli(&path, &IdCommand::Clipboard { value: "on".into() }).unwrap();
         assert!(clipboard_in(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tray_reads_the_state_and_sets_a_password_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("lunaris-id-tray-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_config.json").to_string_lossy().into_owned();
+        assert_eq!(helper_state(&path, true), None);
+        cli(&path, &IdCommand::On).unwrap();
+        let state = helper_state(&path, false).unwrap();
+        assert!(state.enabled && state.password_set && !state.chosen && state.clipboard);
+        assert_eq!((state.id.len(), state.password.as_deref()), (12, None), "no password unless asked");
+        let config = crate::pairing::load_config(&path).unwrap();
+        assert_eq!(helper_state(&path, true).unwrap().password, Some(password::display(&config.id_access_password)));
+        // The tray on Windows hands the chosen password over in a file.
+        let file = dir.join("p.txt");
+        std::fs::write(&file, "violet quartz lamp ninety\r\nignored\n").unwrap();
+        cli(&path, &IdCommand::Password { value: format!("@{}", file.display()) }).unwrap();
+        let state = helper_state(&path, true).unwrap();
+        assert!(state.chosen);
+        assert_eq!(crate::pairing::load_config(&path).unwrap().id_access_password, password::normalize("violet quartz lamp ninety").to_string());
+        std::fs::write(&file, "short\n").unwrap();
+        assert!(cli(&path, &IdCommand::Password { value: format!("@{}", file.display()) }).is_err(), "weak in a file is refused too");
+        assert!(cli(&path, &IdCommand::Password { value: "hunter2hunter2".into() }).is_err(), "never on the command line");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1708,8 +1774,22 @@ mod through_a_hub {
         crate::pairing::update_config_file(path, &now, |c| c.id_access_enabled = false).unwrap();
         let (_, msg) = incoming(ALLOWED, "192.0.2.2");
         send_text(&mut agent, msg).await;
-        tokio::time::timeout(Duration::from_secs(10), running).await.expect("stopped").unwrap();
+        let left = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match agent.next().await {
+                    None | Some(Err(_)) | Some(Ok(WsMessage::Close(_))) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        });
+        left.await.expect("left the hub");
         assert!(next_socket(&mut sockets, "/v1/id/answer", QUIET).await.is_none());
+        // ... and comes back, without a restart, once it is on again.
+        let now = crate::pairing::load_config(path).unwrap();
+        crate::pairing::update_config_file(path, &now, |c| c.id_access_enabled = true).unwrap();
+        assert!(next_socket(&mut sockets, "/v1/id/agent", OFF_LOOK * 3).await.is_some(), "registers again");
+        assert!(!running.is_finished());
+        running.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
 
