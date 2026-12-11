@@ -18,6 +18,13 @@ static-ffmpeg = ["dep:ffmpeg-sys-next", "ffmpeg-sys-next/static"]
 # The approval helper's local channel (approval.rs).
 approval-channel = { path = "../approval-channel" }
 common = { path = "../common" }
+# id_access.rs: IDs, passwords, the v3 handshake and the records of ID
+# access (the same crate the browser runs as WASM). zxcvbn: how strong a
+# chosen ID password is (with its own lists of common passwords).
+id-handshake = { path = "../id-handshake" }
+zxcvbn = "3.1.2"
+# id_access.rs: the ID key (the version id-handshake signs with).
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 # restart.rs: the headless agent re-executes itself when its program file is
 # replaced by an update (updater::restart::watch_executable).
 updater = { path = "../updater" }

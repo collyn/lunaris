@@ -443,6 +443,7 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
         Some(p) => println!("RustDesk:        on, port {p}, file manager {}", yes(config.rustdesk_file_transfer)),
         None => println!("RustDesk:        off"),
     }
+    println!("ID access:       {}", crate::id_access::status_line(&config));
     if show_password {
         if config.direct_password.is_empty() {
             println!("Access password: none yet (made when direct access or RustDesk is turned on)");

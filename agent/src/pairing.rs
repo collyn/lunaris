@@ -163,6 +163,40 @@ pub struct AgentConfig {
     /// computer, never from the server).
     #[serde(default = "default_true")]
     pub allow_server_restart: bool,
+    /// ID access (id_access.rs): viewers signed in to Lunadesk reach this
+    /// computer by its ID and `id_access_password`, through the Lunadesk
+    /// hub, without a Lunaris server. Off by default; changed only on this
+    /// computer (`lunaris-agent id`), never from a server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_access_enabled: bool,
+    /// The secret of the Ed25519 key the ID comes from (64 hex characters),
+    /// made when ID access is first turned on. A new key is a new ID.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id_access_key: String,
+    /// The ID access password (separate from `direct_password`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id_access_password: String,
+    /// The password was chosen by the person here (else generated).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_access_password_chosen: bool,
+    /// Lunadesk account codes allowed to connect (the owner, added through
+    /// the owner link). Empty: nobody, unless `id_access_any_account`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub id_access_accounts: Vec<String>,
+    /// Any signed-in Lunadesk account that knows the password may connect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_access_any_account: bool,
+    /// Clipboard text both ways in ID sessions (also needs `allow_clipboard`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub id_access_clipboard: bool,
+    /// The hub's address (`wss://host`); empty: Lunadesk's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id_access_hub: String,
+    /// A pending owner link: SHA-256 (hex) of its code, a dot, and when it
+    /// expires (unix seconds). Written by `lunaris-agent id claim`, used
+    /// once by the running agent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id_access_claim: String,
 }
 
 fn default_wayland_capture() -> String {
@@ -196,6 +230,11 @@ fn default_approve_mode() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+/// Written only when off (ID access is off on most computers).
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 pub fn default_direct_port() -> u16 {

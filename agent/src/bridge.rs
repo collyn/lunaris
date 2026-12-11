@@ -458,6 +458,8 @@ pub async fn setup_bridge_session(
     view_only: bool,
 ) -> Result<Arc<BridgeSession>> {
     info!("Media library active: host cursor visible by default (toggle with Ctrl+Alt+Shift+N)");
+    // A viewer through ID access: less than other sessions may do.
+    let id_viewer = crate::id_access::is_id_client(&client_id);
     // Do NOT hide host cursor by default — keeping cursor visible ensures:
     // 1. NvFBC captures cursor movement as new frames → maintains 60 FPS on static screens
     // 2. Desktop browser users can see their cursor in the stream
@@ -1173,12 +1175,16 @@ pub async fn setup_bridge_session(
         }
     } else {
         drop(source_clipboard_rx);
-        match crate::share::attach(&peer_connection, agent_config.allow_clipboard && !view_only).await {
+        // An ID viewer: clipboard text only while ID access allows it too.
+        let clipboard = agent_config.allow_clipboard && !view_only && (!id_viewer || agent_config.id_access_clipboard);
+        match crate::share::attach(&peer_connection, clipboard).await {
             Ok(tasks) => spawned_tasks.extend(tasks),
             Err(e) => warn!("Clipboard channel unavailable: {}", e),
         }
-        // Game controllers (gamepad.rs): not for a guest who only watches.
-        if !view_only {
+        // Game controllers (gamepad.rs): not for a guest who only watches,
+        // nor for an ID viewer (ID access is screen, sound, pointer, keys
+        // and clipboard text).
+        if !view_only && !id_viewer {
             if let Err(e) = crate::gamepad::attach(&peer_connection).await {
                 warn!("Controller channel unavailable: {}", e);
             }
@@ -1977,7 +1983,10 @@ pub async fn setup_bridge_session(
     // The token in the WebTransport URL path proves a connection comes from
     // this session's client (it travels in the signaling offer). Without a
     // random source there is no endpoint: input stays on the data channels.
+    // An ID viewer (id_access.rs) has input on the data channels only: no
+    // endpoint of its own is opened for it.
     let token = match new_webtransport_token() {
+        Ok(_) if id_viewer => None,
         Ok(token) => Some(token),
         Err(e) => {
             error!("WebTransport disabled for this session: {}", e);

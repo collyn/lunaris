@@ -32,6 +32,7 @@ mod probe;
 mod game_mouse;
 mod gamepad;
 mod hub;
+pub mod id_access;
 mod media_hub;
 mod input;
 pub mod lunadesk;
@@ -292,6 +293,12 @@ enum Command {
         /// stdin; `server-token`: `-` (read from stdin)
         value: String,
     },
+    /// ID access: viewers signed in to Lunadesk reach this computer by its
+    /// ID and password (off by default; only accounts allowed here)
+    Id {
+        #[command(subcommand)]
+        action: id_access::IdCommand,
+    },
 }
 
 /// `--probe-encoders`: open each codec's encoder for real and report it.
@@ -453,6 +460,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
             return std::thread::spawn(move || cli::update(&config_path, check, json)).join().map_err(|_| "the update failed")?;
         }
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),
+        Some(Command::Id { action }) => return id_access::cli(&config_path, action),
         None => {}
     }
 
@@ -1212,6 +1220,13 @@ fn start_local_services(
                 error!("RustDesk compatibility unavailable: cannot listen on port {}: {}", port, e);
             }
         }));
+    }
+
+    // ID access through the Lunadesk hub (id_access.rs): turned on and set
+    // up only by `lunaris-agent id` on this computer; it stops by itself
+    // when turned off there.
+    if config.id_access_enabled {
+        tasks.push(tokio::spawn(id_access::run(hub.clone(), inbound_tx.clone())));
     }
     LocalServices(tasks)
 }
