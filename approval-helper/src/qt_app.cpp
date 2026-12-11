@@ -17,6 +17,8 @@
 #include <QSignalBlocker>
 #include <QEvent>
 #include <QFont>
+#include <QGraphicsDropShadowEffect>
+#include <QStyle>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -424,66 +426,66 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(text("Lunaris: this computer is controlled through Lunadesk",
                             "Lunaris: máy này đang được điều khiển qua Lunadesk"));
+        // The look of the Lunaris session bar (web/src/App.css:
+        // .stream-header-bar, .simple-bar-*, .simple-btn, .simple-caption).
         setStyleSheet(QStringLiteral(
-            "#card { background: rgba(24, 27, 32, 242); border: 1px solid rgba(255, 122, 0, 150); border-top: none;"
-            "  border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-            "QLabel { color: #f2f2f2; background: transparent; }"
-            "#dot { color: #ff8a1f; font-size: 11px; }"
-            "#title { font-weight: 600; }"
-            "#who { color: #9aa3ad; }"
-            "#time { color: #ffb066; font-weight: 600; }"
-            "#end { background: #d93025; color: white; border: none; border-radius: 6px; padding: 5px 12px; font-weight: 600; }"
-            "#end:hover { background: #e8453a; }"
-            "#end:disabled { background: #5d6168; }"
-            "#fold { background: transparent; color: #9aa3ad; border: none; border-radius: 6px; padding: 3px 7px; }"
-            "#fold:hover { background: rgba(255, 255, 255, 30); color: #ffffff; }"));
+            "#card { background: rgba(17, 17, 20, 242); border: 1px solid rgba(255, 255, 255, 20); border-radius: 22px; }"
+            "#card[folded=\"true\"] { border-radius: 16px; }"
+            "QLabel { background: transparent; }"
+            "#dot { background: #f59e0b; border-radius: 4px; }"
+            "#title { color: #fafafa; font-size: 14px; font-weight: 600; }"
+            "#who { color: #a1a1aa; font-size: 12.5px; }"
+            "#sep { background: rgba(255, 255, 255, 38); }"
+            "#end { background: transparent; color: #fafafa; border: none; border-radius: 8px; padding: 0 12px;"
+            "  height: 32px; font-size: 13.5px; font-weight: 500; }"
+            "#end:hover { background: #e81123; color: #ffffff; }"
+            "#end:disabled { color: #71717a; background: transparent; }"
+            "#fold { background: transparent; color: #fafafa; border: none; border-radius: 6px; font-size: 13px; }"
+            "#fold:hover { background: rgba(255, 255, 255, 26); }"));
+        // Room around the pill for its shadow (clicks pass through there:
+        // the window is transparent).
         auto *outer = new QVBoxLayout(this);
-        outer->setContentsMargins(0, 0, 0, 0);
+        outer->setContentsMargins(16, 6, 16, 22);
         card_ = new QWidget(this);
         card_->setObjectName(QStringLiteral("card"));
         card_->setAttribute(Qt::WA_StyledBackground);
+        auto *shadow = new QGraphicsDropShadowEffect(card_);
+        shadow->setBlurRadius(32);
+        shadow->setOffset(0, 8);
+        shadow->setColor(QColor(0, 0, 0, 128));
+        card_->setGraphicsEffect(shadow);
         outer->addWidget(card_);
         auto *row = new QHBoxLayout(card_);
-        row->setContentsMargins(14, 7, 8, 8);
-        row->setSpacing(10);
-        auto *dot = new QLabel(QString(QChar(0x25CF)), card_); // a dot (QChar: MSVC reads \u escapes in the ANSI code page)
+        row_ = row;
+        row->setSpacing(8);
+        auto *dot = new QLabel(card_);
         dot->setObjectName(QStringLiteral("dot"));
+        dot->setFixedSize(8, 8);
         row->addWidget(dot);
-        // Whole: the title over who and how long.
-        texts_ = new QWidget(card_);
-        auto *texts = new QVBoxLayout(texts_);
-        texts->setContentsMargins(0, 0, 0, 0);
-        texts->setSpacing(1);
-        auto *title = new QLabel(text("This computer is being controlled", "Máy này đang được điều khiển"), texts_);
-        title->setObjectName(QStringLiteral("title"));
-        auto *line = new QHBoxLayout();
-        line->setSpacing(6);
-        who_ = new QLabel(texts_);
+        title_ = new QLabel(text("Being controlled", "Đang được điều khiển"), card_);
+        title_->setObjectName(QStringLiteral("title"));
+        row->addWidget(title_);
+        who_ = new QLabel(card_);
         who_->setObjectName(QStringLiteral("who"));
         // The name comes from the other side (cleaned by the agent): text only.
         who_->setTextFormat(Qt::PlainText);
-        who_->setMaximumWidth(260);
-        time_ = new QLabel(texts_);
-        time_->setObjectName(QStringLiteral("time"));
-        line->addWidget(who_);
-        line->addWidget(time_);
-        line->addStretch();
-        texts->addWidget(title);
-        texts->addLayout(line);
-        row->addWidget(texts_);
-        // Folded: only the time, next to the dot.
-        mini_time_ = new QLabel(card_);
-        mini_time_->setObjectName(QStringLiteral("time"));
-        row->addWidget(mini_time_);
+        row->addWidget(who_);
+        sep_ = new QWidget(card_);
+        sep_->setObjectName(QStringLiteral("sep"));
+        sep_->setAttribute(Qt::WA_StyledBackground);
+        sep_->setFixedSize(1, 18);
+        row->addWidget(sep_);
         end_ = new QPushButton(text("Disconnect", "Ngắt kết nối"), card_);
         end_->setObjectName(QStringLiteral("end"));
         end_->setCursor(Qt::PointingHandCursor);
         end_->setFocusPolicy(Qt::NoFocus);
+        end_->setFixedHeight(32);
         row->addWidget(end_);
         fold_ = new QPushButton(card_);
         fold_->setObjectName(QStringLiteral("fold"));
         fold_->setCursor(Qt::PointingHandCursor);
         fold_->setFocusPolicy(Qt::NoFocus);
+        fold_->setFixedSize(40, 32);
         row->addWidget(fold_);
         QObject::connect(end_, &QPushButton::clicked, this, [this] {
             if (!id_.isEmpty())
@@ -539,13 +541,26 @@ protected:
 private:
     void set_folded(bool folded) {
         folded_ = folded;
-        texts_->setVisible(!folded);
+        title_->setVisible(!folded);
+        sep_->setVisible(!folded);
         end_->setVisible(!folded);
-        mini_time_->setVisible(folded);
-        // Up: fold away; down: open.
-        fold_->setText(QString(QChar(folded ? 0x25BE : 0x25B4)));
-        fold_->setToolTip(folded ? text("Show", "Hiện") : text("Make small", "Thu nhỏ"));
+        fold_->setVisible(!folded);
+        // Whole: 44 px high like the session bar; folded, a small pill of
+        // the dot and the time.
+        if (folded)
+            row_->setContentsMargins(12, 6, 14, 6);
+        else
+            row_->setContentsMargins(16, 6, 6, 6);
+        card_->setFixedHeight(folded ? 32 : 44);
+        card_->setProperty("folded", folded);
+        card_->style()->unpolish(card_);
+        card_->style()->polish(card_);
+        // A dash, as a window's minimise button.
+        fold_->setText(QString(QChar(0x2014)));
+        fold_->setToolTip(text("Make small (click it to open again)", "Thu nhỏ (bấm vào để mở lại)"));
+        card_->setToolTip(folded ? text("Being controlled: click to show", "Đang được điều khiển: bấm để hiện") : QString());
         setCursor(folded ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update_who();
         fit();
     }
     void fit() {
@@ -562,7 +577,7 @@ private:
     void place() {
         const QRect a = area();
         const int x = std::clamp(centred_x() + offset_, a.left(), a.right() - width() + 1);
-        move(x, a.top());
+        move(x, a.top() + 4); // the pill 10 px from the top, as the session bar
     }
     void update_who() {
         const qint64 secs = std::max<qint64>(0, QDateTime::currentSecsSinceEpoch() - since_);
@@ -572,17 +587,20 @@ private:
                                                 .arg(secs % 60, 2, 10, QLatin1Char('0'))
                                           : QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
         const QString who = name_.isEmpty() ? text("Someone", "Một người") : name_;
-        who_->setText(who_->fontMetrics().elidedText(who, Qt::ElideRight, who_->maximumWidth()));
+        if (folded_) {
+            who_->setText(time);
+        } else {
+            const QString line = QStringLiteral("%1 %2 %3").arg(who, QString(QChar(0x00B7)), time);
+            who_->setText(who_->fontMetrics().elidedText(line, Qt::ElideMiddle, 300));
+        }
         who_->setToolTip(who);
-        time_->setText(QString(QChar(0x00B7)) + QLatin1Char(' ') + time);
-        mini_time_->setText(time);
     }
 
     QWidget *card_ = nullptr;
-    QWidget *texts_ = nullptr;
+    QHBoxLayout *row_ = nullptr;
+    QLabel *title_ = nullptr;
+    QWidget *sep_ = nullptr;
     QLabel *who_ = nullptr;
-    QLabel *time_ = nullptr;
-    QLabel *mini_time_ = nullptr;
     QPushButton *end_ = nullptr;
     QPushButton *fold_ = nullptr;
     QString id_, name_;
