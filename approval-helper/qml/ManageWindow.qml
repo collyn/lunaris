@@ -298,7 +298,19 @@ Window {
         idSoon();
         readUpdate();
         confirmLeave = false;
+        if (!visible) place();
         show(); raise(); requestActivate();
+    }
+    // In the middle of the screen's free area, its title bar on the screen:
+    // without a position Windows put the window's inside at the corner, the
+    // title bar above the screen (2026-12-11).
+    function place() {
+        var left = Screen.virtualX, top = Screen.virtualY;
+        // This screen (the free area is told only for all screens together).
+        var w = Math.min(Screen.width, Screen.desktopAvailableWidth);
+        var h = Math.min(Screen.height, Screen.desktopAvailableHeight);
+        x = left + Math.max(0, Math.round((w - width) / 2));
+        y = top + Math.max(40, Math.round((h - height) / 2));
     }
     // A helper started only for this window ends with it.
     onClosing: { if (!agentBridge.primary()) agentBridge.quit() }
