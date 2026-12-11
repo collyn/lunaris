@@ -507,6 +507,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       if (r[key] !== null) { window.clearTimeout(r[key]!); r[key] = null; }
     }
   };
+  // An ID session that never connected has no relay to fall back on: trying
+  // again changes nothing, so it says so at once.
+  const everConnectedRef = useRef(false);
   /** Starts the next try; false when none is left. */
   const tryReconnect = (why: string): boolean => {
     // Restarted from here: the wait for the computer to come back connects
@@ -522,7 +525,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       return true;
     }
     const r = reconnectRef.current;
-    const delay = reconnectDelay(r.attempts);
+    const delay = idSession && !everConnectedRef.current ? null : reconnectDelay(r.attempts);
     if (delay === null) {
       addLog(`Connection lost (${why}); no tries left`);
       // Given up: no later timer may change what is shown.
@@ -2751,6 +2754,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         }
       };
       if (pc.connectionState === 'connected') {
+        everConnectedRef.current = true;
         if (r.grace !== null) { window.clearTimeout(r.grace); r.grace = null; }
         if (r.deadline !== null) { window.clearTimeout(r.deadline); r.deadline = null; }
         // Held a while: the next loss gets all its tries again.
@@ -2768,7 +2772,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         }
       } else if (pc.connectionState === 'failed') {
         if (r.grace !== null) { window.clearTimeout(r.grace); r.grace = null; }
-        lost('peer connection failed', "WebRTC Connection failed. Check network routing.");
+        lost('peer connection failed', t('WebRTC Connection failed. Check network routing.'));
       }
     };
 

@@ -1236,6 +1236,7 @@ const vi: Record<string, string> = {
   'Download the package and install it over this one (the service restarts; accounts, computers and settings stay):': 'Tải gói mới và cài đè lên bản này (service tự khởi động lại; tài khoản, máy tính và cài đặt được giữ nguyên):',
   'Could not connect again to the remote computer.': 'Không kết nối lại được với máy từ xa.',
   'The connection to the remote computer was lost.': 'Mất kết nối tới máy từ xa.',
+  'WebRTC Connection failed. Check network routing.': 'Kết nối WebRTC thất bại. Hãy kiểm tra đường mạng.',
   'Lost the connection to the server.': 'Mất kết nối tới server.',
   'Connection lost, reconnecting (%1/%2)…': 'Mất kết nối, đang kết nối lại (%1/%2)…',
   'Checking…': 'Đang kiểm tra…',
