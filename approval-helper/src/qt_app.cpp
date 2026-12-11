@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QEvent>
+#include <QEnterEvent>
 #include <QFont>
 #include <QGraphicsDropShadowEffect>
 #include <QStyle>
@@ -531,6 +532,9 @@ protected:
         offset_ = gx - grab_ - centred_x();
         place();
     }
+    // Folded it stays faint, clear under the pointer.
+    void enterEvent(QEnterEvent *) override { setWindowOpacity(1.0); }
+    void leaveEvent(QEvent *) override { setWindowOpacity(folded_ ? kFaint : 1.0); }
     void mouseReleaseEvent(QMouseEvent *) override {
         // A click (not a drag) on the folded tab opens it.
         if (grab_ >= 0 && !dragged_ && folded_)
@@ -560,6 +564,7 @@ private:
         fold_->setToolTip(text("Make small (click it to open again)", "Thu nhỏ (bấm vào để mở lại)"));
         card_->setToolTip(folded ? text("Being controlled: click to show", "Đang được điều khiển: bấm để hiện") : QString());
         setCursor(folded ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setWindowOpacity(folded && !underMouse() ? kFaint : 1.0);
         update_who();
         fit();
     }
@@ -596,6 +601,7 @@ private:
         who_->setToolTip(who);
     }
 
+    static constexpr double kFaint = 0.45;
     QWidget *card_ = nullptr;
     QHBoxLayout *row_ = nullptr;
     QLabel *title_ = nullptr;
