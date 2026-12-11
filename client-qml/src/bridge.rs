@@ -445,6 +445,9 @@ pub fn app_window_args(args: &AppArgs) -> bool {
 pub static SOURCE_LATENCY_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Restarts a source asked for in a row, and when the last one was.
+/// The client `open_full_remote` started, while it runs.
+static FULL_REMOTE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
 static SOURCE_RESTARTS: std::sync::Mutex<(u32, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
 
 /// Restarts closer together than this are "in a row": a source that keeps
@@ -1044,6 +1047,10 @@ pub mod qobject {
         /// a session of the screen has.
         #[qinvokable]
         fn open_full_remote(self: Pin<&mut StreamBridge>, display_id: QString, width: i32, height: i32);
+
+        /// The session `open_full_remote` opened is still open.
+        #[qinvokable]
+        fn full_remote_open(self: &StreamBridge) -> bool;
 
         /// This client was opened for a whole screen to show in full
         /// screen (`open_full_remote`).
@@ -1899,15 +1906,31 @@ impl qobject::StreamBridge {
         if display.is_empty() || display.len() > 8 || !display.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
+        if self.full_remote_open() {
+            return;
+        }
         let Some(mut command) = another_client(&display) else { return };
         if width > 0 && height > 0 {
             command.args(["--res", &format!("{width}x{height}")]);
         }
         command.env("LUNARIS_START_FULL_SCREEN", "1");
         match command.spawn() {
-            Ok(child) => println!("Opened the host's screen {} in full screen (pid {})", display, child.id()),
+            Ok(child) => {
+                println!("Opened the host's screen {} in full screen (pid {})", display, child.id());
+                *FULL_REMOTE.lock().unwrap() = Some(child);
+            }
             Err(e) => eprintln!("Could not open the host's screen {}: {}", display, e),
         }
+    }
+
+    pub fn full_remote_open(&self) -> bool {
+        let mut slot = FULL_REMOTE.lock().unwrap();
+        let running = matches!(slot.as_mut().map(|c| c.try_wait()), Some(Ok(None)));
+        if !running {
+            // Exited: reaped by try_wait; forgotten.
+            *slot = None;
+        }
+        running
     }
 
     pub fn starts_full_screen(&self) -> bool {

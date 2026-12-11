@@ -2659,9 +2659,9 @@ fn handle_inbound_packet(
                 crate::apps::bring_to_front(&w);
             }
         }
-        InboundPacket::ResizeWindow { id, width, height } => {
+        InboundPacket::ResizeWindow { id, width, height, maximized } => {
             if let Some(w) = session_window_target(id, injector) {
-                crate::apps::resize(&w, width, height);
+                crate::apps::resize(&w, width, height, maximized);
             }
         }
         InboundPacket::CloseWindow { id } => {

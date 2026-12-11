@@ -2607,6 +2607,14 @@ async fn run_session_logic(
                     }
                 }
                 let shows_window = display_id.clone().filter(|d| d.starts_with("window:"));
+                // Minimised, it draws nothing: shown again before its capture
+                // starts, given a moment to draw.
+                if let Some(window) = &shows_window {
+                    if crate::apps::restore_if_minimized(window) {
+                        info!("{window} was minimised: restored for its session");
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                }
                 info!(
                     "Incoming session request from client: {} codec={:?} encoder={:?} res={:?}x{:?} fps={:?} bitrate={:?} display={:?} chroma={:?} encoder_csc_mode={:?} microphone={:?}",
                     client_id, codec, encoder, width, height, fps, bitrate, display_id, chroma, encoder_csc_mode, microphone

@@ -264,9 +264,13 @@ pub fn spawn(
             let Some(state) = state else {
                 // Gone: its viewer closes its windows at once (or waits
                 // for its application's next window).
+                // Its application gone too: no next window to wait for.
+                let m = main.clone();
+                let running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
                 crate::apps::window_closed(&main);
                 if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
-                    let _ = channel.send_text(r#"{"type":"window_state","closed":true}"#).await;
+                    let message = serde_json::json!({ "type": "window_state", "closed": true, "running": running }).to_string();
+                    let _ = channel.send_text(&message).await;
                 }
                 break;
             };
