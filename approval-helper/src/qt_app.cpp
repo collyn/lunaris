@@ -20,7 +20,8 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProcess>
-#include <QTemporaryFile>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QImage>
 #include <QPainter>
 #include <QPalette>
@@ -616,26 +617,29 @@ const QString kCodeNeeded = QStringLiteral("\x01code");
 // `out`, when given, gets what the agent printed (its standard output).
 QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000, QString *out = nullptr) {
 #ifdef Q_OS_WIN
-    QTemporaryFile file(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX.txt")));
-    // The elevated agent writes what it prints here (this person's folder).
-    QTemporaryFile printed(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-out-XXXXXX.txt")));
-    if (out) {
-        if (!printed.open())
-            return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
-        printed.close();
-    }
+    // A folder of this person's own for what goes to and comes from the
+    // elevated agent: its standard input (`@file`), what it prints, and why
+    // it failed. Files made by the agent's own command line, not held open
+    // here (an open QTemporaryFile kept the elevated agent from writing
+    // into it: the owner link failed, 2026-12-11).
+    QTemporaryDir folder(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX")));
+    if (!folder.isValid())
+        return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
+    const QString in_path = folder.filePath(QStringLiteral("in.txt"));
+    const QString out_path = folder.filePath(QStringLiteral("out.txt"));
+    const QString err_path = folder.filePath(QStringLiteral("err.txt"));
     if (!input.isEmpty()) {
-        if (!file.open())
+        QFile file(in_path);
+        if (!file.open(QIODevice::WriteOnly))
             return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
         file.write(input.toUtf8());
         file.close();
-        args.replaceInStrings(QRegularExpression(QStringLiteral("^-$")), QLatin1Char('@') + QDir::toNativeSeparators(file.fileName()));
+        args.replaceInStrings(QRegularExpression(QStringLiteral("^-$")), QLatin1Char('@') + QDir::toNativeSeparators(in_path));
     }
     QString command = QStringLiteral("\"%1\" --system").arg(QDir::toNativeSeparators(agent_program()));
     for (const QString &arg : args)
         command += QStringLiteral(" \"%1\"").arg(arg);
-    if (out)
-        command += QStringLiteral(" > \"%1\"").arg(QDir::toNativeSeparators(printed.fileName()));
+    command += QStringLiteral(" > \"%1\" 2> \"%2\"").arg(QDir::toNativeSeparators(out_path), QDir::toNativeSeparators(err_path));
     if (restart)
         command += QStringLiteral(" && (net stop LunarisAgentService & net start LunarisAgentService)");
     const std::wstring wide = QStringLiteral("/c \"%1\"").arg(command).toStdWString();
@@ -655,12 +659,21 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
     CloseHandle(run.hProcess);
     if (exit_code == 3)
         return kCodeNeeded;
-    if (exit_code != 0)
+    if (exit_code != 0) {
+        // The last line the agent wrote is why (as on the other systems).
+        QFile err(err_path);
+        const QStringList lines = err.open(QIODevice::ReadOnly)
+            ? QString::fromUtf8(err.readAll()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts)
+            : QStringList();
+        if (!lines.isEmpty())
+            return lines.last().trimmed().right(300);
         return text("The agent could not do it (wrong details, or the server cannot be reached)",
                     "Agent không làm được việc này (sai thông tin, hoặc không tới được máy chủ)");
-    if (out && printed.open()) {
-        *out = QString::fromUtf8(printed.readAll());
-        printed.close();
+    }
+    if (out) {
+        QFile printed(out_path);
+        if (printed.open(QIODevice::ReadOnly))
+            *out = QString::fromUtf8(printed.readAll());
     }
     return QString();
 #else
