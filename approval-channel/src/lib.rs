@@ -370,6 +370,28 @@ pub const READY_LINE: &str = "@lunaris-approval-ready";
 /// The named pipe on Windows.
 pub const PIPE_NAME: &str = r"\\.\pipe\lunaris-approval";
 
+/// The pipe this agent and helper use: [`PIPE_NAME`], or for a test agent
+/// run beside the installed one (with its own helper) the name in
+/// `LUNARIS_APPROVAL_PIPE`, taken only when it is [`PIPE_NAME`] with a
+/// suffix (`…\lunaris-approval-test`). The pipe's security is the same.
+pub fn pipe_name() -> String {
+    pipe_name_from(std::env::var("LUNARIS_APPROVAL_PIPE").ok().as_deref())
+}
+
+fn pipe_name_from(asked: Option<&str>) -> String {
+    match asked {
+        Some(name)
+            if name.len() > PIPE_NAME.len() + 1
+                && name.starts_with(PIPE_NAME)
+                && name.as_bytes()[PIPE_NAME.len()] == b'-'
+                && name[PIPE_NAME.len() + 1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            name.to_string()
+        }
+        _ => PIPE_NAME.to_string(),
+    }
+}
+
 /// The longest line read from the other end (questions carry what the
 /// other side says of itself; answers are short).
 const MAX_LINE: usize = 64 * 1024;
@@ -1010,7 +1032,7 @@ mod pipe {
                 .write_dac(true)
                 // The one answering and the next one, told to go away.
                 .max_instances(8)
-                .create_with_security_attributes_raw(PIPE_NAME, &mut sa as *mut _ as *mut c_void)
+                .create_with_security_attributes_raw(pipe_name(), &mut sa as *mut _ as *mut c_void)
         }
     }
 
@@ -1075,13 +1097,13 @@ mod pipe {
             match create(true, allowed.as_deref()) {
                 Ok(s) => break s,
                 Err(e) => {
-                    warn!("Approval helper: cannot create {} ({}); trying again", PIPE_NAME, e);
+                    warn!("Approval helper: cannot create {} ({}); trying again", pipe_name(), e);
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     allowed = answerer();
                 }
             }
         };
-        info!("Approval helper: waiting on {}", PIPE_NAME);
+        info!("Approval helper: waiting on {}", pipe_name());
         let busy = Arc::new(AtomicBool::new(false));
         loop {
             tokio::select! {
@@ -1182,7 +1204,7 @@ mod pipe {
     }
 
     pub fn connect() -> io::Result<NamedPipeClient> {
-        let name = wide_z(PIPE_NAME);
+        let name = wide_z(&pipe_name());
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
@@ -1210,6 +1232,16 @@ mod pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_suffix_of_the_pipe_name_is_taken() {
+        assert_eq!(pipe_name_from(None), PIPE_NAME);
+        assert_eq!(pipe_name_from(Some(r"\\.\pipe\lunaris-approval-test")), r"\\.\pipe\lunaris-approval-test");
+        for bad in [r"\\.\pipe\other", r"\\.\pipe\lunaris-approval", r"\\.\pipe\lunaris-approval-", r"\\.\pipe\lunaris-approvalx",
+                    r"\\.\pipe\lunaris-approval-a\b", r"\\remote\pipe\lunaris-approval-a"] {
+            assert_eq!(pipe_name_from(Some(bad)), PIPE_NAME, "{bad}");
+        }
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::duplex;
