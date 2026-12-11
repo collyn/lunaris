@@ -950,6 +950,10 @@ pub async fn setup_bridge_session(
     // estimate, to tell a congested path from a still screen.
     let video_bytes_sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let video_bytes_for_remb = video_bytes_sent.clone();
+    // The viewer's own bitrate choice (data channel `SetBitrate`), the most
+    // the REMB handling may use; at first the one the session asked for.
+    let chosen_bitrate = Arc::new(std::sync::atomic::AtomicU32::new(stream_bitrate));
+    let chosen_bitrate_for_remb = chosen_bitrate.clone();
     // The client's RTCP about the video stream (PLI, FIR, NACK, REMB), which
     // 0.17 returned from `RTCRtpSender::read`, arrives as track events (see
     // rtcp_forward.rs).
@@ -958,6 +962,7 @@ pub async fn setup_bridge_session(
         let mut last_bitrate_change = Instant::now();
         let remb_started = Instant::now();
         let mut low_remb_samples: u32 = 0;
+        let mut remb_chosen: u32 = stream_bitrate;
         let mut remb_bytes_seen: u64 = 0;
         let mut remb_seen_at = Instant::now();
         // PLI debounce: only generate one IDR per second from PLI requests.
@@ -1017,6 +1022,15 @@ pub async fn setup_bridge_session(
                     }
                 } else if let Some(remb) = packet_any.downcast_ref::<rtc::rtcp::payload_feedbacks::receiver_estimated_maximum_bitrate::ReceiverEstimatedMaximumBitrate>() {
                     let estimated_bitrate_kbps = (remb.bitrate / 1000.0) as u32;
+                    // The viewer changed the bitrate: the encoder already has
+                    // it (the data channel sent it), and it is the new most.
+                    let stream_bitrate = chosen_bitrate_for_remb.load(std::sync::atomic::Ordering::Relaxed);
+                    if stream_bitrate != remb_chosen {
+                        remb_chosen = stream_bitrate;
+                        last_bitrate_kbps = stream_bitrate;
+                        last_bitrate_change = Instant::now();
+                        low_remb_samples = 0;
+                    }
 
                     // Chrome can report very low REMB during startup before the decoder/jitter
                     // buffer settles. For realtime desktop streaming, avoid collapsing 1080p60
@@ -1234,6 +1248,7 @@ pub async fn setup_bridge_session(
             Some(pipeline_cmd_tx_shared.clone()),
             Some(latest_host_cursor_payload.clone()),
             view_only,
+            Some(chosen_bitrate.clone()),
         )
         .await,
     );
@@ -1245,6 +1260,7 @@ pub async fn setup_bridge_session(
             None,
             None,
             view_only,
+            None,
         )
         .await,
     );
@@ -1256,6 +1272,7 @@ pub async fn setup_bridge_session(
             None,
             None,
             view_only,
+            None,
         )
         .await,
     );
@@ -1267,6 +1284,7 @@ pub async fn setup_bridge_session(
             None,
             None,
             view_only,
+            None,
         )
         .await,
     );
@@ -1278,6 +1296,7 @@ pub async fn setup_bridge_session(
             None,
             None,
             view_only,
+            None,
         )
         .await,
     );
@@ -2401,6 +2420,9 @@ async fn setup_data_channel_handler(
     // A viewer who may only watch: it does not change the stream's bitrate
     // or frame rate (they are shared with every viewer of the screen).
     view_only: bool,
+    // The bitrate the viewer chose (kbps), set here when it changes it: the
+    // REMB handling keeps under it instead of its own start value.
+    chosen_bitrate: Option<Arc<std::sync::atomic::AtomicU32>>,
 ) -> tokio::task::JoinHandle<()> {
     let last_timestamp = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let label = data_channel.label().await.unwrap_or_default();
@@ -2470,6 +2492,11 @@ async fn setup_data_channel_handler(
                         if view_only && !stream_change_allowed_for_watcher(&command) {
                             debug!("A viewer who may only watch asked for {:?}: not applied", command);
                             return;
+                        }
+                        if let (lunaris_media::pipeline::PipelineCommand::SetBitrate(kbps), Some(chosen)) =
+                            (&command, &chosen_bitrate)
+                        {
+                            chosen.store(*kbps, std::sync::atomic::Ordering::Relaxed);
                         }
                         if matches!(command, lunaris_media::pipeline::PipelineCommand::RequestKeyframe) {
                             debug!("IDR frame requested via data channel");
