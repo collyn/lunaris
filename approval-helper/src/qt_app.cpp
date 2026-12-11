@@ -594,6 +594,14 @@ QString agent_program() {
     return QFileInfo::exists(beside) ? beside : name;
 }
 
+// The agent's commands run in the home folder, where the agent's service
+// runs: the agent takes an `agent_config.json` in its working folder over
+// the per-user one, so a helper started from some other folder (a checkout
+// with a test config) changed that file and not the running agent's.
+void agent_folder(QProcess &agent) {
+    agent.setWorkingDirectory(QDir::homePath());
+}
+
 // What run_agent answers when the account has two-step sign-in and its code
 // was not given (the agent's exit status 3): the window asks for the code.
 const QString kCodeNeeded = QStringLiteral("\x01code");
@@ -657,6 +665,7 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
     return QString();
 #else
     QProcess agent;
+    agent_folder(agent);
     agent.start(agent_program(), args);
     if (!agent.waitForStarted(5000))
         return text("lunaris-agent could not be started", "Không chạy được lunaris-agent");
@@ -688,6 +697,7 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
 // says of itself fills in.
 QJsonObject agent_status() {
     QProcess agent;
+    agent_folder(agent);
     QStringList args{QStringLiteral("status"), QStringLiteral("--json")};
 #ifdef Q_OS_WIN
     args.prepend(QStringLiteral("--system"));
@@ -960,6 +970,7 @@ void manage_update_check(bool again) {
     g_update_asking = true;
     g_update_asked.start();
     auto *agent = new QProcess(g_app);
+    agent_folder(*agent);
     QObject::connect(agent, &QProcess::finished, [agent](int code, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && code == 0) {
             const QByteArray out = agent->readAllStandardOutput().trimmed();
