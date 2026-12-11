@@ -408,88 +408,152 @@ QString manage_people();
 void manage_disconnect(const QString &id);
 
 // While someone controls this computer through Lunadesk ID access (a
-// password only: nobody here was asked), a bar at the top of the screen
+// password only: nobody here was asked), a card at the top of the screen
 // says so, how long, and ends it with one click, like the panels of
 // TeamViewer and RustDesk. Over every window and never taking the focus;
-// it can be dragged along the top edge. Not on Wayland, where a program
-// cannot place a window or keep it on top: the tray says it there.
+// it can be dragged along the top edge. It folds into a small tab (the dot
+// and the time: someone is still seen to be connected) and opens again
+// with a click; a new session shows it whole. Not on Wayland, where a
+// program cannot place a window or keep it on top: the tray says it there.
 class IdBar : public QWidget {
 public:
     IdBar()
         : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowDoesNotAcceptFocus |
                                Qt::X11BypassWindowManagerHint) {
         setAttribute(Qt::WA_ShowWithoutActivating);
-        setAttribute(Qt::WA_StyledBackground);
-        setObjectName(QStringLiteral("idbar"));
+        setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(text("Lunaris: this computer is controlled through Lunadesk",
                             "Lunaris: máy này đang được điều khiển qua Lunadesk"));
         setStyleSheet(QStringLiteral(
-            "#idbar { background: #1f2329; border: 1px solid #ff7a00; border-top: none; }"
-            "QLabel { color: #f2f2f2; }"
-            "#dot { color: #ff7a00; font-size: 15px; }"
-            "#who { color: #b8bec6; }"
-            "QPushButton { background: #d93025; color: white; border: none; border-radius: 4px; padding: 5px 12px; }"
-            "QPushButton:hover { background: #b3261e; }"
-            "QPushButton:disabled { background: #6b6f75; }"));
-        auto *row = new QHBoxLayout(this);
-        row->setContentsMargins(12, 6, 8, 7);
+            "#card { background: rgba(24, 27, 32, 242); border: 1px solid rgba(255, 122, 0, 150); border-top: none;"
+            "  border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QLabel { color: #f2f2f2; background: transparent; }"
+            "#dot { color: #ff8a1f; font-size: 11px; }"
+            "#title { font-weight: 600; }"
+            "#who { color: #9aa3ad; }"
+            "#time { color: #ffb066; font-weight: 600; }"
+            "#end { background: #d93025; color: white; border: none; border-radius: 6px; padding: 5px 12px; font-weight: 600; }"
+            "#end:hover { background: #e8453a; }"
+            "#end:disabled { background: #5d6168; }"
+            "#fold { background: transparent; color: #9aa3ad; border: none; border-radius: 6px; padding: 3px 7px; }"
+            "#fold:hover { background: rgba(255, 255, 255, 30); color: #ffffff; }"));
+        auto *outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        card_ = new QWidget(this);
+        card_->setObjectName(QStringLiteral("card"));
+        card_->setAttribute(Qt::WA_StyledBackground);
+        outer->addWidget(card_);
+        auto *row = new QHBoxLayout(card_);
+        row->setContentsMargins(14, 7, 8, 8);
         row->setSpacing(10);
-        auto *dot = new QLabel(QString(QChar(0x25CF)), this); // a dot (QChar: MSVC reads \u escapes in the ANSI code page)
+        auto *dot = new QLabel(QString(QChar(0x25CF)), card_); // a dot (QChar: MSVC reads \u escapes in the ANSI code page)
         dot->setObjectName(QStringLiteral("dot"));
         row->addWidget(dot);
-        auto *texts = new QVBoxLayout();
+        // Whole: the title over who and how long.
+        texts_ = new QWidget(card_);
+        auto *texts = new QVBoxLayout(texts_);
+        texts->setContentsMargins(0, 0, 0, 0);
         texts->setSpacing(1);
-        auto *title = new QLabel(text("This computer is controlled through Lunadesk",
-                                      "Máy này đang được điều khiển qua Lunadesk"), this);
-        QFont bold = title->font();
-        bold.setBold(true);
-        title->setFont(bold);
-        who_ = new QLabel(this);
+        auto *title = new QLabel(text("This computer is being controlled", "Máy này đang được điều khiển"), texts_);
+        title->setObjectName(QStringLiteral("title"));
+        auto *line = new QHBoxLayout();
+        line->setSpacing(6);
+        who_ = new QLabel(texts_);
         who_->setObjectName(QStringLiteral("who"));
         // The name comes from the other side (cleaned by the agent): text only.
         who_->setTextFormat(Qt::PlainText);
+        who_->setMaximumWidth(260);
+        time_ = new QLabel(texts_);
+        time_->setObjectName(QStringLiteral("time"));
+        line->addWidget(who_);
+        line->addWidget(time_);
+        line->addStretch();
         texts->addWidget(title);
-        texts->addWidget(who_);
-        row->addLayout(texts);
-        end_ = new QPushButton(text("Disconnect", "Ngắt kết nối"), this);
+        texts->addLayout(line);
+        row->addWidget(texts_);
+        // Folded: only the time, next to the dot.
+        mini_time_ = new QLabel(card_);
+        mini_time_->setObjectName(QStringLiteral("time"));
+        row->addWidget(mini_time_);
+        end_ = new QPushButton(text("Disconnect", "Ngắt kết nối"), card_);
+        end_->setObjectName(QStringLiteral("end"));
         end_->setCursor(Qt::PointingHandCursor);
         end_->setFocusPolicy(Qt::NoFocus);
         row->addWidget(end_);
+        fold_ = new QPushButton(card_);
+        fold_->setObjectName(QStringLiteral("fold"));
+        fold_->setCursor(Qt::PointingHandCursor);
+        fold_->setFocusPolicy(Qt::NoFocus);
+        row->addWidget(fold_);
         QObject::connect(end_, &QPushButton::clicked, this, [this] {
             if (!id_.isEmpty())
                 manage_disconnect(id_);
             end_->setEnabled(false);
         });
+        QObject::connect(fold_, &QPushButton::clicked, this, [this] { set_folded(!folded_); });
         auto *tick = new QTimer(this);
         QObject::connect(tick, &QTimer::timeout, this, [this] { update_who(); });
         tick->start(1000);
+        set_folded(false);
     }
 
     // The session shown: connection id, who (as the agent says) and since
-    // when (seconds since 1970).
+    // when (seconds since 1970). A new session shows the bar whole.
     void set_person(const QString &id, const QString &name, qint64 since) {
-        if (id != id_) {
+        const bool fresh = id != id_;
+        if (fresh) {
             id_ = id;
             end_->setEnabled(true);
         }
         name_ = name;
         since_ = since;
         update_who();
-        adjustSize();
-        place();
+        if (fresh && folded_)
+            set_folded(false);
+        else
+            fit();
     }
 
 protected:
-    void mousePressEvent(QMouseEvent *e) override { grab_ = e->globalPosition().toPoint().x() - x(); }
+    void mousePressEvent(QMouseEvent *e) override {
+        grab_ = e->globalPosition().toPoint().x() - x();
+        press_x_ = e->globalPosition().toPoint().x();
+        dragged_ = false;
+    }
     void mouseMoveEvent(QMouseEvent *e) override {
         if (grab_ < 0)
             return;
-        offset_ = e->globalPosition().toPoint().x() - grab_ - centred_x();
+        const int gx = e->globalPosition().toPoint().x();
+        if (std::abs(gx - press_x_) > 4)
+            dragged_ = true;
+        offset_ = gx - grab_ - centred_x();
         place();
     }
-    void mouseReleaseEvent(QMouseEvent *) override { grab_ = -1; }
+    void mouseReleaseEvent(QMouseEvent *) override {
+        // A click (not a drag) on the folded tab opens it.
+        if (grab_ >= 0 && !dragged_ && folded_)
+            set_folded(false);
+        grab_ = -1;
+    }
 
 private:
+    void set_folded(bool folded) {
+        folded_ = folded;
+        texts_->setVisible(!folded);
+        end_->setVisible(!folded);
+        mini_time_->setVisible(folded);
+        // Up: fold away; down: open.
+        fold_->setText(QString(QChar(folded ? 0x25BE : 0x25B4)));
+        fold_->setToolTip(folded ? text("Show", "Hiện") : text("Make small", "Thu nhỏ"));
+        setCursor(folded ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        fit();
+    }
+    void fit() {
+        card_->adjustSize();
+        adjustSize();
+        resize(sizeHint());
+        place();
+    }
     QRect area() const {
         QScreen *s = QGuiApplication::primaryScreen();
         return s ? s->geometry() : QRect(0, 0, 1280, 720);
@@ -508,14 +572,25 @@ private:
                                                 .arg(secs % 60, 2, 10, QLatin1Char('0'))
                                           : QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
         const QString who = name_.isEmpty() ? text("Someone", "Một người") : name_;
-        who_->setText(QStringLiteral("%1 %2 %3").arg(who, QString(QChar(0x00B7)), time));
+        who_->setText(who_->fontMetrics().elidedText(who, Qt::ElideRight, who_->maximumWidth()));
+        who_->setToolTip(who);
+        time_->setText(QString(QChar(0x00B7)) + QLatin1Char(' ') + time);
+        mini_time_->setText(time);
     }
 
+    QWidget *card_ = nullptr;
+    QWidget *texts_ = nullptr;
     QLabel *who_ = nullptr;
+    QLabel *time_ = nullptr;
+    QLabel *mini_time_ = nullptr;
     QPushButton *end_ = nullptr;
+    QPushButton *fold_ = nullptr;
     QString id_, name_;
     qint64 since_ = 0;
     int grab_ = -1;
+    int press_x_ = 0;
+    bool dragged_ = false;
+    bool folded_ = false;
     int offset_ = 0;
 };
 
