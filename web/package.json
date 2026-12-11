@@ -9,6 +9,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "build:id-wasm": "cargo build -p id-handshake --target wasm32-unknown-unknown --features wasm --release && wasm-bindgen --target web --out-dir id-wasm ../target/wasm32-unknown-unknown/release/id_handshake.wasm && node -e \"const f='id-wasm/id_handshake.js',fs=require('fs');fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace(/module_or_path = new URL\\('id_handshake_bg.wasm', import.meta.url\\);/,'throw new Error(\\\"the address of id_handshake_bg.wasm is needed\\\");'))\"",
+    "build:viewer": "vite build -c vite.viewer.config.ts",
     "test:pointer": "node --test tests/pointerInPicture.test.ts tests/pointerShown.test.ts tests/relativePointer.test.ts",
     "test:cards": "node --test tests/computerCards.test.ts",
     "test:keyboard": "node --test tests/keyboard.test.ts",
@@ -31,7 +33,8 @@
     "test:invite": "node --test tests/invite.test.ts",
     "test:quality": "node --test tests/quality.test.ts",
     "test:stream-bar": "node --test tests/streamBar.test.ts",
-    "test:host-apps": "node --test tests/hostApps.test.ts"
+    "test:host-apps": "node --test tests/hostApps.test.ts",
+    "test:id-channel": "node --test tests/idChannel.test.ts"
   },
   "dependencies": {
     "react": "^19.2.6",

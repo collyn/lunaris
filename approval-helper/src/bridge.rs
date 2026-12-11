@@ -41,6 +41,10 @@ pub mod qobject {
         fn manage_relaunch();
         fn manage_people() -> QString;
         fn manage_disconnect(id: &QString);
+        fn manage_id_ask(password: bool);
+        fn manage_id_state() -> QString;
+        fn manage_id(action: &QString, value: &QString) -> QString;
+        fn manage_copy(text: &QString);
     }
 
     unsafe extern "RustQt" {
@@ -112,6 +116,17 @@ pub mod qobject {
         fn people(self: &ApprovalBridge) -> QString;
         #[qinvokable]
         fn disconnect_viewer(self: &ApprovalBridge, id: &QString);
+        // ID access: asking for its state (the password only when asked),
+        // the answer (JSON, empty while not known), changing it (empty
+        // when done, otherwise why not), and copying the ID or password.
+        #[qinvokable]
+        fn id_ask(self: &ApprovalBridge, password: bool);
+        #[qinvokable]
+        fn id_state(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn id_change(self: &ApprovalBridge, action: &QString, value: &QString) -> QString;
+        #[qinvokable]
+        fn copy_text(self: &ApprovalBridge, text: &QString);
     }
 }
 
@@ -191,5 +206,17 @@ impl qobject::ApprovalBridge {
     }
     pub fn disconnect_viewer(&self, id: &QString) {
         qobject::manage_disconnect(id)
+    }
+    pub fn id_ask(&self, password: bool) {
+        qobject::manage_id_ask(password)
+    }
+    pub fn id_state(&self) -> QString {
+        qobject::manage_id_state()
+    }
+    pub fn id_change(&self, action: &QString, value: &QString) -> QString {
+        qobject::manage_id(action, value)
+    }
+    pub fn copy_text(&self, text: &QString) {
+        qobject::manage_copy(text)
     }
 }

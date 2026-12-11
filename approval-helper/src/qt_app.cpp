@@ -16,11 +16,15 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QEvent>
+#include <QEnterEvent>
 #include <QFont>
+#include <QGraphicsDropShadowEffect>
+#include <QStyle>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProcess>
-#include <QTemporaryFile>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QImage>
 #include <QPainter>
 #include <QPalette>
@@ -43,7 +47,10 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QScreen>
+#include <QMouseEvent>
 #include <QWidget>
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <atomic>
@@ -71,7 +78,10 @@ void lunaris_helper_string_free(char *s);
 void lunaris_helper_chat_send(const char *text, const char *file_path);
 char *lunaris_helper_viewers();
 char *lunaris_helper_people();
+bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
+void lunaris_helper_id_ask(bool password);
+char *lunaris_helper_id_state();
 }
 
 namespace {
@@ -397,6 +407,266 @@ void update_tray_icon(bool watched) {
     g_tray->setIcon(icons[wanted]);
 }
 
+QString manage_people();
+void manage_disconnect(const QString &id);
+
+// While someone controls this computer through Lunadesk ID access (a
+// password only: nobody here was asked), a card at the top of the screen
+// says so, how long, and ends it with one click, like the panels of
+// TeamViewer and RustDesk. Over every window and never taking the focus;
+// it can be dragged along the top edge. It folds into a small tab (the dot
+// and the time: someone is still seen to be connected) and opens again
+// with a click; a new session shows it whole. Not on Wayland, where a
+// program cannot place a window or keep it on top: the tray says it there.
+class IdBar : public QWidget {
+public:
+    IdBar()
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowDoesNotAcceptFocus |
+                               Qt::X11BypassWindowManagerHint) {
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_TranslucentBackground);
+        setWindowTitle(text("Lunaris: this computer is controlled through Lunadesk",
+                            "Lunaris: máy này đang được điều khiển qua Lunadesk"));
+        // Dark like the Lunaris session bar, but a warning and not a menu: an
+        // amber edge, square corners, and in the bottom right corner above
+        // the taskbar (the session bar of a viewer is at the top, and the
+        // picture of this screen is shown under it).
+        setStyleSheet(QStringLiteral(
+            "#card { background: rgba(17, 17, 20, 245); border: 1px solid rgba(245, 158, 11, 140); border-radius: 10px; }"
+            "#card[folded=\"true\"] { border-radius: 8px; }"
+            "QLabel { background: transparent; }"
+            "#dot { background: #f59e0b; border-radius: 4px; }"
+            "#title { color: #fafafa; font-size: 14px; font-weight: 600; }"
+            "#who { color: #a1a1aa; font-size: 12.5px; }"
+            "#sep { background: rgba(255, 255, 255, 38); }"
+            "#end { background: transparent; color: #fafafa; border: none; border-radius: 8px; padding: 0 12px;"
+            "  height: 32px; font-size: 13.5px; font-weight: 500; }"
+            "#end:hover { background: #e81123; color: #ffffff; }"
+            "#end:disabled { color: #71717a; background: transparent; }"
+            "#fold { background: transparent; color: #fafafa; border: none; border-radius: 6px; font-size: 13px; }"
+            "#fold:hover { background: rgba(255, 255, 255, 26); }"));
+        // Room around the pill for its shadow (clicks pass through there:
+        // the window is transparent).
+        auto *outer = new QVBoxLayout(this);
+        outer->setContentsMargins(16, 10, 16, 22);
+        card_ = new QWidget(this);
+        card_->setObjectName(QStringLiteral("card"));
+        card_->setAttribute(Qt::WA_StyledBackground);
+        auto *shadow = new QGraphicsDropShadowEffect(card_);
+        shadow->setBlurRadius(32);
+        shadow->setOffset(0, 8);
+        shadow->setColor(QColor(0, 0, 0, 128));
+        card_->setGraphicsEffect(shadow);
+        outer->addWidget(card_);
+        auto *row = new QHBoxLayout(card_);
+        row_ = row;
+        row->setSpacing(8);
+        auto *dot = new QLabel(card_);
+        dot->setObjectName(QStringLiteral("dot"));
+        dot->setFixedSize(8, 8);
+        row->addWidget(dot);
+        title_ = new QLabel(text("Being controlled", "Đang được điều khiển"), card_);
+        title_->setObjectName(QStringLiteral("title"));
+        row->addWidget(title_);
+        who_ = new QLabel(card_);
+        who_->setObjectName(QStringLiteral("who"));
+        // The name comes from the other side (cleaned by the agent): text only.
+        who_->setTextFormat(Qt::PlainText);
+        row->addWidget(who_);
+        sep_ = new QWidget(card_);
+        sep_->setObjectName(QStringLiteral("sep"));
+        sep_->setAttribute(Qt::WA_StyledBackground);
+        sep_->setFixedSize(1, 18);
+        row->addWidget(sep_);
+        end_ = new QPushButton(text("Disconnect", "Ngắt kết nối"), card_);
+        end_->setObjectName(QStringLiteral("end"));
+        end_->setCursor(Qt::PointingHandCursor);
+        end_->setFocusPolicy(Qt::NoFocus);
+        end_->setFixedHeight(32);
+        row->addWidget(end_);
+        fold_ = new QPushButton(card_);
+        fold_->setObjectName(QStringLiteral("fold"));
+        fold_->setCursor(Qt::PointingHandCursor);
+        fold_->setFocusPolicy(Qt::NoFocus);
+        fold_->setFixedSize(40, 32);
+        row->addWidget(fold_);
+        QObject::connect(end_, &QPushButton::clicked, this, [this] {
+            if (!id_.isEmpty())
+                manage_disconnect(id_);
+            end_->setEnabled(false);
+        });
+        QObject::connect(fold_, &QPushButton::clicked, this, [this] { set_folded(!folded_); });
+        auto *tick = new QTimer(this);
+        QObject::connect(tick, &QTimer::timeout, this, [this] { update_who(); });
+        tick->start(1000);
+        // Where it was left (its distance from the bottom right corner).
+        const QPoint kept = QSettings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper"))
+                                .value(QStringLiteral("idBarCorner"), QPoint(0, 0))
+                                .toPoint();
+        corner_ = QPoint(std::max(0, kept.x()), std::max(0, kept.y()));
+        if (QScreen *screen = QGuiApplication::primaryScreen())
+            QObject::connect(screen, &QScreen::availableGeometryChanged, this, [this] { place(); });
+        set_folded(false);
+    }
+
+    // The session shown: connection id, who (as the agent says) and since
+    // when (seconds since 1970). A new session shows the bar whole.
+    void set_person(const QString &id, const QString &name, qint64 since) {
+        const bool fresh = id != id_;
+        if (fresh) {
+            id_ = id;
+            end_->setEnabled(true);
+        }
+        name_ = name;
+        since_ = since;
+        update_who();
+        if (fresh && folded_)
+            set_folded(false);
+        else
+            fit();
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        press_ = e->globalPosition().toPoint();
+        grab_ = press_ - pos();
+        grabbing_ = true;
+        dragged_ = false;
+    }
+    // Moved anywhere on the screen; it keeps its distance from the bottom
+    // right corner, so folding or a longer name grows it to the left.
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (!grabbing_)
+            return;
+        const QPoint g = e->globalPosition().toPoint();
+        if ((g - press_).manhattanLength() > 4)
+            dragged_ = true;
+        const QRect a = area();
+        const QPoint top_left = g - grab_;
+        corner_ = QPoint(a.right() + 1 - (top_left.x() + width()), a.bottom() + 1 - (top_left.y() + height()));
+        place();
+    }
+    // Folded it stays faint, clear under the pointer.
+    void enterEvent(QEnterEvent *) override { setWindowOpacity(1.0); }
+    void leaveEvent(QEvent *) override { setWindowOpacity(folded_ ? kFaint : 1.0); }
+    void mouseReleaseEvent(QMouseEvent *) override {
+        // A click (not a drag) on the folded tab opens it.
+        if (grabbing_ && !dragged_ && folded_)
+            set_folded(false);
+        if (grabbing_ && dragged_)
+            QSettings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper")).setValue(QStringLiteral("idBarCorner"), corner_);
+        grabbing_ = false;
+    }
+
+private:
+    void set_folded(bool folded) {
+        folded_ = folded;
+        title_->setVisible(!folded);
+        sep_->setVisible(!folded);
+        end_->setVisible(!folded);
+        fold_->setVisible(!folded);
+        // Whole: 44 px high like the session bar; folded, a small pill of
+        // the dot and the time.
+        if (folded)
+            row_->setContentsMargins(12, 6, 14, 6);
+        else
+            row_->setContentsMargins(16, 6, 6, 6);
+        card_->setFixedHeight(folded ? 32 : 44);
+        card_->setProperty("folded", folded);
+        card_->style()->unpolish(card_);
+        card_->style()->polish(card_);
+        // A dash, as a window's minimise button.
+        fold_->setText(QString(QChar(0x2014)));
+        fold_->setToolTip(text("Make small (click it to open again)", "Thu nhỏ (bấm vào để mở lại)"));
+        card_->setToolTip(folded ? text("Being controlled: click to show", "Đang được điều khiển: bấm để hiện") : QString());
+        setCursor(folded ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setWindowOpacity(folded && !underMouse() ? kFaint : 1.0);
+        update_who();
+        fit();
+    }
+    void fit() {
+        card_->adjustSize();
+        adjustSize();
+        resize(sizeHint());
+        place();
+    }
+    // The screen without the taskbar.
+    QRect area() const {
+        QScreen *s = QGuiApplication::primaryScreen();
+        return s ? s->availableGeometry() : QRect(0, 0, 1280, 720);
+    }
+    void place() {
+        const QRect a = area();
+        corner_.setX(std::clamp(corner_.x(), 0, std::max(0, a.width() - width())));
+        corner_.setY(std::clamp(corner_.y(), 0, std::max(0, a.height() - height())));
+        move(a.right() + 1 - width() - corner_.x(), a.bottom() + 1 - height() - corner_.y());
+    }
+    void update_who() {
+        const qint64 secs = std::max<qint64>(0, QDateTime::currentSecsSinceEpoch() - since_);
+        const QString time = secs >= 3600 ? QStringLiteral("%1:%2:%3")
+                                                .arg(secs / 3600)
+                                                .arg(secs / 60 % 60, 2, 10, QLatin1Char('0'))
+                                                .arg(secs % 60, 2, 10, QLatin1Char('0'))
+                                          : QStringLiteral("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0')).arg(secs % 60, 2, 10, QLatin1Char('0'));
+        const QString who = name_.isEmpty() ? text("Someone", "Một người") : name_;
+        if (folded_) {
+            who_->setText(time);
+        } else {
+            const QString line = QStringLiteral("%1 %2 %3").arg(who, QString(QChar(0x00B7)), time);
+            who_->setText(who_->fontMetrics().elidedText(line, Qt::ElideMiddle, 300));
+        }
+        who_->setToolTip(who);
+    }
+
+    static constexpr double kFaint = 0.45;
+    QWidget *card_ = nullptr;
+    QHBoxLayout *row_ = nullptr;
+    QLabel *title_ = nullptr;
+    QWidget *sep_ = nullptr;
+    QLabel *who_ = nullptr;
+    QPushButton *end_ = nullptr;
+    QPushButton *fold_ = nullptr;
+    QString id_, name_;
+    qint64 since_ = 0;
+    QPoint press_, grab_;
+    bool grabbing_ = false;
+    bool dragged_ = false;
+    bool folded_ = false;
+    // The distance of the window from the bottom right corner of the screen
+    // without the taskbar (its transparent margins leave a gap at 0, 0).
+    QPoint corner_;
+};
+
+// Shows the bar while an ID session is open (`on`), for the first one the
+// agent lists; hides it otherwise.
+void show_id_bar(bool on) {
+    static IdBar *bar = nullptr;
+    if (QGuiApplication::platformName() == QLatin1String("wayland"))
+        return;
+    QJsonObject person;
+    if (on) {
+        const QJsonArray people = QJsonDocument::fromJson(manage_people().toUtf8()).array();
+        for (const QJsonValue &v : people) {
+            if (v.toObject().value(QStringLiteral("id")).toString().startsWith(QLatin1String("id-"))) {
+                person = v.toObject();
+                break;
+            }
+        }
+    }
+    if (person.isEmpty()) {
+        if (bar)
+            bar->hide();
+        return;
+    }
+    if (!bar)
+        bar = new IdBar();
+    bar->set_person(person.value(QStringLiteral("id")).toString(), person.value(QStringLiteral("name")).toString(),
+                    static_cast<qint64>(person.value(QStringLiteral("since")).toDouble()));
+    if (!bar->isVisible())
+        bar->show();
+    bar->raise();
+}
+
 // Who is connected to this computer now, one name per session (an empty
 // name: not known); empty while nobody is.
 QStringList viewers_now(bool *anyone) {
@@ -443,6 +713,14 @@ QString agent_program() {
     return QFileInfo::exists(beside) ? beside : name;
 }
 
+// The agent's commands run in the home folder, where the agent's service
+// runs: the agent takes an `agent_config.json` in its working folder over
+// the per-user one, so a helper started from some other folder (a checkout
+// with a test config) changed that file and not the running agent's.
+void agent_folder(QProcess &agent) {
+    agent.setWorkingDirectory(QDir::homePath());
+}
+
 // What run_agent answers when the account has two-step sign-in and its code
 // was not given (the agent's exit status 3): the window asks for the code.
 const QString kCodeNeeded = QStringLiteral("\x01code");
@@ -454,19 +732,32 @@ const QString kCodeNeeded = QStringLiteral("\x01code");
 // person can read (`@file` in place of `-` in the arguments), and
 // `restart` starts the service again. Elsewhere `restart` asks the running
 // agent to start again.
-QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000) {
+// `out`, when given, gets what the agent printed (its standard output).
+QString run_agent(QStringList args, const QString &input, bool restart, int wait_ms = 60000, QString *out = nullptr) {
 #ifdef Q_OS_WIN
-    QTemporaryFile file(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX.txt")));
+    // A folder of this person's own for what goes to and comes from the
+    // elevated agent: its standard input (`@file`), what it prints, and why
+    // it failed. Files made by the agent's own command line, not held open
+    // here (an open QTemporaryFile kept the elevated agent from writing
+    // into it: the owner link failed, 2026-12-11).
+    QTemporaryDir folder(QDir(QDir::tempPath()).filePath(QStringLiteral("lunaris-XXXXXX")));
+    if (!folder.isValid())
+        return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
+    const QString in_path = folder.filePath(QStringLiteral("in.txt"));
+    const QString out_path = folder.filePath(QStringLiteral("out.txt"));
+    const QString err_path = folder.filePath(QStringLiteral("err.txt"));
     if (!input.isEmpty()) {
-        if (!file.open())
+        QFile file(in_path);
+        if (!file.open(QIODevice::WriteOnly))
             return text("The agent could not be told", "Không chuyển được yêu cầu cho agent");
         file.write(input.toUtf8());
         file.close();
-        args.replaceInStrings(QRegularExpression(QStringLiteral("^-$")), QLatin1Char('@') + QDir::toNativeSeparators(file.fileName()));
+        args.replaceInStrings(QRegularExpression(QStringLiteral("^-$")), QLatin1Char('@') + QDir::toNativeSeparators(in_path));
     }
     QString command = QStringLiteral("\"%1\" --system").arg(QDir::toNativeSeparators(agent_program()));
     for (const QString &arg : args)
         command += QStringLiteral(" \"%1\"").arg(arg);
+    command += QStringLiteral(" > \"%1\" 2> \"%2\"").arg(QDir::toNativeSeparators(out_path), QDir::toNativeSeparators(err_path));
     if (restart)
         command += QStringLiteral(" && (net stop LunarisAgentService & net start LunarisAgentService)");
     const std::wstring wide = QStringLiteral("/c \"%1\"").arg(command).toStdWString();
@@ -486,12 +777,26 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
     CloseHandle(run.hProcess);
     if (exit_code == 3)
         return kCodeNeeded;
-    if (exit_code != 0)
+    if (exit_code != 0) {
+        // The last line the agent wrote is why (as on the other systems).
+        QFile err(err_path);
+        const QStringList lines = err.open(QIODevice::ReadOnly)
+            ? QString::fromUtf8(err.readAll()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts)
+            : QStringList();
+        if (!lines.isEmpty())
+            return lines.last().trimmed().right(300);
         return text("The agent could not do it (wrong details, or the server cannot be reached)",
                     "Agent không làm được việc này (sai thông tin, hoặc không tới được máy chủ)");
+    }
+    if (out) {
+        QFile printed(out_path);
+        if (printed.open(QIODevice::ReadOnly))
+            *out = QString::fromUtf8(printed.readAll());
+    }
     return QString();
 #else
     QProcess agent;
+    agent_folder(agent);
     agent.start(agent_program(), args);
     if (!agent.waitForStarted(5000))
         return text("lunaris-agent could not be started", "Không chạy được lunaris-agent");
@@ -509,6 +814,8 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
         const QStringList lines = QString::fromUtf8(agent.readAllStandardError()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         return lines.isEmpty() ? text("The agent could not do it", "Agent không làm được việc này") : lines.last().right(300);
     }
+    if (out)
+        *out = QString::fromUtf8(agent.readAllStandardOutput());
     if (restart)
         lunaris_helper_restart();
     return QString();
@@ -521,6 +828,7 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
 // says of itself fills in.
 QJsonObject agent_status() {
     QProcess agent;
+    agent_folder(agent);
     QStringList args{QStringLiteral("status"), QStringLiteral("--json")};
 #ifdef Q_OS_WIN
     args.prepend(QStringLiteral("--system"));
@@ -641,6 +949,7 @@ void create_tray() {
         const QStringList names = viewers_now(&watched);
         watched = watched && connected;
         update_tray_icon(watched);
+        show_id_bar(watched && lunaris_helper_id_session());
         if (g_tray->isVisible() != g_primary)
             g_tray->setVisible(g_primary);
         if (!watched)
@@ -792,6 +1101,7 @@ void manage_update_check(bool again) {
     g_update_asking = true;
     g_update_asked.start();
     auto *agent = new QProcess(g_app);
+    agent_folder(*agent);
     QObject::connect(agent, &QProcess::finished, [agent](int code, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && code == 0) {
             const QByteArray out = agent->readAllStandardOutput().trimmed();
@@ -866,4 +1176,70 @@ QString manage_people() {
 void manage_disconnect(const QString &id) {
     const QByteArray utf8 = id.toUtf8();
     lunaris_helper_disconnect(utf8.constData());
+}
+
+// ---- ID access (remote by ID and password through Lunadesk) ----
+
+// Asks the agent for its ID state (the password only when `password`);
+// manage_id_state gives the answer once it came.
+void manage_id_ask(bool password) {
+    lunaris_helper_id_ask(password);
+}
+
+// JSON of approval_channel::IdState ("" while not known: no agent, an
+// older one, or not asked yet). A password in it is given out this once.
+QString manage_id_state() {
+    char *raw = lunaris_helper_id_state();
+    if (!raw)
+        return QString();
+    const QString json = QString::fromUtf8(raw);
+    lunaris_helper_string_free(raw);
+    return json;
+}
+
+// Changes ID access with the agent's own command (`lunaris-agent id …`; on
+// Windows as administrator): `action` is on, off, clipboard-on,
+// clipboard-off, password-random, password (the chosen one in `value`, on
+// standard input or in a file, never on the command line), forget (the
+// account in `value`), or claim (the owner link, opened in the browser).
+// Empty when done; otherwise why not.
+QString manage_id(const QString &action, const QString &value) {
+    const QString id = QStringLiteral("id");
+    if (action == QLatin1String("on") || action == QLatin1String("off"))
+        return run_agent({id, action}, QString(), false);
+    if (action == QLatin1String("clipboard-on") || action == QLatin1String("clipboard-off"))
+        return run_agent({id, QStringLiteral("clipboard"), action.mid(10)}, QString(), false);
+    if (action == QLatin1String("password-random"))
+        return run_agent({id, QStringLiteral("password"), QStringLiteral("random")}, QString(), false);
+    if (action == QLatin1String("password")) {
+        if (value.trimmed().isEmpty() || value.contains(QLatin1Char('\n')))
+            return text("Enter the new password", "Hãy nhập mật khẩu mới");
+        return run_agent({id, QStringLiteral("password"), QStringLiteral("-")}, value, false);
+    }
+    if (action == QLatin1String("forget")) {
+        static const QRegularExpression account(QStringLiteral("^[a-z0-9]{16}$"));
+        if (!account.match(value).hasMatch())
+            return text("Not an account code", "Không phải mã tài khoản");
+        return run_agent({id, QStringLiteral("forget"), value}, QString(), false);
+    }
+    if (action == QLatin1String("claim")) {
+        QString printed;
+        const QString why = run_agent({id, QStringLiteral("claim")}, QString(), false, 60000, &printed);
+        if (!why.isEmpty())
+            return why;
+        for (const QString &line : printed.split(QLatin1Char('\n'))) {
+            const QString link = line.trimmed();
+            if (link.startsWith(QLatin1String("https://")) && link.contains(QLatin1String("/id/claim#"))) {
+                QDesktopServices::openUrl(QUrl(link));
+                return QString();
+            }
+        }
+        return text("The agent gave no link", "Agent không đưa ra link");
+    }
+    return text("Unknown request", "Yêu cầu không rõ");
+}
+
+// Puts `text` on the clipboard (the ID, or the password when asked to).
+void manage_copy(const QString &text) {
+    QGuiApplication::clipboard()->setText(text);
 }

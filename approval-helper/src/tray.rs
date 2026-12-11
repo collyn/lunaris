@@ -78,6 +78,30 @@ pub extern "C" fn lunaris_helper_viewers() -> *mut std::os::raw::c_char {
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
+/// Asks the agent for its ID access state, with the password only when
+/// `password` (the answer comes a moment later: [`lunaris_helper_id_state`]).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_id_ask(password: bool) {
+    crate::pending::id_ask(password);
+}
+
+/// The agent's ID access state as JSON (`approval_channel::IdState`), a
+/// string to give back to [`lunaris_helper_string_free`]; null while it is
+/// not known. A password in it is given out this once.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_id_state() -> *mut std::os::raw::c_char {
+    crate::pending::id_json()
+        .and_then(|json| std::ffi::CString::new(json).ok())
+        .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// Someone is connected through ID access (Lunadesk) now: the
+/// bar at the top of the screen says so (qt_app.cpp).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_id_session() -> bool {
+    crate::pending::id_session_open()
+}
+
 /// Who is connected, with the connection ids the window disconnects, as
 /// JSON (`pending::people_json`), a string to give back to
 /// [`lunaris_helper_string_free`]; null while the agent does not say.

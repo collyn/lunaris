@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question, Viewer, Viewers};
+use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, IdState, Question, Viewer, Viewers};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The questions waiting for an answer, oldest first.
@@ -27,6 +27,11 @@ static VIEWERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
 /// The same with connection ids, from an agent that takes disconnections
 /// (None: no agent, or an older one; empty: nobody is connected).
 static PEOPLE: Mutex<Option<Vec<Viewer>>> = Mutex::new(None);
+
+/// The agent's ID access state, as it last said (None: not asked yet, no
+/// agent, or one that does not say). A password in it is handed out once
+/// ([`id_json`]) and not kept.
+static ID: Mutex<Option<IdState>> = Mutex::new(None);
 
 /// The agent said what the tray offers. One that passes on the chat, or
 /// says who is connected, is told that this helper shows it.
@@ -60,6 +65,41 @@ pub fn on_viewers(viewers: Viewers) {
 /// disconnected from here).
 pub fn people_json() -> Option<String> {
     PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| serde_json::to_string(p).ok())
+}
+
+/// Someone is connected through ID access (Lunadesk): their connection ids
+/// begin with `id-` (agent/src/id_access.rs). The bar at the top of the
+/// screen (qt_app.cpp, `IdBar`) is shown while one is.
+pub fn id_session_open() -> bool {
+    PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.iter().any(|v| v.id.starts_with("id-")))
+}
+
+/// Asks the connected agent for its ID state (with the password only when
+/// `password`); nothing to an agent that does not take the question.
+pub fn id_ask(password: bool) {
+    let takes = INFO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|i| i.id_access);
+    if !takes {
+        return;
+    }
+    if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = remote.send(HelperRequest::IdAsk { password });
+    }
+}
+
+/// The agent said its ID state.
+pub fn on_id(state: IdState) {
+    *ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+}
+
+/// The ID state for the management window, as JSON (None: not known).
+/// A password in it is given this once and dropped here.
+pub fn id_json() -> Option<String> {
+    let mut id = ID.lock().unwrap_or_else(|e| e.into_inner());
+    let json = id.as_ref().and_then(|s| serde_json::to_string(s).ok());
+    if let Some(state) = id.as_mut() {
+        state.password = None;
+    }
+    json
 }
 
 /// The person here disconnects the session of connection `id` (only one
@@ -166,6 +206,7 @@ pub fn set_remote(remote: Option<UnboundedSender<HelperRequest>>) {
         // Without an agent nobody is known to be connected.
         *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *PEOPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = remote;
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -197,7 +238,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());
         // The tray: the agent's web page, and its Restart.
-        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None });
+        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None, id_access: false });
         assert_eq!(web_url().as_deref(), Some("https://srv:8090/"));
         // An agent from before the chat: nothing is said of it, nothing sent.
         assert!(!chat_available());
@@ -206,7 +247,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Restart));
         // An agent with the chat is told this helper shows it; its lines
         // wait for the window, and what the person writes goes back.
-        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None });
+        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None, id_access: false });
         assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
         // ... and that it shows who is connected.
         assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));
@@ -222,9 +263,30 @@ mod tests {
         let bob = Viewer { id: "c2".into(), name: "bob".into(), since: 1_765_000_000 };
         on_viewers(Viewers { names: vec!["bob".into()], people: Some(vec![bob]) });
         assert_eq!(people_json().as_deref(), Some(r#"[{"id":"c2","name":"bob","since":1765000000}]"#));
+        assert!(!id_session_open());
         disconnect("c9");
         disconnect("c2");
         assert_eq!(rx.recv().await, Some(HelperRequest::Disconnect("c2".into())));
+        // Someone through ID access: the bar at the top of the screen.
+        let by_id = Viewer { id: "id-0f3c".into(), name: "Lunadesk ID: account abcd… at 192.0.2.1".into(), since: 1_765_000_001 };
+        on_viewers(Viewers { names: vec![by_id.name.clone()], people: Some(vec![by_id]) });
+        assert!(id_session_open());
+        on_viewers(Viewers::default());
+        assert!(!id_session_open());
+        // The ID state: not asked of an agent that does not take it; asked
+        // of one that does, and a password in it is handed out once.
+        id_ask(true);
+        on_info(AgentInfo { chat: true, viewers: true, id_access: true, ..Default::default() });
+        assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
+        assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));
+        id_ask(true);
+        assert_eq!(rx.recv().await, Some(HelperRequest::IdAsk { password: true }));
+        assert_eq!(id_json(), None);
+        on_id(IdState { enabled: true, id: "847649366082".into(), password_set: true, password: Some("p".into()), ..Default::default() });
+        assert!(id_json().unwrap().contains(r#""password":"p""#));
+        let again = id_json().unwrap();
+        assert!(again.contains("847649366082") && !again.contains("password\":"), "{again}");
+        assert!(!again.contains(r#""password":"#));
         assert!(chat_available());
         assert_eq!(take_chat_json(), None);
         on_chat(ChatEntry { id: "m1".into(), text: "hi".into(), from: "alice".into(), sent_at: 3, ..Default::default() });
@@ -241,6 +303,7 @@ mod tests {
         assert!(!chat_available());
         assert_eq!(viewers(), None, "nobody is known to be connected without an agent");
         assert_eq!(people_json(), None);
+        assert_eq!(id_json(), None);
         answer(7, true);
         assert!(rx.recv().await.is_none());
     }

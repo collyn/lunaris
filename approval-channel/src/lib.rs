@@ -165,6 +165,72 @@ pub struct AgentInfo {
     /// itself while it has not. Older agents leave it out (not known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<bool>,
+    /// The agent says its ID access state when asked ([`IdState`],
+    /// [`HelperRequest::IdAsk`]). Older agents leave it out: they take no
+    /// such question (and would end the channel on one).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_access: bool,
+}
+
+/// The agent's ID access (remote by ID and password through Lunadesk), as
+/// the helper's window shows it to the person at this computer. The
+/// password is in it only when asked for ([`HelperRequest::IdAsk`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdState {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The ID (digits only); empty while there is none yet.
+    #[serde(default)]
+    pub id: String,
+    /// Whether there is a password.
+    #[serde(default)]
+    pub password_set: bool,
+    /// The password, only when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// The password was chosen by someone here (not generated).
+    #[serde(default)]
+    pub chosen: bool,
+    /// The Lunadesk accounts that may connect.
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    /// Any signed-in Lunadesk account that knows the password may connect.
+    #[serde(default)]
+    pub any_account: bool,
+    #[serde(default)]
+    pub clipboard: bool,
+}
+
+const ID_ASK_LINE: &str = "@lunaris-id-ask";
+const ID_ASK_PASSWORD_LINE: &str = "@lunaris-id-ask password";
+const ID_PREFIX: &str = "@lunaris-id ";
+
+/// The helper's question for the ID state, helper to agent.
+pub fn id_ask_line(password: bool) -> &'static str {
+    if password {
+        ID_ASK_PASSWORD_LINE
+    } else {
+        ID_ASK_LINE
+    }
+}
+
+/// Whether a line is [`id_ask_line`], and with the password.
+pub fn parse_id_ask_line(line: &str) -> Option<bool> {
+    match line.trim() {
+        ID_ASK_LINE => Some(false),
+        ID_ASK_PASSWORD_LINE => Some(true),
+        _ => None,
+    }
+}
+
+/// The line of the ID state, agent to helper (without the newline).
+pub fn id_line(state: &IdState) -> String {
+    format!("{ID_PREFIX}{}", serde_json::to_string(state).unwrap_or_default())
+}
+
+/// The ID state in a line of [`id_line`]; None for anything else.
+pub fn parse_id_line(line: &str) -> Option<IdState> {
+    serde_json::from_str(line.trim().strip_prefix(ID_PREFIX)?).ok()
 }
 
 /// Who is connected to this computer right now (stream sessions), as the
@@ -323,6 +389,9 @@ pub enum HelperRequest {
     /// The person here disconnects the session of this connection id; only
     /// to an agent whose [`Viewers::people`] came.
     Disconnect(String),
+    /// Asks for the ID state ([`IdState`]), with the password or not; only
+    /// to an agent whose [`AgentInfo::id_access`] is set.
+    IdAsk { password: bool },
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -352,6 +421,11 @@ pub trait Answerer: Send + Sync + 'static {
     fn viewers_detach(&self, _token: u64) {}
     /// The person here disconnects the session of connection `id`.
     fn disconnect(&self, _id: &str) {}
+    /// The ID access state, with the password when `password`; None when
+    /// it cannot be told.
+    fn id_state(&self, _password: bool) -> Option<IdState> {
+        None
+    }
     /// A helper answers from now on: each question and withdrawal goes to
     /// `sink` (which must not block). Returns what [`Answerer::detach`]
     /// takes.
@@ -369,6 +443,28 @@ pub const READY_LINE: &str = "@lunaris-approval-ready";
 
 /// The named pipe on Windows.
 pub const PIPE_NAME: &str = r"\\.\pipe\lunaris-approval";
+
+/// The pipe this agent and helper use: [`PIPE_NAME`], or for a test agent
+/// run beside the installed one (with its own helper) the name in
+/// `LUNARIS_APPROVAL_PIPE`, taken only when it is [`PIPE_NAME`] with a
+/// suffix (`…\lunaris-approval-test`). The pipe's security is the same.
+pub fn pipe_name() -> String {
+    pipe_name_from(std::env::var("LUNARIS_APPROVAL_PIPE").ok().as_deref())
+}
+
+fn pipe_name_from(asked: Option<&str>) -> String {
+    match asked {
+        Some(name)
+            if name.len() > PIPE_NAME.len() + 1
+                && name.starts_with(PIPE_NAME)
+                && name.as_bytes()[PIPE_NAME.len()] == b'-'
+                && name[PIPE_NAME.len() + 1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            name.to_string()
+        }
+        _ => PIPE_NAME.to_string(),
+    }
+}
 
 /// The longest line read from the other end (questions carry what the
 /// other side says of itself; answers are short).
@@ -426,6 +522,7 @@ where
     let chat_token = std::sync::Mutex::new(None::<u64>);
     let (viewers_tx, mut viewers_rx) = mpsc::unbounded_channel::<Viewers>();
     let viewers_token = std::sync::Mutex::new(None::<u64>);
+    let (id_tx, mut id_rx) = mpsc::unbounded_channel::<IdState>();
     let mut reader = BufReader::new(reader);
     let read = async {
         loop {
@@ -456,6 +553,12 @@ where
                 answerer.disconnect(&id);
                 continue;
             }
+            if let Some(password) = parse_id_ask_line(&line) {
+                if let Some(state) = answerer.id_state(password) {
+                    let _ = id_tx.send(state);
+                }
+                continue;
+            }
             if line.trim() == VIEWERS_READY_LINE {
                 let mut token = viewers_token.lock().unwrap_or_else(|e| e.into_inner());
                 if token.is_none() {
@@ -482,6 +585,7 @@ where
                 },
                 Some(entry) = chat_rx.recv() => chat_line(&entry),
                 Some(viewers) = viewers_rx.recv() => viewers_line(&viewers),
+                Some(state) = id_rx.recv() => id_line(&state),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -509,6 +613,7 @@ where
 /// answers and requests given on `requests`, until the agent goes away
 /// (Ok) or sends something else (Err). Err(NotConnected) when the agent
 /// turned this helper away (another one answers).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_answerer<R, W>(
     reader: R,
     mut writer: W,
@@ -517,6 +622,7 @@ pub async fn run_answerer<R, W>(
     on_info: impl Fn(AgentInfo),
     on_chat: impl Fn(ChatEntry),
     on_viewers: impl Fn(Viewers),
+    on_id: impl Fn(IdState),
     requests: &mut mpsc::UnboundedReceiver<HelperRequest>,
 ) -> io::Result<()>
 where
@@ -549,6 +655,10 @@ where
                 on_viewers(viewers);
                 continue;
             }
+            if let Some(state) = parse_id_line(&line) {
+                on_id(state);
+                continue;
+            }
             match parse_event_line(&line) {
                 Some(event) => on_event(event),
                 None => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question")),
@@ -564,6 +674,7 @@ where
                 HelperRequest::Chat(send) => chat_send_line(&send),
                 HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
                 HelperRequest::Disconnect(id) => disconnect_line(&id),
+                HelperRequest::IdAsk { password } => id_ask_line(password).to_string(),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1010,7 +1121,7 @@ mod pipe {
                 .write_dac(true)
                 // The one answering and the next one, told to go away.
                 .max_instances(8)
-                .create_with_security_attributes_raw(PIPE_NAME, &mut sa as *mut _ as *mut c_void)
+                .create_with_security_attributes_raw(pipe_name(), &mut sa as *mut _ as *mut c_void)
         }
     }
 
@@ -1075,13 +1186,13 @@ mod pipe {
             match create(true, allowed.as_deref()) {
                 Ok(s) => break s,
                 Err(e) => {
-                    warn!("Approval helper: cannot create {} ({}); trying again", PIPE_NAME, e);
+                    warn!("Approval helper: cannot create {} ({}); trying again", pipe_name(), e);
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     allowed = answerer();
                 }
             }
         };
-        info!("Approval helper: waiting on {}", PIPE_NAME);
+        info!("Approval helper: waiting on {}", pipe_name());
         let busy = Arc::new(AtomicBool::new(false));
         loop {
             tokio::select! {
@@ -1182,7 +1293,7 @@ mod pipe {
     }
 
     pub fn connect() -> io::Result<NamedPipeClient> {
-        let name = wide_z(PIPE_NAME);
+        let name = wide_z(&pipe_name());
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
@@ -1210,6 +1321,16 @@ mod pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_suffix_of_the_pipe_name_is_taken() {
+        assert_eq!(pipe_name_from(None), PIPE_NAME);
+        assert_eq!(pipe_name_from(Some(r"\\.\pipe\lunaris-approval-test")), r"\\.\pipe\lunaris-approval-test");
+        for bad in [r"\\.\pipe\other", r"\\.\pipe\lunaris-approval", r"\\.\pipe\lunaris-approval-", r"\\.\pipe\lunaris-approvalx",
+                    r"\\.\pipe\lunaris-approval-a\b", r"\\remote\pipe\lunaris-approval-a"] {
+            assert_eq!(pipe_name_from(Some(bad)), PIPE_NAME, "{bad}");
+        }
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::duplex;
@@ -1270,7 +1391,7 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false }
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
@@ -1284,6 +1405,17 @@ mod tests {
         }
         fn disconnect(&self, id: &str) {
             self.disconnected.lock().unwrap().push(id.to_string());
+        }
+        fn id_state(&self, password: bool) -> Option<IdState> {
+            Some(IdState {
+                enabled: true,
+                id: "847649366082".into(),
+                password_set: true,
+                password: password.then(|| "violet-quartz".into()),
+                accounts: vec!["abcdefghijklmnop".into()],
+                clipboard: true,
+                ..IdState::default()
+            })
         }
         fn restart(&self) {
             self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -1307,7 +1439,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1369,6 +1501,8 @@ mod tests {
         let c = chats.clone();
         let viewers = Arc::new(Mutex::new(Vec::new()));
         let v = viewers.clone();
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let d = ids.clone();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let helper = tokio::spawn(async move {
             run_answerer(
@@ -1381,6 +1515,7 @@ mod tests {
                 move |info| i.lock().unwrap().push(info),
                 move |entry| c.lock().unwrap().push(entry),
                 move |who| v.lock().unwrap().push(who),
+                move |state| d.lock().unwrap().push(state),
                 &mut arx,
             )
             .await
@@ -1399,7 +1534,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.
@@ -1455,6 +1590,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(*questions.disconnected.lock().unwrap(), vec!["c-7f3a".to_string()]);
+
+        // The ID state when asked: the password only when asked for.
+        atx.send(HelperRequest::IdAsk { password: false }).unwrap();
+        atx.send(HelperRequest::IdAsk { password: true }).unwrap();
+        while ids.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let got = ids.lock().unwrap().clone();
+        assert_eq!((got[0].password.as_deref(), got[0].id.as_str(), got[0].password_set), (None, "847649366082", true));
+        assert_eq!(got[1].password.as_deref(), Some("violet-quartz"));
 
         // The helper goes away (its answers' sender dropped): detached.
         drop(atx);
@@ -1547,13 +1692,13 @@ mod tests {
     async fn helper_side_turned_away() {
         for (sent, kind) in [(&b""[..], io::ErrorKind::NotConnected), (&b"hello\n"[..], io::ErrorKind::InvalidData)] {
             let (_atx, mut arx) = mpsc::unbounded_channel();
-            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
+            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
             assert_eq!(r.unwrap_err().kind(), kind);
         }
         // An agent that is ready, then sends something else.
         let (_atx, mut arx) = mpsc::unbounded_channel();
         let sent = format!("{READY_LINE}\nnonsense\n");
-        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
+        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 

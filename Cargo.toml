@@ -9,11 +9,12 @@ members = [
     "client-desktop",
     "client-qml",
     "connectors/template",
+    "id-handshake",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.9.9"
+version = "0.10.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
