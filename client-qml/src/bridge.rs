@@ -1915,8 +1915,7 @@ impl qobject::StreamBridge {
 
     pub fn open_full_remote(self: Pin<&mut Self>, display_id: QString, width: i32, height: i32) {
         let display = display_id.to_string();
-        // A monitor's id (DXGI output index), not a window's.
-        if display.is_empty() || display.len() > 8 || !display.chars().all(|c| c.is_ascii_digit()) {
+        if !is_monitor_id(&display) {
             return;
         }
         if self.full_remote_open() {
@@ -1953,6 +1952,15 @@ impl qobject::StreamBridge {
 
 /// A second client of this session's host, for display `display` (a
 /// window, or a monitor), with the session's settings.
+/// A monitor's id, not a window's: a Windows host's DXGI output index, or a
+/// Linux host's ("kms:card2:DP-2"; its lock screen, shown to unlock it).
+fn is_monitor_id(display: &str) -> bool {
+    !display.is_empty()
+        && display.len() <= 64
+        && !display.starts_with("window:")
+        && display.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.'))
+}
+
 fn another_client(display: &str) -> Option<std::process::Command> {
     let active = ACTIVE_CONFIG.lock().unwrap().clone();
     let args = active.or_else(|| APP_ARGS.get().cloned())?;
@@ -4948,5 +4956,20 @@ mod security_fix_tests {
         assert!(webtransport_pinned_digest(None, None).is_err());
         assert!(webtransport_pinned_digest(Some("zz"), None).is_err());
         assert!(webtransport_pinned_digest(None, Some("t")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod monitor_id_tests {
+    use super::is_monitor_id;
+
+    #[test]
+    fn monitors_of_both_hosts_not_windows() {
+        assert!(is_monitor_id("0"));
+        assert!(is_monitor_id("kms:card2:DP-2"));
+        assert!(!is_monitor_id("window:12"));
+        assert!(!is_monitor_id(""));
+        assert!(!is_monitor_id("a b"));
+        assert!(!is_monitor_id("--server=x;y"));
     }
 }

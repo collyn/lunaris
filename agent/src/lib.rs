@@ -16,6 +16,8 @@ pub mod approval;
 mod app_icons;
 mod app_popups;
 mod apps;
+#[cfg(target_os = "linux")]
+mod desktop_entries;
 mod chat;
 mod wake;
 mod restart;
@@ -2560,6 +2562,7 @@ async fn run_session_logic(
                 let mut display_id = display_id;
                 if let (Some(id), None) = (app_id.filter(|id| *id > 0), source.as_ref()) {
                     let Some(app) = crate::apps::find(id) else {
+                        warn!("Application {id} asked for: this computer does not offer it");
                         let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
                             target_id: client_id.clone(),
                             status: "failed".into(),
@@ -2598,6 +2601,7 @@ async fn run_session_logic(
                                         display_id = Some(window);
                                         ("", String::new())
                                     } else {
+                                        info!("\"{}\" shows no window yet: its viewer asks again", app.name);
                                         ("starting", format!("Starting {}…", app.name))
                                     }
                                 }

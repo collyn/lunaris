@@ -1,0 +1,11 @@
+# KDE Plasma (Wayland): lets lunaris-agent use KWin's window list and the
+# stream of one window, for application windows (agent/src/apps.rs,
+# lunaris-media capture/linux_kwin.rs). KWin offers these restricted
+# interfaces only to a program whose .desktop file, matched by Exec, lists
+# them (as Sunshine's does). Not in the menu.
+[Desktop Entry]
+Type=Application
+Name=Lunaris Agent (KWin permissions)
+Exec=/usr/bin/lunaris-agent
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,zkde_screencast_unstable_v1

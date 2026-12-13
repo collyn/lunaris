@@ -130,7 +130,7 @@ pub fn apps_msg(suggestions: bool) -> common::AppsMsg {
     } else {
         Vec::new()
     };
-    common::AppsMsg { apps, suggestions, windows: open_windows(), icons, supported: cfg!(target_os = "windows") }
+    common::AppsMsg { apps, suggestions, windows: open_windows(), icons, supported: platform::supported() }
 }
 
 /// The windows a person could open on their own now: an application's
@@ -337,7 +337,11 @@ pub fn launch(app: &AppEntry) -> Result<(), String> {
     {
         let mut launched = LAUNCHED.lock().unwrap();
         let launched = launched.get_or_insert_with(Default::default);
-        if launched.get(&app.id).is_some_and(|at| at.elapsed() < RELAUNCH_AFTER) {
+        // Not while it is starting; started again at once when it exited
+        // (closed, or a start that failed).
+        let runs = || platform::running_programs().iter().any(|p| app.owns_program(p));
+        if let Some(at) = launched.get(&app.id).filter(|at| at.elapsed() < RELAUNCH_AFTER && runs()) {
+            log::info!("\"{}\" was started {} s ago: not started again yet", app.name, at.elapsed().as_secs());
             return Ok(());
         }
         launched.insert(app.id, std::time::Instant::now());
@@ -428,14 +432,26 @@ pub fn moving_window(ids: &[String]) -> Option<String> {
     // (League of Legends, a title bar it draws).
     let moving = ids.iter().find(|id| hwnd_of(id).is_some_and(platform::in_move_size)).cloned().or_else(|| {
         (down && last.1)
-            // Moved at the same size: not resized by a left or top edge.
+            // Moved at the same size: not resized by a left or top edge. The
+            // same within 2 px: KWin's places are fractional, rounded each
+            // time (a window moved there may change its size by a pixel).
             .then(|| {
+                let same_size = |q: &(i32, i32, i32, i32), p: &(i32, i32, i32, i32)| {
+                    (q.2 - p.2).abs() <= 2 && (q.3 - p.3).abs() <= 2
+                };
                 at.iter()
-                    .find(|(id, p)| last.0.iter().any(|(i, q)| i == id && (q.0, q.1) != (p.0, p.1) && (q.2, q.3) == (p.2, p.3)))
+                    .find(|(id, p)| last.0.iter().any(|(i, q)| i == id && (q.0, q.1) != (p.0, p.1) && same_size(q, p)))
                     .map(|(id, _)| id.clone())
             })
             .flatten()
     });
+    if moving.is_none() && down && last.1 {
+        for (id, p) in &at {
+            if let Some((_, q)) = last.0.iter().find(|(i, q)| i == id && (q.0, q.1) != (p.0, p.1)) {
+                log::info!("Window {id}: moved from {q:?} to {p:?} with the button held: not taken as a move");
+            }
+        }
+    }
     if !down {
         // Kept on its monitor: a program draws only what is on a screen
         // (the rest of its picture would stay as it was).
@@ -487,6 +503,10 @@ pub fn close(display_id: &str) {
 #[cfg(target_os = "windows")]
 mod platform {
     use super::AppEntry;
+
+    pub fn supported() -> bool {
+        true
+    }
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, ERROR_ELEVATION_REQUIRED, HANDLE, HWND, LPARAM};
     use windows::Win32::System::Threading::{
@@ -1118,9 +1138,333 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// KDE Plasma on Wayland: KWin's windows (lunaris_media::capture::linux_kwin),
+/// applications from their `.desktop` files (desktop_entries.rs). A window's
+/// "program" is `<its app id>.desktop`, the file an application of apps.json
+/// names; the program it runs is where it was started from.
+#[cfg(target_os = "linux")]
 mod platform {
     use super::AppEntry;
+    use lunaris_media::capture::linux_kwin::{self as kwin, state, KwinWindow};
+
+    pub struct WindowEntry {
+        pub hwnd: isize,
+        pub title: String,
+        pub program: String,
+        pub started_by: Vec<String>,
+        pub width: u32,
+        pub height: u32,
+        pub fullscreen: bool,
+        pub focused: bool,
+    }
+
+    pub fn supported() -> bool {
+        kwin::available()
+    }
+
+    /// The program process `pid` runs (`/usr/bin/dolphin`).
+    fn exe_of(pid: u32) -> Option<String> {
+        (pid != 0).then(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok()).flatten().map(|p| p.to_string_lossy().into_owned())
+    }
+
+    fn entry_of(w: &KwinWindow) -> WindowEntry {
+        WindowEntry {
+            hwnd: w.handle,
+            title: w.title.clone(),
+            program: format!("{}.desktop", w.app_id),
+            started_by: exe_of(w.pid).into_iter().collect(),
+            width: w.geometry.2,
+            height: w.geometry.3,
+            fullscreen: w.state & state::FULLSCREEN != 0,
+            focused: w.state & state::ACTIVE != 0,
+        }
+    }
+
+    /// An application's own window: not a dialog, not the desktop's
+    /// (Plasma's panels and the like are left out of the task bar).
+    fn is_app_window(w: &KwinWindow) -> bool {
+        w.parent.is_none() && w.state & state::SKIP_TASKBAR == 0 && !w.app_id.is_empty() && !is_portal(w)
+    }
+
+    /// A dialog of the desktop portal (a file chooser an application asked
+    /// for): a window of the portal's own process, often with no parent (an
+    /// XWayland application, Electron's, cannot name its window to it).
+    fn is_portal(w: &KwinWindow) -> bool {
+        w.app_id.starts_with("org.freedesktop.impl.portal") || w.app_id.starts_with("xdg-desktop-portal")
+    }
+
+    /// The application window active last (looked at by `window_state`), and
+    /// for each portal dialog with no parent the window active before it
+    /// showed: taken as its parent.
+    static LAST_ACTIVE: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+    static PORTAL_OWNERS: std::sync::Mutex<Vec<(isize, isize)>> = std::sync::Mutex::new(Vec::new());
+
+    fn portal_owners(all: &[KwinWindow]) -> Vec<(isize, isize)> {
+        let mut last = LAST_ACTIVE.lock().unwrap();
+        if let Some(w) = all.iter().find(|w| w.state & state::ACTIVE != 0 && is_app_window(w)) {
+            *last = Some(w.handle);
+        }
+        let mut owners = PORTAL_OWNERS.lock().unwrap();
+        owners.retain(|(dialog, _)| all.iter().any(|w| w.handle == *dialog));
+        for w in all.iter().filter(|w| is_portal(w) && w.parent.is_none()) {
+            if !owners.iter().any(|(d, _)| *d == w.handle) {
+                if let Some(owner) = *last {
+                    log::info!("Window {}: a portal dialog (\"{}\"), taken as window {}'s", w.handle, w.title, owner);
+                    owners.push((w.handle, owner));
+                }
+            }
+        }
+        owners.clone()
+    }
+
+    pub fn top_level_windows() -> Vec<WindowEntry> {
+        kwin::windows().iter().filter(|w| is_app_window(w)).map(entry_of).collect()
+    }
+
+    pub fn bring_to_front(hwnd: isize) {
+        let Some(w) = kwin::window(hwnd) else { return };
+        if w.state & state::MINIMIZED != 0 {
+            kwin::set_state(hwnd, state::MINIMIZED, false);
+        }
+        if w.state & state::ACTIVE == 0 {
+            kwin::set_state(hwnd, state::ACTIVE, true);
+        }
+    }
+
+    /// KWin draws a minimised window's stream too; it is shown again so
+    /// that what the viewer does reaches it.
+    pub fn restore_if_minimized(hwnd: isize) -> bool {
+        let minimized = kwin::window(hwnd).is_some_and(|w| w.state & state::MINIMIZED != 0);
+        if minimized {
+            kwin::set_state(hwnd, state::MINIMIZED, false);
+        }
+        minimized
+    }
+
+    pub fn secure_prompt() -> Option<isize> {
+        None
+    }
+
+    /// The programs running now (their files), and the `.desktop` files of
+    /// the windows open.
+    pub fn running_programs() -> Vec<String> {
+        let mut list: Vec<String> = std::fs::read_dir("/proc")
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+                    .filter_map(exe_of)
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.extend(kwin::windows().into_iter().filter(|w| !w.app_id.is_empty()).map(|w| format!("{}.desktop", w.app_id)));
+        list.sort();
+        list.dedup();
+        list
+    }
+
+    fn info_of(w: &KwinWindow) -> common::AppWindowInfo {
+        common::AppWindowInfo {
+            id: format!("window:{}", w.handle),
+            title: w.title.clone(),
+            width: w.geometry.2,
+            height: w.geometry.3,
+            // A window stream follows its window when it covers the screen:
+            // no switch to the whole monitor (the Windows host's) here.
+            fullscreen: false,
+            focused: w.state & state::ACTIVE != 0,
+        }
+    }
+
+    /// The window's title; the application's other windows (same process
+    /// or same app id), and the dialogs of all of them.
+    pub fn window_state(hwnd: isize) -> Option<super::WindowState> {
+        let all = kwin::windows();
+        let main = all.iter().find(|w| w.handle == hwnd)?;
+        let windows: Vec<&KwinWindow> = all
+            .iter()
+            .filter(|w| w.handle != hwnd && is_app_window(w))
+            .filter(|w| (main.pid != 0 && w.pid == main.pid) || w.app_id == main.app_id)
+            .collect();
+        let shown = |h: isize| h == hwnd || windows.iter().any(|w| w.handle == h);
+        let owners = portal_owners(&all);
+        let parent_of = |w: &KwinWindow| w.parent.or_else(|| owners.iter().find(|(d, _)| *d == w.handle).map(|(_, o)| *o));
+        let dialogs = all.iter().filter(|w| parent_of(w).is_some_and(shown));
+        let others = windows
+            .iter()
+            .map(|w| super::OtherWindow { info: info_of(w), owner: None })
+            .chain(dialogs.map(|w| super::OtherWindow { info: info_of(w), owner: parent_of(w).map(|p| format!("window:{p}")) }))
+            .filter(|o| o.info.width >= 32 && o.info.height >= 32)
+            .collect();
+        // The screen is locked: the window is not shown (lunaris-media
+        // linux_kwin), its viewer opens the whole screen to unlock it.
+        let (fullscreen, monitor) = match kwin::screen_locked().then(primary_screen).flatten() {
+            Some(m) => (true, Some(m)),
+            None => (false, None),
+        };
+        Some(super::WindowState { title: main.title.clone(), fullscreen, monitor, others })
+    }
+
+    /// The primary screen (its display id and size), looked at most every
+    /// 30 s.
+    fn primary_screen() -> Option<(String, u32, u32)> {
+        type Seen = Option<(std::time::Instant, Option<(String, u32, u32)>)>;
+        static LAST: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
+        if let Some((at, m)) = LAST.lock().unwrap().clone() {
+            if at.elapsed() < std::time::Duration::from_secs(30) {
+                return m;
+            }
+        }
+        // Called on a blocking task of the runtime.
+        let list = tokio::runtime::Handle::try_current()
+            .ok()?
+            .block_on(lunaris_media::capture::list_displays_for_capabilities())
+            .unwrap_or_default();
+        let m = list
+            .iter()
+            .find(|d| d.is_primary)
+            .or_else(|| list.first())
+            .map(|d| (d.id.clone(), d.width, d.height));
+        *LAST.lock().unwrap() = Some((std::time::Instant::now(), m.clone()));
+        m
+    }
+
+    /// The viewer's window was resized: the window takes its size (the
+    /// stream is the window with its frame), or is maximised with it.
+    pub fn resize(hwnd: isize, width: u32, height: u32, maximized: bool) {
+        let Some(w) = kwin::window(hwnd) else { return };
+        let is_max = w.state & state::MAXIMIZED != 0;
+        if maximized {
+            if !is_max {
+                kwin::set_state(hwnd, state::MAXIMIZED, true);
+            }
+            return;
+        }
+        if is_max {
+            kwin::set_state(hwnd, state::MAXIMIZED, false);
+        }
+        if (w.geometry.2, w.geometry.3) != (width, height) {
+            kwin::resize(hwnd, width, height);
+        }
+    }
+
+    pub fn close(hwnd: isize) {
+        kwin::close(hwnd);
+    }
+
+    /// The window under the host's pointer (the active one first, where
+    /// windows overlap) and the part of its frame there, as WM_NCHITTEST
+    /// codes (`hit_name`). The stream shows KWin's frame: the middle of the
+    /// title bar moves the viewer's window, its edges resize it; its
+    /// buttons are pressed on the host (KWin minimises, maximises, closes).
+    pub fn hit_under_pointer() -> Option<(isize, i64)> {
+        let (px, py) = lunaris_media::input::desktop_pointer()?;
+        let inside = |w: &&KwinWindow| {
+            let (x, y, wd, ht) = w.geometry;
+            px >= x && py >= y && px < x + wd as i32 && py < y + ht as i32
+        };
+        let all = kwin::windows();
+        let w = all
+            .iter()
+            .filter(|w| w.state & state::MINIMIZED == 0)
+            .filter(inside)
+            .max_by_key(|w| w.state & state::ACTIVE != 0)?;
+        Some((w.handle, frame_hit(w.geometry, w.client_geometry, w.state & state::MAXIMIZED != 0, (px, py))))
+    }
+
+    /// The part of a window's frame at `p`: `frame` and `client` are its
+    /// outer and inner geometry (x, y, width, height).
+    fn frame_hit(frame: (i32, i32, u32, u32), client: (i32, i32, u32, u32), maximized: bool, p: (i32, i32)) -> i64 {
+        const CLIENT: i64 = 1;
+        let (fx, fy, fw, fh) = (frame.0, frame.1, frame.2 as i32, frame.3 as i32);
+        let (x, y) = (p.0 - fx, p.1 - fy);
+        let (left, top) = (client.0 - fx, client.1 - fy);
+        let right = fw - (client.0 - fx) - client.2 as i32;
+        let bottom = fh - (client.1 - fy) - client.3 as i32;
+        if client.2 == 0 || top <= 0 {
+            // No frame (a window drawing its own title bar): its own.
+            return CLIENT;
+        }
+        if !maximized {
+            // Edges: the frame's borders, at least a few pixels wide.
+            let edge = |b: i32| b.max(5);
+            let (l, r) = (x < edge(left), x >= fw - edge(right));
+            let (t, b) = (y < 4, y >= fh - edge(bottom));
+            match (t, b, l, r) {
+                (true, _, true, _) => return 13,
+                (true, _, _, true) => return 14,
+                (_, true, true, _) => return 16,
+                (_, true, _, true) => return 17,
+                (true, ..) => return 12,
+                (_, true, ..) => return 15,
+                (_, _, true, _) => return 10,
+                (_, _, _, true) => return 11,
+                _ => {}
+            }
+        }
+        if y < top {
+            // The title bar: its buttons (about as wide as it is high,
+            // at both ends) are the host's.
+            let buttons = top + 4;
+            if x < left + 2 * buttons || x >= fw - right - 4 * buttons {
+                return CLIENT;
+            }
+            return 2;
+        }
+        CLIENT
+    }
+
+    pub fn in_move_size(_hwnd: isize) -> bool {
+        // KWin's own moves show as the window moving while the button is
+        // held (`moving_window`).
+        false
+    }
+
+    pub fn left_button_down() -> bool {
+        lunaris_media::input::left_button_held()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn frame_parts() {
+        // A 400x300 window at (100, 50), a 30 px title bar, 2 px borders.
+        let frame = (100, 50, 400, 300);
+        let client = (102, 80, 396, 268);
+        let hit = |x, y| frame_hit(frame, client, false, (100 + x, 50 + y));
+        assert_eq!(hit(200, 15), 2, "title bar");
+        assert_eq!(hit(390, 15), 1, "close button");
+        assert_eq!(hit(10, 15), 1, "menu button");
+        assert_eq!(hit(200, 150), 1, "inside");
+        assert_eq!(hit(1, 150), 10);
+        assert_eq!(hit(398, 150), 11);
+        assert_eq!(hit(200, 1), 12);
+        assert_eq!(hit(200, 298), 15);
+        assert_eq!(hit(399, 299), 17);
+        assert_eq!(frame_hit(frame, client, true, (300, 51)), 2, "maximised: no edges");
+        assert_eq!(frame_hit(frame, frame, false, (300, 60)), 1, "no frame");
+    }
+
+    pub fn origin(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let (x, y, w, h) = kwin::window(hwnd)?.geometry;
+        Some((x, y, w as i32, h as i32))
+    }
+
+    pub fn keep_on_screen(_hwnd: isize) {}
+
+    pub fn launch(app: &AppEntry) -> Result<(), String> {
+        if !kwin::available() {
+            return Err("application windows need KDE Plasma (Wayland) on a Linux host".into());
+        }
+        crate::desktop_entries::launch(app)
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+mod platform {
+    use super::AppEntry;
+
+    pub fn supported() -> bool {
+        false
+    }
 
     pub struct WindowEntry {
         pub hwnd: isize,

@@ -146,7 +146,7 @@ export default function HostAppsPanel({ hostId, token, apiBase, onBusy }: Props)
         {t('Each one opens in the Lunaris app on its own: its windows, dialogs included, become windows of your computer. Choose one from the arrow beside Connect.')}
       </p>
       {!loaded.supported && (
-        <div className="csd-note" role="note">{t('Only Windows computers offer applications on their own for now.')}</div>
+        <div className="csd-note" role="note">{t('Only Windows computers and KDE Plasma (Wayland) on Linux offer applications on their own for now.')}</div>
       )}
 
       <div className="ssd-card hap-list">

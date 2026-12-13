@@ -378,6 +378,7 @@ async fn hits(mine: Arc<Mutex<Vec<String>>>, channel: Arc<dyn DataChannel>) {
         let Ok((found, moving)) =
             tokio::task::spawn_blocking(move || (crate::apps::hit_under_pointer(), crate::apps::moving_window(&ids))).await
         else {
+            log::warn!("Window hits: the look failed; no more hits for this session");
             break;
         };
         // The application moves its window itself (its own title bar,
@@ -388,7 +389,7 @@ async fn hits(mine: Arc<Mutex<Vec<String>>>, channel: Arc<dyn DataChannel>) {
                 if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
                     let message = serde_json::json!({ "type": "window_hit", "id": id, "hit": "moving" }).to_string();
                     if channel.send_text(&message).await.is_ok() {
-                        log::debug!("Window {id}: moved by its application: its viewer moves its own");
+                        log::info!("Window {id}: moved by its application: its viewer moves its own");
                     }
                 }
             }

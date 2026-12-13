@@ -348,7 +348,23 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Linux: the applications' `.desktop` files (desktop_entries.rs).
+#[cfg(target_os = "linux")]
+mod platform {
+    pub fn with_com<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        f()
+    }
+
+    pub fn icon_of(path: &str, _index: Option<i32>) -> Option<String> {
+        crate::desktop_entries::icon_of(path)
+    }
+
+    pub fn installed_programs() -> Vec<common::AppSuggestion> {
+        crate::desktop_entries::installed()
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod platform {
     pub fn with_com<T: Send>(f: impl FnOnce() -> T + Send) -> T {
         f()

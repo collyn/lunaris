@@ -944,7 +944,7 @@ const vi: Record<string, string> = {
   // Computer settings (ComputerSettingsDialog.tsx) and the answers about them
   'Computer settings': 'Cài đặt máy tính',
   'Each one opens in the Lunaris app on its own: its windows, dialogs included, become windows of your computer. Choose one from the arrow beside Connect.': 'Mỗi ứng dụng mở riêng trong ứng dụng Lunaris: các cửa sổ của nó, kể cả hộp thoại, thành cửa sổ trên máy của bạn. Chọn ứng dụng ở mũi tên cạnh nút Kết nối.',
-  'Only Windows computers offer applications on their own for now.': 'Hiện chỉ máy Windows mới mở được ứng dụng riêng.',
+  'Only Windows computers and KDE Plasma (Wayland) on Linux offer applications on their own for now.': 'Hiện chỉ máy Windows và máy Linux chạy KDE Plasma (Wayland) mới mở được ứng dụng riêng.',
   'No applications yet.': 'Chưa có ứng dụng nào.',
   'Arguments': 'Tham số',
   'Optional': 'Không bắt buộc',

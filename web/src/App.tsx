@@ -2454,10 +2454,12 @@ function App() {
                             const canAddMethod = userRole === 'admin' && connectorTypes.length > 0
                               && (card.host ? !!card.group && !isPlaceholderHost(card.host) : true);
                             const chooserOpen = chooserCard === card.key;
-                            // A Windows computer's applications, each opened on its own
-                            // in the desktop app (the list under Connect).
+                            // A Windows or Linux computer's applications, each opened on
+                            // its own in the desktop app (the list under Connect). A Linux
+                            // one says itself whether its desktop can (KDE Plasma).
                             const appHost = card.host ?? host;
-                            const offersApps = !!appHost && appHost.status !== 'Offline' && appHost.agent?.os === 'windows' && !isPlaceholderHost(appHost);
+                            const appsOs = appHost?.agent?.os;
+                            const offersApps = !!appHost && appHost.status !== 'Offline' && (appsOs === 'windows' || appsOs === 'linux') && !isPlaceholderHost(appHost);
                             const openChooser = () => {
                               setChooserCard(chooserOpen ? null : card.key);
                             };
