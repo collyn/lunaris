@@ -381,6 +381,10 @@ pub static PENDING_SOURCE_STATUS: std::sync::Mutex<Option<(String, String)>> = s
 /// to QML (`source_displays_updated`).
 pub static PENDING_SOURCE_DISPLAYS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
+/// A picture of this stream was decoded: an app window shows its loading
+/// bar until then (`has_picture`).
+pub static PICTURE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The host's picture size from its last EncoderStatus, for `video_size_changed`.
 pub static PENDING_VIDEO_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 
@@ -1026,6 +1030,10 @@ pub mod qobject {
         #[qinvokable]
         fn app_window_mode(self: &StreamBridge) -> bool;
 
+        /// A picture of the current stream was decoded.
+        #[qinvokable]
+        fn has_picture(self: &StreamBridge) -> bool;
+
         /// An application was asked for (`--app-id`): when its window
         /// closes, it may show another (a launcher's), asked for again.
         #[qinvokable]
@@ -1088,6 +1096,7 @@ impl qobject::StreamBridge {
     pub fn start_stream(mut self: Pin<&mut Self>) {
         println!("Starting WebRTC streaming pipeline...");
         self.as_mut().stop_stream();
+        PICTURE_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         super::pointer_in_picture::reset();
         *STREAM_STATS.lock().unwrap() = Some(StreamStats {
             ping: 0.0,
@@ -1857,6 +1866,10 @@ impl qobject::StreamBridge {
 
     pub fn screen_refresh_rate(self: Pin<&mut Self>) -> f64 {
         qobject::window_screen_refresh_rate()
+    }
+
+    pub fn has_picture(&self) -> bool {
+        PICTURE_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn app_window_mode(&self) -> bool {
@@ -3019,6 +3032,7 @@ async fn handle_remote_track(
                             if !decoded_frames.is_empty() {
                                 if *decode_count_ref == 0 {
                                     has_decoded_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    PICTURE_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
                                 *decode_count_ref += decoded_frames.len();
                                 *total_decode_time_ref += decode_time_ms;

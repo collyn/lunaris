@@ -294,10 +294,38 @@ pub fn window_closed(window: &str) {
 /// closed its window to start the program's: its next window may come).
 /// Not known: true.
 pub fn app_running(window: &str) -> bool {
+    // A UAC prompt: its application waits for the answer (its window
+    // comes once it is given).
+    if PROMPTS.lock().unwrap().iter().any(|w| w == window) {
+        return true;
+    }
     let app = SHOWN_FOR.lock().unwrap().iter().find(|(w, _)| w == window).map(|(_, a)| *a);
     let Some(app) = app.and_then(find) else { return true };
     let programs = platform::running_programs();
     programs.is_empty() || programs.iter().any(|p| app.owns_program(p))
+}
+
+/// UAC prompts shown in a session (`window:<hwnd>`).
+static PROMPTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The prompt on the secure desktop (UAC's "Do you want to allow this app
+/// to make changes", asked by an application starting or by one it
+/// starts), as `window:<hwnd>`: shown to the viewer in place of the
+/// application's window, which cannot show until it is answered.
+pub fn secure_prompt() -> Option<String> {
+    let id = format!("window:{}", platform::secure_prompt()?);
+    note_prompt(&id);
+    Some(id)
+}
+
+fn note_prompt(id: &str) {
+    let mut prompts = PROMPTS.lock().unwrap();
+    if !prompts.iter().any(|p| p == id) {
+        if prompts.len() >= 16 {
+            prompts.remove(0);
+        }
+        prompts.push(id.to_string());
+    }
 }
 
 /// Not started again within this of the last start.
@@ -725,6 +753,26 @@ mod platform {
                 })
             })
             .collect();
+        // A UAC prompt (on the secure desktop, so in none of the lists
+        // above): shown as a dialog of the window, which waits for it.
+        let mut others = others;
+        if let Some(prompt) = lunaris_media::capture::windows_wgc::secure_desktop_prompt().filter(|&p| p != hwnd) {
+            if let Some((l, t, r, b)) = window_frame_rect(prompt) {
+                let id = format!("window:{prompt}");
+                super::note_prompt(&id);
+                others.push(super::OtherWindow {
+                    info: common::AppWindowInfo {
+                        id,
+                        title: text_of(HWND(prompt as *mut _)),
+                        width: (r - l) as u32,
+                        height: (b - t) as u32,
+                        fullscreen: false,
+                        focused: true,
+                    },
+                    owner: Some(format!("window:{hwnd}")),
+                });
+            }
+        }
         // The window, or another window of the application (the game a
         // launcher started) covers its screen.
         let rect = fullscreen_monitor_rect(hwnd).or_else(|| {
@@ -910,6 +958,10 @@ mod platform {
         }
     }
 
+    pub fn secure_prompt() -> Option<isize> {
+        lunaris_media::capture::windows_wgc::secure_desktop_prompt()
+    }
+
     pub fn restore_if_minimized(hwnd: isize) -> bool {
         let h = HWND(hwnd as *mut _);
         unsafe {
@@ -1089,6 +1141,10 @@ mod platform {
 
     pub fn restore_if_minimized(_hwnd: isize) -> bool {
         false
+    }
+
+    pub fn secure_prompt() -> Option<isize> {
+        None
     }
 
     pub fn running_programs() -> Vec<String> {

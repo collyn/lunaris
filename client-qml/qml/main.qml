@@ -892,6 +892,62 @@ ApplicationWindow {
 
         }
 
+        // Until the first picture (an application's window, or the whole
+        // screen): what is being opened and a moving bar, not black.
+        Rectangle {
+            id: appLoading
+            anchors.fill: parent
+            visible: window.isStreamMode && !window.appPicture
+            color: "#202124"
+            Column {
+                anchors.centerIn: parent
+                spacing: 14
+                width: Math.min(parent.width * 0.6, 320)
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    color: "#e8eaed"
+                    font.pixelSize: 15
+                    text: window.appWindow
+                        ? (window.title !== "" && window.title !== "Lunaris" ? window.title : I18n.t("Starting…"))
+                        : (streamSettings.hostName ? I18n.t("Connecting to %1…").arg(streamSettings.hostName) : I18n.t("Connecting…"))
+                }
+                Rectangle {
+                    id: loadingTrack
+                    width: parent.width
+                    height: 4
+                    radius: 2
+                    color: "#3c4043"
+                    clip: true
+                    Rectangle {
+                        width: loadingTrack.width * 0.35
+                        height: parent.height
+                        radius: 2
+                        color: "#8ab4f8"
+                        NumberAnimation on x {
+                            running: appLoading.visible
+                            from: -loadingTrack.width * 0.35
+                            to: loadingTrack.width
+                            duration: 1100
+                            loops: Animation.Infinite
+                            easing.type: Easing.InOutQuad
+                        }
+                    }
+                }
+            }
+        }
+
+        // The decoder's first picture of this stream (a stream started again,
+        // for an application's next window or after a reconnect, shows the
+        // bar again).
+        Timer {
+            interval: 50
+            repeat: true
+            running: window.isStreamMode
+            onTriggered: window.appPicture = bridge.hasPicture()
+        }
+
         // Full-window mouse input overlay — must cover the ENTIRE window,
         // not just videoContainer, so clicks in letterbox areas (e.g., taskbar)
         // are captured and correctly mapped to the remote desktop.
@@ -1521,6 +1577,8 @@ ApplicationWindow {
     // size, and resizing, closing and focusing it do the same there. No
     // session bar, unless the application went fullscreen (a game).
     property bool appWindow: false
+    // The current stream has shown a picture (the loading bar until then).
+    property bool appPicture: false
     // The host's window covers its screen: this one is fullscreen too.
     property bool hostFullscreen: false
     // A session of the host's whole screen was opened for the window gone

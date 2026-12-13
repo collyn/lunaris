@@ -2583,7 +2583,14 @@ async fn run_session_logic(
                                     while window.is_none() && started.elapsed() < std::time::Duration::from_millis(2500) {
                                         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                                         let app = app.clone();
-                                        window = tokio::task::spawn_blocking(move || crate::apps::main_window(&app)).await.ok().flatten();
+                                        // Or the UAC prompt it (or what it starts) asks:
+                                        // its window comes once that is answered.
+                                        window = tokio::task::spawn_blocking(move || {
+                                            crate::apps::main_window(&app).or_else(crate::apps::secure_prompt)
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten();
                                     }
                                     if let Some(window) = window {
                                         crate::apps::shown_for(&window, app.id);
@@ -2848,80 +2855,83 @@ async fn run_session_logic(
             SignalingMessage::GetCapabilities { target_id } => {
                 info!("Received GetCapabilities request from target: {}", target_id);
                 let agent_tx_clone = agent_tx.clone();
+                // On its own task: listing displays and encoders takes a few
+                // hundred ms, which held up the session's SDP answer behind it.
+                tokio::spawn(async move {
+                    // 1. List displays. Uses the lightweight enumeration
+                    // (NvFBC status only, no CUDA context) so opening the
+                    // client settings no longer allocates/leaks GPU memory.
+                    let mut displays = Vec::new();
+                    // The bridge-only agent has nothing of this computer to tell:
+                    // no displays, no encoders; only its sources.
+                    // Nor while another computer is being shown: the viewer asks
+                    // about what it sees, and that computer's displays reach it
+                    // with the picture.
+                    let own_screen = !bridge_agent::is_bridge_only() && !crate::connector::media::source_active();
+                    match if own_screen { lunaris_media::capture::list_displays_for_capabilities().await } else { Ok(Vec::new()) } {
+                        Ok(display_list) => {
+                            info!("[GetCapabilities] Discovered {} display(s)", display_list.len());
+                            for d in &display_list {
+                                info!("  Display: {} ({}) {}x{} @{}Hz primary={}", d.id, d.name, d.width, d.height, d.refresh_rate, d.is_primary);
+                                displays.push(common::DisplayInfoMsg {
+                                    id: d.id.clone(),
+                                    name: d.name.clone(),
+                                    width: d.width,
+                                    height: d.height,
+                                    refresh_rate: d.refresh_rate,
+                                    is_primary: d.is_primary,
+                                });
+                            }
+                        }
+                        Err(e) => error!("Failed to list displays: {:?}", e),
+                    }
 
-                // 1. List displays. Uses the lightweight enumeration
-                // (NvFBC status only, no CUDA context) so opening the
-                // client settings no longer allocates/leaks GPU memory.
-                let mut displays = Vec::new();
-                // The bridge-only agent has nothing of this computer to tell:
-                // no displays, no encoders; only its sources.
-                // Nor while another computer is being shown: the viewer asks
-                // about what it sees, and that computer's displays reach it
-                // with the picture.
-                let own_screen = !bridge_agent::is_bridge_only() && !crate::connector::media::source_active();
-                match if own_screen { lunaris_media::capture::list_displays_for_capabilities().await } else { Ok(Vec::new()) } {
-                    Ok(display_list) => {
-                        info!("[GetCapabilities] Discovered {} display(s)", display_list.len());
-                        for d in &display_list {
-                            info!("  Display: {} ({}) {}x{} @{}Hz primary={}", d.id, d.name, d.width, d.height, d.refresh_rate, d.is_primary);
-                            displays.push(common::DisplayInfoMsg {
-                                id: d.id.clone(),
-                                name: d.name.clone(),
-                                width: d.width,
-                                height: d.height,
-                                refresh_rate: d.refresh_rate,
-                                is_primary: d.is_primary,
-                            });
+                    // 3. Query encoders (fast, non-blocking)
+                    info!("[GetCapabilities] Querying encoders...");
+                    let mut encoders = Vec::new();
+                    encoders.push("native".to_string());
+                    encoders.push("ffmpeg".to_string());
+                    let encoder_list = if own_screen { lunaris_media::encode::list_available_encoders() } else { Vec::new() };
+                    for enc in encoder_list {
+                        if !encoders.contains(&enc.name) {
+                            encoders.push(enc.name.clone());
+                        }
+                        let hw_name = format!("{}", enc.hw_type).to_lowercase();
+                        if !encoders.contains(&hw_name) {
+                            encoders.push(hw_name);
                         }
                     }
-                    Err(e) => error!("Failed to list displays: {:?}", e),
-                }
-
-                // 3. Query encoders (fast, non-blocking)
-                info!("[GetCapabilities] Querying encoders...");
-                let mut encoders = Vec::new();
-                encoders.push("native".to_string());
-                encoders.push("ffmpeg".to_string());
-                let encoder_list = if own_screen { lunaris_media::encode::list_available_encoders() } else { Vec::new() };
-                for enc in encoder_list {
-                    if !encoders.contains(&enc.name) {
-                        encoders.push(enc.name.clone());
+                    if !encoders.contains(&"software".to_string()) {
+                        encoders.push("software".to_string());
                     }
-                    let hw_name = format!("{}", enc.hw_type).to_lowercase();
-                    if !encoders.contains(&hw_name) {
-                        encoders.push(hw_name);
-                    }
-                }
-                if !encoders.contains(&"software".to_string()) {
-                    encoders.push("software".to_string());
-                }
 
-                // 4. Send response
-                info!("[GetCapabilities] Sending response: {} displays, {} encoders", displays.len(), encoders.len());
-                let resp = AgentMessage::Signaling(
-                    SignalingMessage::CapabilitiesResponse {
-                        target_id,
-                        displays,
-                        encoders,
-                        gpu_info: if own_screen { bridge::host_gpu_for_viewers() } else { None },
-                        // While another computer is shown, the viewer treats the
-                        // pointer by what that computer is.
-                        host_os: Some(crate::connector::media::source_os().unwrap_or_else(|| std::env::consts::OS.to_string())),
-                        // The other computers this one shows: id and name only.
-                        // (Not their groups: a viewer picks one by its name.)
-                        sources: crate::connector::configured_sources()
-                            .into_iter()
-                            .map(|s| common::SourceInfoMsg { id: s.id, name: s.name, connector: s.target.connector, group: None, online: None, values: None })
-                            .collect(),
-                        // The game mouse is this computer's own.
-                        game_mouse: if own_screen { crate::game_mouse::availability().map(str::to_string) } else { None },
-                    },
-                );
-                if let Err(e) = agent_tx_clone.send(resp) {
-                    error!("Failed to send CapabilitiesResponse: {:?}", e);
-                } else {
-                    info!("[GetCapabilities] Response sent!");
-                }
+                    // 4. Send response
+                    info!("[GetCapabilities] Sending response: {} displays, {} encoders", displays.len(), encoders.len());
+                    let resp = AgentMessage::Signaling(
+                        SignalingMessage::CapabilitiesResponse {
+                            target_id,
+                            displays,
+                            encoders,
+                            gpu_info: if own_screen { bridge::host_gpu_for_viewers() } else { None },
+                            // While another computer is shown, the viewer treats the
+                            // pointer by what that computer is.
+                            host_os: Some(crate::connector::media::source_os().unwrap_or_else(|| std::env::consts::OS.to_string())),
+                            // The other computers this one shows: id and name only.
+                            // (Not their groups: a viewer picks one by its name.)
+                            sources: crate::connector::configured_sources()
+                                .into_iter()
+                                .map(|s| common::SourceInfoMsg { id: s.id, name: s.name, connector: s.target.connector, group: None, online: None, values: None })
+                                .collect(),
+                            // The game mouse is this computer's own.
+                            game_mouse: if own_screen { crate::game_mouse::availability().map(str::to_string) } else { None },
+                        },
+                    );
+                    if let Err(e) = agent_tx_clone.send(resp) {
+                        error!("Failed to send CapabilitiesResponse: {:?}", e);
+                    } else {
+                        info!("[GetCapabilities] Response sent!");
+                    }
+                });
             }
             SignalingMessage::StopActiveStream { target_id } => {
                 info!(
