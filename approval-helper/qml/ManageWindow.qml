@@ -435,7 +435,7 @@ Window {
         Accessible.name: tip
         Keys.onReturnPressed: clicked()
         Keys.onSpacePressed: clicked()
-        readonly property color ink: icon === "check" ? Theme.success : ibMa.containsMouse ? Theme.textStrong : Theme.textMuted
+        readonly property color ink: icon === "check" ? Theme.textStrong : ibMa.containsMouse ? Theme.textStrong : Theme.textMuted
         onInkChanged: glyph.requestPaint()
         onIconChanged: glyph.requestPaint()
         Rectangle { anchors.fill: parent; anchors.margins: -2; radius: parent.radius + 2; color: "transparent"
@@ -545,7 +545,7 @@ Window {
                 Rectangle {
                     Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 10
                     color: Theme.surface2; border.width: 1; border.color: Theme.border
-                    Image { anchors.centerIn: parent; width: 26; height: 26; source: "qrc:/icons/icon.png"; smooth: true; mipmap: true }
+                    MonoMark { anchors.centerIn: parent }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true

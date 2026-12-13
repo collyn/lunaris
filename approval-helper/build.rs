@@ -37,6 +37,7 @@ fn main() {
         "qml/ApprovalDialog.qml",
         "qml/ManageWindow.qml",
         "qml/Theme.qml",
+        "qml/MonoMark.qml",
         "qml/qmldir",
         "qml/resources.qrc",
         "qml/icons/icon.png",

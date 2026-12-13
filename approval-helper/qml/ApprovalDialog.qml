@@ -101,7 +101,7 @@ Popup {
             Rectangle {
                 Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 10
                 color: Theme.accentA(0.15)
-                Image { anchors.centerIn: parent; source: "qrc:/icons/icon.png"; width: 22; height: 22; fillMode: Image.PreserveAspectFit; smooth: true }
+                MonoMark { anchors.centerIn: parent; implicitWidth: 22; implicitHeight: Math.round(22 * 46 / 64) }
             }
             ColumnLayout {
                 Layout.fillWidth: true
