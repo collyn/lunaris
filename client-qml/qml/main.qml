@@ -1748,6 +1748,27 @@ ApplicationWindow {
                 window.applyVideoSize(window.streamWidth, window.streamHeight);
             }
             if (state.id) window.appWindowId = state.id;
+            // Maximised or restored on the host (its own title bar's button,
+            // inside the stream): this window does the same on this screen.
+            // Only a change is followed (a state sent before the host did
+            // what this window asked is not), and the size this window gets
+            // is not asked of the host back for a while.
+            if (state.maximized !== undefined && state.maximized !== window.hostMaximized) {
+                window.hostMaximized = state.maximized;
+                if (!window.hostFullscreen && window.visibility !== Window.FullScreen && window.visibility !== Window.Minimized) {
+                    var here = window.visibility === Window.Maximized;
+                    if (state.maximized !== here) {
+                        window.hostSetSizeAt = Date.now();
+                        window.askedMaximized = state.maximized;
+                        if (state.maximized) {
+                            window.showMaximized();
+                        } else {
+                            window.showNormal();
+                            window.applyVideoSize(window.streamWidth, window.streamHeight);
+                        }
+                    }
+                }
+            }
             // Its dialogs, each on an extra track of this session: a window
             // each, opened when the host says the dialog's size.
             var slots = state.slots || [];
@@ -1925,6 +1946,10 @@ ApplicationWindow {
     }
     // This window was resized (by hand, maximized): the host's follows.
     property bool askedMaximized: false
+    // The host's window is maximised (window_state), and when this window
+    // last followed a change of it.
+    property bool hostMaximized: false
+    property double hostSetSizeAt: 0
     onVisibilityChanged: if (appWindow && isStreamMode) resizeAsk.restart()
     Timer {
         id: resizeAsk
@@ -1936,6 +1961,11 @@ ApplicationWindow {
             var w = Math.round(window.width * dpr), h = Math.round(window.height * dpr);
             // Maximised here, maximised there (drawn as the host draws it).
             var maximized = window.visibility === Window.Maximized;
+            // Maximised or restored by the host just now: its size is the host's to say.
+            if (Date.now() - window.hostSetSizeAt < 1500) {
+                window.askedMaximized = maximized;
+                return;
+            }
             if (maximized === window.askedMaximized
                     && Math.abs(w - window.streamWidth) <= 2 && Math.abs(h - window.streamHeight) <= 2) return;
             window.resizeAskedAt = Date.now();

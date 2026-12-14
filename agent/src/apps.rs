@@ -380,6 +380,9 @@ pub struct WindowState {
     /// The window, or another window of the application, covers its
     /// monitor.
     pub fullscreen: bool,
+    /// The window is maximised on the host (its viewer's window is
+    /// maximised as well, on the viewer's screen).
+    pub maximized: bool,
     /// The monitor that window covers when fullscreen: its display id and
     /// size (its viewer opens a session of the whole screen for it).
     pub monitor: Option<(String, u32, u32)>,
@@ -802,7 +805,8 @@ mod platform {
                 .find_map(|o| super::hwnd_of(&o.info.id).and_then(fullscreen_monitor_rect))
         });
         let monitor = rect.and_then(|r| Some((monitor_display(r)?, (r.2 - r.0) as u32, (r.3 - r.1) as u32)));
-        Some(super::WindowState { title, fullscreen: rect.is_some(), monitor, others })
+        let maximized = unsafe { IsZoomed(h) }.as_bool();
+        Some(super::WindowState { title, fullscreen: rect.is_some(), maximized, monitor, others })
     }
 
     /// The display id of the monitor at `rect`: remembered (finding it
@@ -1138,14 +1142,17 @@ mod platform {
     }
 }
 
-/// KDE Plasma on Wayland: KWin's windows (lunaris_media::capture::linux_kwin),
-/// applications from their `.desktop` files (desktop_entries.rs). A window's
+/// Linux: the desktop's windows (lunaris_media::capture::linux_windows: KWin
+/// on KDE Plasma Wayland, EWMH on an X11 desktop), applications from their
+/// `.desktop` files (desktop_entries.rs). A window's
 /// "program" is `<its app id>.desktop`, the file an application of apps.json
 /// names; the program it runs is where it was started from.
 #[cfg(target_os = "linux")]
 mod platform {
     use super::AppEntry;
-    use lunaris_media::capture::linux_kwin::{self as kwin, state, KwinWindow};
+    // KDE Plasma on Wayland (KWin) or an X11 desktop (EWMH), whichever
+    // this session is.
+    use lunaris_media::capture::linux_windows::{self as kwin, state, DesktopWindow as KwinWindow};
 
     pub struct WindowEntry {
         pub hwnd: isize,
@@ -1167,12 +1174,47 @@ mod platform {
         (pid != 0).then(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok()).flatten().map(|p| p.to_string_lossy().into_owned())
     }
 
+    /// The script an interpreter runs (`/usr/bin/blueman-manager` for
+    /// `python3 /usr/bin/blueman-manager`): the program its `.desktop`
+    /// file names.
+    fn script_of(pid: u32) -> Option<String> {
+        let exe = exe_of(pid)?;
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args: Vec<String> = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        script_in(&exe, &args)
+    }
+
+    /// The script `exe` (an interpreter) runs, from its arguments (`args[0]`
+    /// is the interpreter itself; options are passed over).
+    fn script_in(exe: &str, args: &[String]) -> Option<String> {
+        let name = exe.rsplit('/').next()?;
+        let interpreter = ["python", "perl", "ruby", "node", "bash", "sh", "dash", "java", "gjs"]
+            .iter()
+            .any(|i| name == *i || name.strip_prefix(i).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.')));
+        if !interpreter {
+            return None;
+        }
+        args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn scripts_of_interpreters() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(script_in("/usr/bin/python3.12", &args(&["/usr/bin/python3", "/usr/bin/blueman-manager"])).as_deref(), Some("/usr/bin/blueman-manager"));
+        assert_eq!(script_in("/usr/bin/python3", &args(&["python3", "-s", "/usr/bin/hp-toolbox"])).as_deref(), Some("/usr/bin/hp-toolbox"));
+        assert_eq!(script_in("/usr/bin/bash", &args(&["bash", "/opt/app/run.sh"])).as_deref(), Some("/opt/app/run.sh"));
+        assert_eq!(script_in("/usr/lib/firefox/firefox", &args(&["firefox", "--new-window"])), None, "not an interpreter");
+        assert_eq!(script_in("/usr/bin/shotwell", &args(&["shotwell", "x"])), None, "a name starting like one");
+        assert_eq!(script_in("/usr/bin/python3", &args(&["python3"])), None, "no script");
+    }
+
     fn entry_of(w: &KwinWindow) -> WindowEntry {
         WindowEntry {
             hwnd: w.handle,
             title: w.title.clone(),
             program: format!("{}.desktop", w.app_id),
-            started_by: exe_of(w.pid).into_iter().collect(),
+            started_by: exe_of(w.pid).into_iter().chain(script_of(w.pid)).collect(),
             width: w.geometry.2,
             height: w.geometry.3,
             fullscreen: w.state & state::FULLSCREEN != 0,
@@ -1231,8 +1273,9 @@ mod platform {
         }
     }
 
-    /// KWin draws a minimised window's stream too; it is shown again so
-    /// that what the viewer does reaches it.
+    /// A minimised window is shown again so that what the viewer does
+    /// reaches it (and, on X11, so that it has a picture at all: it is
+    /// unmapped).
     pub fn restore_if_minimized(hwnd: isize) -> bool {
         let minimized = kwin::window(hwnd).is_some_and(|w| w.state & state::MINIMIZED != 0);
         if minimized {
@@ -1301,7 +1344,8 @@ mod platform {
             Some(m) => (true, Some(m)),
             None => (false, None),
         };
-        Some(super::WindowState { title: main.title.clone(), fullscreen, monitor, others })
+        let maximized = main.state & state::MAXIMIZED == state::MAXIMIZED;
+        Some(super::WindowState { title: main.title.clone(), fullscreen, maximized, monitor, others })
     }
 
     /// The primary screen (its display id and size), looked at most every
@@ -1339,10 +1383,14 @@ mod platform {
             }
             return;
         }
+        // Restored, the window would go back to its size from before it was
+        // maximised (the window manager keeps it), not the viewer's, even
+        // when the viewer's is the maximised size: always given (as on
+        // Windows).
         if is_max {
             kwin::set_state(hwnd, state::MAXIMIZED, false);
         }
-        if (w.geometry.2, w.geometry.3) != (width, height) {
+        if is_max || (w.geometry.2, w.geometry.3) != (width, height) {
             kwin::resize(hwnd, width, height);
         }
     }
@@ -1452,7 +1500,7 @@ mod platform {
 
     pub fn launch(app: &AppEntry) -> Result<(), String> {
         if !kwin::available() {
-            return Err("application windows need KDE Plasma (Wayland) on a Linux host".into());
+            return Err("application windows need KDE Plasma (Wayland) or an X11 desktop on a Linux host".into());
         }
         crate::desktop_entries::launch(app)
     }

@@ -153,6 +153,81 @@ không thấy app; phải tự lo clipboard, IME, khay.
   cửa sổ đổi kích thước giữa stream, chưa rõ nguyên nhân; `keep_on_screen`
   chưa làm trên KDE.
 
+## 3b. Đã làm trên X11 (2026-12-14)
+
+`lunaris-media/src/capture/linux_x11win.rs` (EWMH + XComposite + XShm) với
+mặt tiền `linux_windows.rs`: phiên Wayland dùng KWin, còn lại dùng X11.
+
+Những điều học được:
+
+- Khung cắt phải tính tương đối với cửa sổ top-level (khung WM) trong mỗi
+  lần chụp. Nếu dùng toạ độ trong danh sách cache, kích thước dao động
+  597–600 px khi kéo cửa sổ, làm encoder dựng lại mỗi ~40 ms.
+- `XShmSegmentInfo` phải nằm cố định (Box), vì `XShmCreateImage` giữ địa chỉ
+  của nó. Bị di chuyển thì mọi `XShmGetImage` sau lần đổi kích thước đầu tiên
+  đều lỗi (BadShmSeg): hình đứng hoặc đen sau khi phóng to/thu nhỏ.
+- Hình giữ lại từ `start` chỉ dùng khi còn mới (< 250 ms).
+- Màn hình khoá (Cinnamon: `org.cinnamon.ScreenSaver`) thì không gửi hình,
+  có chủ đích. `busctl` phải có `--auto-start=no`.
+- Kích thước stream của cửa sổ là bội của 16 (một macroblock).
+- Khôi phục cửa sổ đang phóng to rồi đổi kích thước: kwin_x11 đo khung theo
+  kiểu phóng to không viền (lệch 8x4 px), nên lệnh đổi kích thước chờ tới khi
+  cửa sổ hết phóng to (tối đa 600 ms). Agent luôn gửi kích thước khi khôi
+  phục, kể cả khi bằng kích thước phóng to (Firefox quay về kích thước cũ).
+- App chạy qua trình thông dịch (blueman-manager trên python3) được nhận
+  ra qua script trong cmdline.
+
+Test case (`lunaris-media/scripts/test-x11-windows.sh`: Xvfb + kwin_x11
+riêng; hoặc `DISPLAY=:0 … cargo test --lib x11 -- --include-ignored
+--test-threads=1` trên desktop thật, màn hình không khoá):
+
+| # | Trường hợp | Kiểm tra |
+|---|---|---|
+| u | Hình học (khung WM, bóng GTK, viền X, ở mọi vị trí), id .desktop, phiên X11 | unit test |
+| 1 | Liệt kê | tiêu đề, pid, class, khung bao quanh client, không phải dialog |
+| 2 | App id | `_GTK_APPLICATION_ID`, `_BAMF_DESKTOP_FILE` |
+| 3 | Hộp thoại | `parent` = cửa sổ chính (WM_TRANSIENT_FOR) |
+| 4 | Dock, skip-taskbar | bị đánh dấu SKIP_TASKBAR hoặc không liệt kê |
+| 5 | Kích hoạt | trạng thái ACTIVE chuyển qua lại |
+| 6 | Hình đầu tiên | đúng kích thước cửa sổ, đúng màu |
+| 7 | Bị cửa sổ khác che | vẫn chụp được nội dung của chính nó |
+| 8 | Bóng GTK (CSD) | bị cắt bỏ, 4 góc đúng màu |
+| 9 | Đổi kích thước | đúng kích thước yêu cầu, có reinit, hình theo kịp, stream chia hết cho 16 |
+| 10 | Kéo cửa sổ 40 lần | kích thước hình không đổi, ánh xạ chuột theo cửa sổ |
+| 11 | Phóng to rồi khôi phục | hình theo kích thước mới rồi kích thước cũ |
+| 12 | Thu nhỏ | không lỗi, không hình; mở lại có hình đúng màu |
+| 13 | Toàn màn hình | bật/tắt |
+| 14 | Đóng | gửi WM_DELETE_WINDOW, cửa sổ tự quyết |
+| 15 | Cửa sổ bị huỷ khi đang stream | SourceClosed |
+| 16 | Cửa sổ mở/đóng liên tục khi đang liệt kê | không lỗi, cửa sổ chính còn |
+| 17 | Đang phóng to, viewer khôi phục với một kích thước | đúng kích thước đó |
+| 18 | Viewer đổi kích thước nhiều bước liên tiếp | kích thước cuối đúng |
+| a | Script của trình thông dịch | `apps::scripts_of_interpreters` (agent) |
+
+## 3c. Viewer client-qml khi cửa sổ đổi kích thước (2026-12-14)
+
+Stream cửa sổ đổi độ phân giải mỗi lần cửa sổ đổi kích thước; stream màn
+hình thì không bao giờ. Đường D3D11VA của client-qml (port từ moonlight-qt,
+vốn không gặp đổi độ phân giải) để FFmpeg dựng lại bề mặt giải mã giữa
+stream trong khi renderer còn giữ hình cũ: sọc hồng, và driver AMD
+(RX 6600 XT) bị reset (AMD_WATCHDOG, TDR), máy Windows đơ.
+
+- Keyframe mang kích thước mới (đọc bằng parser FFmpeg): client mở decoder
+  mới, theo đúng thứ tự giữa hai stream: giải phóng decoder cũ, tắt rồi bật
+  renderer D3D11, rồi mới mở decoder mới. Dựng decoder mới khi cái cũ còn
+  sống thì H.264 chạy được nhưng H.265 không ra hình.
+- `window_state` có `maximized`: host phóng to/khôi phục (nút của chính app,
+  trong stream) thì cửa sổ viewer phóng to/khôi phục theo; 1,5 s sau đó
+  viewer không gửi kích thước ngược lại cho host.
+- Encoder VAAPI (như AMF) chỉ mở lại cho bitrate mới khi đổi từ 1/5 trở lên,
+  cách nhau ít nhất 2 s: trước đó mỗi bước ước lượng của viewer (1 s, +16
+  kbps) mở lại encoder, mỗi giây một keyframe, hình mờ và mất gói trên WiFi.
+- Client Windows mở từ link (không có console) ghi log vào
+  `%LOCALAPPDATA%\Lunaris\client.log`.
+
+Còn lại: sau vài lần đổi kích thước, đôi khi renderer D3D11 tự tắt ("no
+decode session in get_format") và client vẽ qua CPU (hình vẫn đúng).
+
 ## 4. Đề xuất thứ tự
 
 1. **Thử nghiệm KWin** (phần video đã xong, xem 2.1; còn menu): một chương trình nhỏ xin

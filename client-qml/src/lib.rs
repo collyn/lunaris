@@ -398,7 +398,63 @@ fn parse_cli_args(
     (parsed, warnings)
 }
 
+/// Windows, started without a console (from a `lunaris://` link): what the
+/// client prints (Rust and the C++ renderer) goes to
+/// `%LOCALAPPDATA%\Lunaris\client.log`, else it is lost. The file is kept
+/// under 20 MB: a larger one is moved to `client.old.log` first.
+#[cfg(windows)]
+fn log_to_file_without_console() {
+    use std::os::windows::io::IntoRawHandle;
+    extern "system" {
+        fn GetStdHandle(n: u32) -> *mut std::ffi::c_void;
+        fn SetStdHandle(n: u32, h: *mut std::ffi::c_void) -> i32;
+    }
+    extern "C" {
+        fn __acrt_iob_func(n: u32) -> *mut std::ffi::c_void;
+        fn _wfreopen(path: *const u16, mode: *const u16, file: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn setvbuf(file: *mut std::ffi::c_void, buf: *mut u8, mode: i32, size: usize) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const _IONBF: i32 = 0x0004;
+    let none = |h: *mut std::ffi::c_void| h.is_null() || h as isize == -1;
+    if unsafe { !none(GetStdHandle(STD_ERROR_HANDLE)) } {
+        return;
+    }
+    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Lunaris")) else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("client.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 20 << 20) {
+        let _ = std::fs::rename(&path, dir.join("client.old.log"));
+    }
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    let handle = file.into_raw_handle();
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, handle);
+        SetStdHandle(STD_ERROR_HANDLE, handle);
+        // The C runtime's stdout and stderr (the renderer's std::cerr and
+        // fprintf(stderr)): without a console they are not open at all, so
+        // they are opened on the same file, unbuffered.
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let append: Vec<u16> = "a".encode_utf16().chain(Some(0)).collect();
+        for n in [1u32, 2] {
+            let file = _wfreopen(wide.as_ptr(), append.as_ptr(), __acrt_iob_func(n));
+            if !file.is_null() {
+                setvbuf(file, std::ptr::null_mut(), _IONBF, 0);
+            }
+        }
+    }
+    println!(
+        "==== Lunaris client {} started {:?}",
+        env!("CARGO_PKG_VERSION"),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    );
+}
+
 pub fn run() {
+    #[cfg(windows)]
+    log_to_file_without_console();
     if handle_single_instance() {
         return;
     }

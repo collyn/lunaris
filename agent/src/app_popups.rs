@@ -347,6 +347,7 @@ pub fn spawn(
                 "id": main,
                 "title": state.title,
                 "fullscreen": state.fullscreen,
+                "maximized": state.maximized,
                 "monitor": state.monitor.as_ref().map(|(id, w, h)| serde_json::json!({ "id": id, "width": w, "height": h })),
                 "slots": slot_list,
             })
