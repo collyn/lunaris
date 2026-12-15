@@ -144,7 +144,7 @@ export default function HostAppsDialog({ hostId, hostName, token, apiBase, isAdm
               )}
               {!error && !choices && <p className="apd-status">{t('Asking the computer…')}</p>}
               {!error && choices && !supported && (
-                <div className="csd-note" role="note">{t('Only Windows computers and KDE Plasma (Wayland) on Linux offer applications on their own for now.')}</div>
+                <div className="csd-note" role="note">{t('Applications open on their own from Windows, macOS and Linux computers (KDE Plasma, GNOME with the Lunaris extension, or an X11 desktop).')}</div>
               )}
               {!error && choices && (
                 <>

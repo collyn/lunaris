@@ -37,6 +37,8 @@ mod hub;
 pub mod id_access;
 mod media_hub;
 mod gnome_dock;
+#[cfg(target_os = "macos")]
+mod mac_apps;
 mod input;
 pub mod lunadesk;
 pub mod pairing;

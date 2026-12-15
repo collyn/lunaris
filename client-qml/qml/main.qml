@@ -865,6 +865,73 @@ ApplicationWindow {
                 }
             }
 
+            // A macOS host's window: its title bar's close, minimise and
+            // zoom buttons, drawn over the "shared" button macOS puts there
+            // while the window is streamed (that button's menu is another
+            // program's, not in the picture). They take the press here, not
+            // the host (whose pointer is a moment behind): what the button
+            // does is done here. Drawn for a screen of scale 1 (one point a
+            // stream pixel).
+            Item {
+                id: macButtons
+                z: 5
+                visible: window.appWindow && window.agentHostOs === "macos" && window.isStreamMode
+                    && window.appWindowSized && !window.hostFullscreen
+                readonly property real unit: parent.width / Math.max(1, window.streamWidth)
+                x: 6 * unit
+                y: 3 * unit
+                width: 56 * unit
+                height: 22 * unit
+                HoverHandler { id: macButtonsHover }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    hoverEnabled: true
+                    // The button pressed: the third of the box it is in (the
+                    // gaps between them too).
+                    function buttonAt(x) { return Math.max(0, Math.min(2, Math.floor(x / (width / 3)))); }
+                    property int pressedButton: -1
+                    onPressed: (mouse) => { pressedButton = buttonAt(mouse.x); }
+                    onReleased: (mouse) => {
+                        var b = pressedButton;
+                        pressedButton = -1;
+                        if (!containsMouse || b !== buttonAt(mouse.x)) return;
+                        if (b === 0) window.close();
+                        else if (b === 1) window.showMinimized();
+                        else window.toggleMaximized(window);
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: "#2a2a2a"
+                }
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 8 * macButtons.unit
+                    Repeater {
+                        model: [ { c: "#ff5f57", g: "\u00d7" }, { c: "#febc2e", g: "\u2212" }, { c: "#28c840", g: "+" } ]
+                        Rectangle {
+                            width: 12 * macButtons.unit
+                            height: width
+                            radius: width / 2
+                            color: modelData.c
+                            border.color: Qt.darker(modelData.c, 1.25)
+                            border.width: Math.max(0.5, 0.5 * macButtons.unit)
+                            Text {
+                                anchors.centerIn: parent
+                                visible: macButtonsHover.hovered
+                                text: modelData.g
+                                color: "#4d0000"
+                                opacity: 0.75
+                                font.pixelSize: 10 * macButtons.unit
+                                font.bold: true
+                            }
+                        }
+                    }
+                }
+            }
+
             // Video Output Area
             VideoOutput {
                 id: videoOutput
@@ -996,6 +1063,15 @@ ApplicationWindow {
             }
 
             onPressed: (mouse) => {
+                // A macOS host's title bar buttons drawn here (macButtons,
+                // under this area): theirs.
+                if (macButtons.visible) {
+                    var b = macButtons.mapFromItem(streamMouseArea, mouse.x, mouse.y);
+                    if (b.x >= 0 && b.y >= 0 && b.x < macButtons.width && b.y < macButtons.height) {
+                        mouse.accepted = false;
+                        return;
+                    }
+                }
                 rootContainer.forceActiveFocus();
                 window.framePress = window.appWindow && !window.hostFullscreen
                     && window.frameAction(window, window.appWindowId, mouse, true);
@@ -1788,6 +1864,16 @@ ApplicationWindow {
                     }
                 }
             }
+            // Minimised on the host (macOS: the menu of the title bar's
+            // sharing button; an application minimising itself): this
+            // window is minimised too. Shown again, it is activated, which
+            // shows the host's window again (FocusWindow). Only a change is
+            // followed.
+            if (state.minimized !== undefined && state.minimized !== window.hostMinimized) {
+                window.hostMinimized = state.minimized;
+                if (state.minimized && window.visibility !== Window.Minimized && !window.hostFullscreen)
+                    window.showMinimized();
+            }
             // Its dialogs, each on an extra track of this session: a window
             // each, opened when the host says the dialog's size.
             var slots = state.slots || [];
@@ -1968,6 +2054,7 @@ ApplicationWindow {
     // The host's window is maximised (window_state), and when this window
     // last followed a change of it.
     property bool hostMaximized: false
+    property bool hostMinimized: false
     property double hostSetSizeAt: 0
     // A window_state came: nothing is asked of the host's window before.
     property bool hostStateKnown: false

@@ -2454,12 +2454,13 @@ function App() {
                             const canAddMethod = userRole === 'admin' && connectorTypes.length > 0
                               && (card.host ? !!card.group && !isPlaceholderHost(card.host) : true);
                             const chooserOpen = chooserCard === card.key;
-                            // A Windows or Linux computer's applications, each opened on
-                            // its own in the desktop app (the list under Connect). A Linux
-                            // one says itself whether its desktop can (KDE Plasma).
+                            // A Windows, Linux or macOS computer's applications, each opened
+                            // on its own in the desktop app (the list under Connect). A Linux
+                            // or macOS one says itself whether it can (its desktop; on macOS
+                            // the Accessibility permission).
                             const appHost = card.host ?? host;
                             const appsOs = appHost?.agent?.os;
-                            const offersApps = !!appHost && appHost.status !== 'Offline' && (appsOs === 'windows' || appsOs === 'linux') && !isPlaceholderHost(appHost);
+                            const offersApps = !!appHost && appHost.status !== 'Offline' && (appsOs === 'windows' || appsOs === 'linux' || appsOs === 'macos') && !isPlaceholderHost(appHost);
                             const openChooser = () => {
                               setChooserCard(chooserOpen ? null : card.key);
                             };

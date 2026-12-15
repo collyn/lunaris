@@ -364,7 +364,23 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+/// macOS: the applications' bundles (mac_apps.rs).
+#[cfg(target_os = "macos")]
+mod platform {
+    pub fn with_com<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        f()
+    }
+
+    pub fn icon_of(path: &str, _index: Option<i32>) -> Option<String> {
+        crate::mac_apps::icon_of(path)
+    }
+
+    pub fn installed_programs() -> Vec<common::AppSuggestion> {
+        crate::mac_apps::installed()
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod platform {
     pub fn with_com<T: Send>(f: impl FnOnce() -> T + Send) -> T {
         f()

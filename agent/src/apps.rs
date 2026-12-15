@@ -392,6 +392,9 @@ pub struct WindowState {
     /// The window is maximised on the host (its viewer's window is
     /// maximised as well, on the viewer's screen).
     pub maximized: bool,
+    /// The window is minimised on the host (its viewer's window is
+    /// minimised too; shown again, it shows the window again).
+    pub minimized: bool,
     /// The monitor that window covers when fullscreen: its display id and
     /// size (its viewer opens a session of the whole screen for it).
     pub monitor: Option<(String, u32, u32)>,
@@ -459,7 +462,7 @@ pub fn moving_window(ids: &[String]) -> Option<String> {
     });
     // Linux: a maximised window dragged by its title bar is unmaximised
     // first (another size), the button held: a move too.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let moving = {
         static MAXIMISED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let mut was = MAXIMISED.lock().unwrap();
@@ -486,6 +489,21 @@ pub fn moving_window(ids: &[String]) -> Option<String> {
     }
     *last = (at, down);
     moving
+}
+
+/// macOS: a title bar's close, minimise and zoom buttons (its left end),
+/// as WM_NCHITTEST answers (20, 8, 9); None elsewhere, and for a window
+/// without a title bar (`client` starting where `frame` does). While the
+/// window is streamed macOS draws a "shared" button over them, whose menu
+/// (another program's) is not in the picture: the viewer draws the three
+/// buttons there (each a third of the box, the gaps included).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn title_button_hit(frame: (i32, i32, u32, u32), client: (i32, i32, u32, u32), p: (i32, i32)) -> Option<i64> {
+    let (x, y) = (p.0 - frame.0, p.1 - frame.1);
+    if client.1 <= frame.1 || !(3..26).contains(&y) || !(6..62).contains(&x) {
+        return None;
+    }
+    Some(if x < 25 { 20 } else if x < 43 { 8 } else { 9 })
 }
 
 /// A WM_NCHITTEST answer by name.
@@ -826,7 +844,8 @@ mod platform {
         });
         let monitor = rect.and_then(|r| Some((monitor_display(r)?, (r.2 - r.0) as u32, (r.3 - r.1) as u32)));
         let maximized = unsafe { IsZoomed(h) }.as_bool();
-        Some(super::WindowState { title, fullscreen: rect.is_some(), maximized, monitor, others })
+        let minimized = unsafe { IsIconic(h) }.as_bool();
+        Some(super::WindowState { title, fullscreen: rect.is_some(), maximized, minimized, monitor, others })
     }
 
     /// The display id of the monitor at `rect`: remembered (finding it
@@ -1168,6 +1187,74 @@ mod platform {
 /// `.desktop` files (desktop_entries.rs). A window's
 /// "program" is `<its app id>.desktop`, the file an application of apps.json
 /// names; the program it runs is where it was started from.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The primary screen (its display id and size), looked at most every
+/// 30 s.
+fn primary_screen() -> Option<(String, u32, u32)> {
+    type Seen = Option<(std::time::Instant, Option<(String, u32, u32)>)>;
+    static LAST: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
+    if let Some((at, m)) = LAST.lock().unwrap().clone() {
+        if at.elapsed() < std::time::Duration::from_secs(30) {
+            return m;
+        }
+    }
+    // Called on a blocking task of the runtime.
+    let list = tokio::runtime::Handle::try_current()
+        .ok()?
+        .block_on(lunaris_media::capture::list_displays_for_capabilities())
+        .unwrap_or_default();
+    let m = list
+        .iter()
+        .find(|d| d.is_primary)
+        .or_else(|| list.first())
+        .map(|d| (d.id.clone(), d.width, d.height));
+    *LAST.lock().unwrap() = Some((std::time::Instant::now(), m.clone()));
+    m
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The part of a window's frame at `p`: `frame` and `client` are its
+/// outer and inner geometry (x, y, width, height).
+fn frame_hit(frame: (i32, i32, u32, u32), client: (i32, i32, u32, u32), maximized: bool, p: (i32, i32)) -> i64 {
+    const CLIENT: i64 = 1;
+    let (fx, fy, fw, fh) = (frame.0, frame.1, frame.2 as i32, frame.3 as i32);
+    let (x, y) = (p.0 - fx, p.1 - fy);
+    let (left, top) = (client.0 - fx, client.1 - fy);
+    let right = fw - (client.0 - fx) - client.2 as i32;
+    let bottom = fh - (client.1 - fy) - client.3 as i32;
+    if client.2 == 0 || top <= 0 {
+        // No frame (a window drawing its own title bar): its own.
+        return CLIENT;
+    }
+    if !maximized {
+        // Edges: the frame's borders, at least a few pixels wide.
+        let edge = |b: i32| b.max(5);
+        let (l, r) = (x < edge(left), x >= fw - edge(right));
+        let (t, b) = (y < 4, y >= fh - edge(bottom));
+        match (t, b, l, r) {
+            (true, _, true, _) => return 13,
+            (true, _, _, true) => return 14,
+            (_, true, true, _) => return 16,
+            (_, true, _, true) => return 17,
+            (true, ..) => return 12,
+            (_, true, ..) => return 15,
+            (_, _, true, _) => return 10,
+            (_, _, _, true) => return 11,
+            _ => {}
+        }
+    }
+    if y < top {
+        // The title bar: its buttons (about as wide as it is high,
+        // at both ends) are the host's.
+        let buttons = top + 4;
+        if x < left + 2 * buttons || x >= fw - right - 4 * buttons {
+            return CLIENT;
+        }
+        return 2;
+    }
+    CLIENT
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::AppEntry;
@@ -1434,36 +1521,13 @@ mod platform {
             .collect();
         // The screen is locked: the window is not shown (lunaris-media
         // linux_kwin), its viewer opens the whole screen to unlock it.
-        let (fullscreen, monitor) = match kwin::screen_locked().then(primary_screen).flatten() {
+        let (fullscreen, monitor) = match kwin::screen_locked().then(super::primary_screen).flatten() {
             Some(m) => (true, Some(m)),
             None => (false, None),
         };
         let maximized = main.state & state::MAXIMIZED == state::MAXIMIZED;
-        Some(super::WindowState { title: main.title.clone(), fullscreen, maximized, monitor, others })
-    }
-
-    /// The primary screen (its display id and size), looked at most every
-    /// 30 s.
-    fn primary_screen() -> Option<(String, u32, u32)> {
-        type Seen = Option<(std::time::Instant, Option<(String, u32, u32)>)>;
-        static LAST: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
-        if let Some((at, m)) = LAST.lock().unwrap().clone() {
-            if at.elapsed() < std::time::Duration::from_secs(30) {
-                return m;
-            }
-        }
-        // Called on a blocking task of the runtime.
-        let list = tokio::runtime::Handle::try_current()
-            .ok()?
-            .block_on(lunaris_media::capture::list_displays_for_capabilities())
-            .unwrap_or_default();
-        let m = list
-            .iter()
-            .find(|d| d.is_primary)
-            .or_else(|| list.first())
-            .map(|d| (d.id.clone(), d.width, d.height));
-        *LAST.lock().unwrap() = Some((std::time::Instant::now(), m.clone()));
-        m
+        let minimized = main.state & state::MINIMIZED != 0;
+        Some(super::WindowState { title: main.title.clone(), fullscreen, maximized, minimized, monitor, others })
     }
 
     /// The viewer's window was resized: the window takes its size (the
@@ -1510,49 +1574,7 @@ mod platform {
             .filter(|w| w.state & state::MINIMIZED == 0)
             .filter(inside)
             .max_by_key(|w| w.state & state::ACTIVE != 0)?;
-        Some((w.handle, frame_hit(w.geometry, w.client_geometry, w.state & state::MAXIMIZED != 0, (px, py))))
-    }
-
-    /// The part of a window's frame at `p`: `frame` and `client` are its
-    /// outer and inner geometry (x, y, width, height).
-    fn frame_hit(frame: (i32, i32, u32, u32), client: (i32, i32, u32, u32), maximized: bool, p: (i32, i32)) -> i64 {
-        const CLIENT: i64 = 1;
-        let (fx, fy, fw, fh) = (frame.0, frame.1, frame.2 as i32, frame.3 as i32);
-        let (x, y) = (p.0 - fx, p.1 - fy);
-        let (left, top) = (client.0 - fx, client.1 - fy);
-        let right = fw - (client.0 - fx) - client.2 as i32;
-        let bottom = fh - (client.1 - fy) - client.3 as i32;
-        if client.2 == 0 || top <= 0 {
-            // No frame (a window drawing its own title bar): its own.
-            return CLIENT;
-        }
-        if !maximized {
-            // Edges: the frame's borders, at least a few pixels wide.
-            let edge = |b: i32| b.max(5);
-            let (l, r) = (x < edge(left), x >= fw - edge(right));
-            let (t, b) = (y < 4, y >= fh - edge(bottom));
-            match (t, b, l, r) {
-                (true, _, true, _) => return 13,
-                (true, _, _, true) => return 14,
-                (_, true, true, _) => return 16,
-                (_, true, _, true) => return 17,
-                (true, ..) => return 12,
-                (_, true, ..) => return 15,
-                (_, _, true, _) => return 10,
-                (_, _, _, true) => return 11,
-                _ => {}
-            }
-        }
-        if y < top {
-            // The title bar: its buttons (about as wide as it is high,
-            // at both ends) are the host's.
-            let buttons = top + 4;
-            if x < left + 2 * buttons || x >= fw - right - 4 * buttons {
-                return CLIENT;
-            }
-            return 2;
-        }
-        CLIENT
+        Some((w.handle, super::frame_hit(w.geometry, w.client_geometry, w.state & state::MAXIMIZED != 0, (px, py))))
     }
 
     pub fn in_move_size(hwnd: isize) -> bool {
@@ -1576,7 +1598,7 @@ mod platform {
         // A 400x300 window at (100, 50), a 30 px title bar, 2 px borders.
         let frame = (100, 50, 400, 300);
         let client = (102, 80, 396, 268);
-        let hit = |x, y| frame_hit(frame, client, false, (100 + x, 50 + y));
+        let hit = |x, y| super::frame_hit(frame, client, false, (100 + x, 50 + y));
         assert_eq!(hit(200, 15), 2, "title bar");
         assert_eq!(hit(390, 15), 1, "close button");
         assert_eq!(hit(10, 15), 1, "menu button");
@@ -1586,8 +1608,8 @@ mod platform {
         assert_eq!(hit(200, 1), 12);
         assert_eq!(hit(200, 298), 15);
         assert_eq!(hit(399, 299), 17);
-        assert_eq!(frame_hit(frame, client, true, (300, 51)), 2, "maximised: no edges");
-        assert_eq!(frame_hit(frame, frame, false, (300, 60)), 1, "no frame");
+        assert_eq!(super::frame_hit(frame, client, true, (300, 51)), 2, "maximised: no edges");
+        assert_eq!(super::frame_hit(frame, frame, false, (300, 60)), 1, "no frame");
     }
 
     pub fn origin(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
@@ -1605,7 +1627,194 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+/// macOS: the applications' windows through the Accessibility API, each
+/// streamed by ScreenCaptureKit (lunaris-media capture/macos_windows.rs).
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::AppEntry;
+    use lunaris_media::capture::macos_windows::{self as mac, state, DesktopWindow};
+
+    pub struct WindowEntry {
+        pub hwnd: isize,
+        pub title: String,
+        pub program: String,
+        pub started_by: Vec<String>,
+        pub width: u32,
+        pub height: u32,
+        pub fullscreen: bool,
+        pub focused: bool,
+    }
+
+    /// Needs the Accessibility permission (already asked for the input).
+    pub fn supported() -> bool {
+        let ok = mac::available();
+        if !ok {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| log::warn!("Application windows need the Accessibility permission (System Settings > Privacy & Security > Accessibility > Lunaris)"));
+        }
+        ok
+    }
+
+    /// An application's own window, not a dialog of one, not Lunaris's.
+    fn is_app_window(w: &DesktopWindow) -> bool {
+        w.parent.is_none() && !w.app_id.to_lowercase().contains("lunaris")
+    }
+
+    fn entry_of(w: &DesktopWindow) -> WindowEntry {
+        WindowEntry {
+            hwnd: w.handle,
+            title: w.title.clone(),
+            program: w.app_id.clone(),
+            started_by: crate::mac_apps::program_of(w.pid).into_iter().collect(),
+            width: w.geometry.2,
+            height: w.geometry.3,
+            fullscreen: w.state & state::FULLSCREEN != 0,
+            focused: w.state & state::ACTIVE != 0,
+        }
+    }
+
+    pub fn top_level_windows() -> Vec<WindowEntry> {
+        mac::windows().iter().filter(|w| is_app_window(w)).map(entry_of).collect()
+    }
+
+    pub fn bring_to_front(hwnd: isize) {
+        let Some(w) = mac::window(hwnd) else { return };
+        if w.state & state::MINIMIZED != 0 {
+            mac::set_state(hwnd, state::MINIMIZED, false);
+        }
+        if w.state & state::ACTIVE == 0 {
+            mac::set_state(hwnd, state::ACTIVE, true);
+        }
+    }
+
+    /// A minimised window has no picture: shown again.
+    pub fn restore_if_minimized(hwnd: isize) -> bool {
+        let minimized = mac::window(hwnd).is_some_and(|w| w.state & state::MINIMIZED != 0);
+        if minimized {
+            mac::set_state(hwnd, state::MINIMIZED, false);
+        }
+        minimized
+    }
+
+    pub fn secure_prompt() -> Option<isize> {
+        None
+    }
+
+    pub fn running_programs() -> Vec<String> {
+        crate::mac_apps::running_programs()
+    }
+
+    fn info_of(w: &DesktopWindow) -> common::AppWindowInfo {
+        common::AppWindowInfo {
+            id: format!("window:{}", w.handle),
+            title: w.title.clone(),
+            width: w.geometry.2,
+            height: w.geometry.3,
+            fullscreen: false,
+            focused: w.state & state::ACTIVE != 0,
+        }
+    }
+
+    /// The window's title; its application's other windows, and their
+    /// dialogs (sheets are drawn into their window's picture).
+    pub fn window_state(hwnd: isize) -> Option<super::WindowState> {
+        let all = mac::windows();
+        let main = all.iter().find(|w| w.handle == hwnd)?;
+        let windows: Vec<&DesktopWindow> = all
+            .iter()
+            .filter(|w| w.handle != hwnd && is_app_window(w))
+            .filter(|w| w.pid == main.pid || w.app_id == main.app_id)
+            .collect();
+        let shown = |h: isize| h == hwnd || windows.iter().any(|w| w.handle == h);
+        let dialogs = all.iter().filter(|w| w.parent.is_some_and(shown));
+        let others = windows
+            .iter()
+            .map(|w| super::OtherWindow { info: info_of(w), owner: None })
+            .chain(dialogs.map(|w| super::OtherWindow { info: info_of(w), owner: w.parent.map(|p| format!("window:{p}")) }))
+            .filter(|o| o.info.width >= 32 && o.info.height >= 32)
+            .collect();
+        let (fullscreen, monitor) = match mac::screen_locked().then(super::primary_screen).flatten() {
+            Some(m) => (true, Some(m)),
+            None => (false, None),
+        };
+        let maximized = main.state & state::MAXIMIZED != 0;
+        let minimized = main.state & state::MINIMIZED != 0;
+        Some(super::WindowState { title: main.title.clone(), fullscreen, maximized, minimized, monitor, others })
+    }
+
+    /// The viewer's window was resized: the window takes its size, or the
+    /// screen's usable area with it.
+    pub fn resize(hwnd: isize, width: u32, height: u32, maximized: bool) {
+        let Some(w) = mac::window(hwnd) else { return };
+        let is_max = w.state & state::MAXIMIZED != 0;
+        if maximized {
+            if !is_max {
+                mac::set_state(hwnd, state::MAXIMIZED, true);
+            }
+            return;
+        }
+        if is_max {
+            mac::set_state(hwnd, state::MAXIMIZED, false);
+        }
+        if is_max || (w.geometry.2, w.geometry.3) != (width, height) {
+            mac::resize(hwnd, width, height);
+        }
+    }
+
+    pub fn close(hwnd: isize) {
+        mac::close(hwnd);
+    }
+
+    /// The window under the host's pointer (the focused one first) and the
+    /// part of it there: the title bar moves the viewer's window; its
+    /// buttons (on the left) are the host's.
+    pub fn hit_under_pointer() -> Option<(isize, i64)> {
+        let (px, py) = lunaris_media::input::desktop_pointer()?;
+        let inside = |w: &&DesktopWindow| {
+            let (x, y, wd, ht) = w.geometry;
+            px >= x && py >= y && px < x + wd as i32 && py < y + ht as i32
+        };
+        let all = mac::windows();
+        let w = all
+            .iter()
+            .filter(|w| w.state & state::MINIMIZED == 0)
+            .filter(inside)
+            .max_by_key(|w| w.state & state::ACTIVE != 0)?;
+        let hit = super::title_button_hit(w.geometry, w.client_geometry, (px, py))
+            .unwrap_or_else(|| super::frame_hit(w.geometry, w.client_geometry, w.state & state::MAXIMIZED != 0, (px, py)));
+        Some((w.handle, hit))
+    }
+
+    pub fn in_move_size(_hwnd: isize) -> bool {
+        // macOS tells no one: a move shows as the window moving while the
+        // button is held (`moving_window`).
+        false
+    }
+
+    pub fn maximized(hwnd: isize) -> bool {
+        mac::window(hwnd).is_some_and(|w| w.state & state::MAXIMIZED != 0)
+    }
+
+    pub fn left_button_down() -> bool {
+        lunaris_media::input::left_button_held()
+    }
+
+    pub fn origin(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        let (x, y, w, h) = mac::window(hwnd)?.geometry;
+        Some((x, y, w as i32, h as i32))
+    }
+
+    pub fn keep_on_screen(_hwnd: isize) {}
+
+    pub fn launch(app: &AppEntry) -> Result<(), String> {
+        if !mac::available() {
+            return Err("application windows need the Accessibility permission for Lunaris (System Settings > Privacy & Security > Accessibility)".into());
+        }
+        crate::mac_apps::launch(app)
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::AppEntry;
 
@@ -1676,6 +1885,51 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A macOS window at (100, 50), 600x400, with a 28 pt title bar.
+    const MAC_FRAME: (i32, i32, u32, u32) = (100, 50, 600, 400);
+    const MAC_CLIENT: (i32, i32, u32, u32) = (100, 78, 600, 372);
+
+    #[test]
+    fn the_mac_title_bar_buttons_are_close_minimise_zoom() {
+        let at = |x, y| title_button_hit(MAC_FRAME, MAC_CLIENT, (100 + x, 50 + y));
+        // Each light's centre (14, 34, 54; y 14).
+        assert_eq!(at(14, 14), Some(20), "red closes");
+        assert_eq!(at(34, 14), Some(8), "yellow minimises");
+        assert_eq!(at(54, 14), Some(9), "green zooms");
+        assert_eq!(hit_name(20), "close");
+        assert_eq!(hit_name(8), "min");
+        assert_eq!(hit_name(9), "max");
+    }
+
+    #[test]
+    fn the_mac_buttons_take_their_whole_box_and_no_more() {
+        let at = |x, y| title_button_hit(MAC_FRAME, MAC_CLIENT, (100 + x, 50 + y));
+        // The gaps between the lights: the nearer third.
+        assert_eq!(at(24, 14), Some(20));
+        assert_eq!(at(25, 14), Some(8));
+        assert_eq!(at(42, 14), Some(8));
+        assert_eq!(at(43, 14), Some(9));
+        // The box's edges: in at 6/3, out at 62/26 and before.
+        assert_eq!(at(6, 3), Some(20));
+        assert_eq!(at(61, 25), Some(9));
+        assert_eq!(at(5, 14), None);
+        assert_eq!(at(62, 14), None);
+        assert_eq!(at(30, 2), None);
+        assert_eq!(at(30, 26), None);
+        // The rest of the title bar and the window's content: not buttons.
+        assert_eq!(at(300, 14), None);
+        assert_eq!(at(14, 200), None);
+        // Left of or above the window (negative offsets).
+        assert_eq!(title_button_hit(MAC_FRAME, MAC_CLIENT, (90, 60)), None);
+        assert_eq!(title_button_hit(MAC_FRAME, MAC_CLIENT, (110, 40)), None);
+    }
+
+    #[test]
+    fn a_mac_window_without_title_bar_has_no_buttons() {
+        // A borderless window (a game, a panel): its own top left corner.
+        assert_eq!(title_button_hit(MAC_FRAME, MAC_FRAME, (114, 64)), None);
+    }
 
     fn app() -> AppEntry {
         AppEntry {
