@@ -834,6 +834,10 @@ ApplicationWindow {
         // device pixel. Input is mapped through this box, so it stays right.
         Item {
             id: videoContainer
+            // A locked pointer's moves are scaled to the stream by the
+            // picture's size, not the window's (bars, 1:1 on Retina).
+            onWidthChanged: bridge.setPictureArea(width, height)
+            onHeightChanged: bridge.setPictureArea(width, height)
             readonly property real aspect: window.streamWidth / Math.max(1, window.streamHeight)
             readonly property real parentAspect: parent.width / Math.max(1, parent.height)
             // An application's window is drawn one stream pixel per device

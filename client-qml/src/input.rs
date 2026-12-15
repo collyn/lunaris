@@ -381,6 +381,36 @@ pub fn set_mouse_speed(percent: i32) {
     MOUSE_SPEED.store(percent, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The picture's size in the window (window units, as the moves): a locked
+/// pointer's moves are scaled to the stream by it. The window is larger when
+/// the picture is fitted with bars (a 16:9 stream on a 16:10 Mac screen) or
+/// shown 1:1 on a Retina screen: scaled by the window's size, the host's
+/// pointer went less far than the one drawn over the picture, and clicks
+/// landed away from it (2026-12-15). 0 = not known (the window's size).
+static PICTURE_AREA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_picture_area(width: f64, height: f64) {
+    let unit = |v: f64| if v.is_finite() && v >= 1.0 { (v * 16.0).round().min(u32::MAX as f64) as u64 } else { 0 };
+    let (w, h) = (unit(width), unit(height));
+    let packed = if w > 0 && h > 0 { (w << 32) | h } else { 0 };
+    PICTURE_AREA.store(packed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The size moves are measured against: the picture's when known, else the
+/// window's.
+fn move_area(window_width: i32, window_height: i32) -> (f64, f64) {
+    let packed = PICTURE_AREA.load(std::sync::atomic::Ordering::Relaxed);
+    if packed == 0 {
+        return (window_width as f64, window_height as f64);
+    }
+    ((packed >> 32) as f64 / 16.0, (packed & 0xffff_ffff) as f64 / 16.0)
+}
+
+/// How many stream pixels one window unit of move is.
+fn stream_factor(speed: f64, stream: u32, area: f64) -> f64 {
+    speed * if stream > 0 && area > 0.0 { stream as f64 / area } else { 1.0 }
+}
+
 fn mouse_speed() -> f64 {
     MOUSE_SPEED.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.0
 }
@@ -408,14 +438,12 @@ pub fn handle_mouse_move(
         RELATIVE_SCALER.lock().unwrap().reset();
     } else {
         let speed = mouse_speed();
-        let factor = |stream: u32, window: i32| {
-            speed * if stream > 0 && window > 0 { stream as f64 / window as f64 } else { 1.0 }
-        };
+        let (area_w, area_h) = move_area(width, height);
         let (scaled_rx, scaled_ry) = RELATIVE_SCALER.lock().unwrap().scale(
             rx,
             ry,
-            factor(senders.stream_width, width),
-            factor(senders.stream_height, height),
+            stream_factor(speed, senders.stream_width, area_w),
+            stream_factor(speed, senders.stream_height, area_h),
         );
         if scaled_rx == 0 && scaled_ry == 0 {
             // Less than a pixel of the stream so far: kept for the next move.
@@ -541,6 +569,41 @@ mod tests {
 
     /// The same way of the hand is the same way on the host, however the
     /// mouse cuts it into moves.
+    #[test]
+    fn a_locked_pointer_follows_the_picture_not_the_window() {
+        use super::{move_area, set_picture_area, stream_factor, RelativeScaler};
+        // A 1920x1080 stream fitted into a 1440x900 window (16:10 Mac
+        // screen): the picture is 1440x810, bars above and below.
+        set_picture_area(1440.0, 810.0);
+        let (w, h) = move_area(1440, 900);
+        assert_eq!((w, h), (1440.0, 810.0));
+        let fx = stream_factor(1.0, 1920, w);
+        let fy = stream_factor(1.0, 1080, h);
+        // The same factor both ways: the host's pointer goes where the
+        // drawn one does (it was 1080/900 = 1.2 down, 1.333 across).
+        assert!((fx - fy).abs() < 1e-9, "{fx} {fy}");
+        assert!((fy - 1080.0 / 810.0).abs() < 1e-9);
+        // Moving down the whole picture moves down the whole stream.
+        let mut s = RelativeScaler::new();
+        let mut y = 0i32;
+        for _ in 0..810 {
+            y += s.scale(0, 1, fx, fy).1 as i32;
+        }
+        assert!((1079..=1080).contains(&y), "{y}");
+
+        // Shown 1:1 on a Retina screen (scale 2): a 1920 stream is 960
+        // points wide in a 1512 point window.
+        set_picture_area(960.0, 540.0);
+        assert_eq!(stream_factor(1.0, 1920, move_area(1512, 982).0), 2.0);
+
+        // Not known (or nonsense): the window's size, as before.
+        for (w, h) in [(0.0, 0.0), (f64::NAN, 500.0), (800.0, -1.0)] {
+            set_picture_area(w, h);
+            assert_eq!(move_area(1280, 720), (1280.0, 720.0), "{w} {h}");
+        }
+        assert_eq!(stream_factor(1.0, 0, 1280.0), 1.0, "no stream size yet");
+    }
+
     #[test]
     fn relative_moves_keep_what_rounding_leaves_over() {
         use super::RelativeScaler;

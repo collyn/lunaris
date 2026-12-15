@@ -924,6 +924,11 @@ pub mod qobject {
         #[qinvokable]
         fn set_pointer_locked(self: Pin<&mut StreamBridge>, locked: bool);
 
+        /// The picture's size in the window (a locked pointer's moves are
+        /// scaled by it).
+        #[qinvokable]
+        fn set_picture_area(self: Pin<&mut StreamBridge>, width: f64, height: f64);
+
         #[qinvokable]
         fn update_stream_config(
             self: Pin<&mut StreamBridge>,
@@ -1442,6 +1447,10 @@ impl qobject::StreamBridge {
 
     pub fn set_pointer_locked(self: Pin<&mut Self>, locked: bool) {
         qobject::set_pointer_locked_helper(locked);
+    }
+
+    pub fn set_picture_area(self: Pin<&mut Self>, width: f64, height: f64) {
+        crate::input::set_picture_area(width, height);
     }
 
     pub fn update_stream_config(
