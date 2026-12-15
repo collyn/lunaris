@@ -44,7 +44,7 @@ if [[ ${#AGENT_DEB[@]} -gt 0 ]]; then
         echo "smoke: FAILED: lunaris-agent does not install on $PRETTY_NAME" >&2
         exit 1
     fi
-    if dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' 'libqt6*' 2>/dev/null | grep -q '^ii '; then
+    if dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' 'libqt6*' 2>/dev/null | grep '^ii ' >/dev/null; then
         echo "smoke: FAILED: lunaris-agent alone installed Qt (it is for servers too)" >&2
         exit 1
     fi
@@ -67,7 +67,9 @@ if [[ -x /usr/bin/lunaris-approval-helper && ${#AGENT_DEB[@]} -gt 0 ]]; then
     wanted=()
     while IFS= read -r choice; do
         for alt in ${choice//|/ }; do
-            if apt-cache policy "$alt" 2>/dev/null | grep -q 'Candidate: [^(]'; then wanted+=("$alt"); break; fi
+            # grep reads it all: with pipefail, grep -q leaving early fails
+            # apt-cache (SIGPIPE) and no Qt was chosen.
+            if apt-cache policy "$alt" 2>/dev/null | grep 'Candidate: [^(]' >/dev/null; then wanted+=("$alt"); break; fi
         done
     done < <(dpkg-deb -f "${AGENT_DEB[0]}" Recommends | tr ',' '\n' | sed -E 's/\([^)]*\)//g' | grep -Ei 'qt6|qml6')
     if ! apt-get install -y --no-install-recommends "${wanted[@]}" >"$STAGE/apt.log" 2>&1; then
@@ -123,7 +125,7 @@ for name in "${NAMES[@]}"; do
         echo "smoke: FAILED: $name printed a missing-module message" >&2
         FAILED=1
     elif [[ "$name" == lunaris-server && -x /usr/bin/lunaris-agent ]] \
-        && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'Agent registered (added by address): .* (gateway)'; then
+        && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep 'Agent registered (added by address): .* (gateway)' >/dev/null; then
         echo "smoke: FAILED: lunaris-server did not start and reach its gateway (lunaris-agent --bridge-only)" >&2
         FAILED=1
     else
