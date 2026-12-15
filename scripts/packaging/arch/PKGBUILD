@@ -1,14 +1,14 @@
 # Maintainer: Lunaris <noreply@lunaris.invalid>
 #
-# Builds lunaris-agent (command line, no Qt), lunaris-approval-helper and
-# lunaris-client from the release source. FFmpeg is
+# Builds lunaris-agent from the release source: the agent (command line, no
+# Qt), the approval helper and the viewer (lunaris-client) in one package. FFmpeg is
 # built trimmed and linked statically (scripts/packaging/build-ffmpeg-static.sh);
 # Qt, PipeWire, libva and the rest come from Arch.
 # CI builds from a local tarball of the checkout with the same name as `source`.
 
 pkgbase=lunaris
-pkgname=(lunaris-agent lunaris-client)
-pkgver=0.10.0
+pkgname=(lunaris-agent)
+pkgver=0.11.0
 pkgrel=1
 pkgdesc="Low-latency remote desktop"
 arch=(x86_64)
@@ -23,7 +23,6 @@ source=("$pkgbase-$pkgver.tar.gz::https://github.com/collyn/lunaris/archive/refs
 sha256sums=('SKIP')
 
 _common_depends=(gcc-libs glibc libva libdrm opus alsa-lib openssl)
-_qt_depends=(qt6-base qt6-declarative)
 
 prepare() {
   cd "$pkgbase-$pkgver"
@@ -40,32 +39,25 @@ build() {
 }
 
 package_lunaris-agent() {
-  pkgdesc="Lunaris remote desktop agent (command line, services and tray)"
+  pkgdesc="Lunaris remote desktop: viewer, agent and tray"
   depends=("${_common_depends[@]}" libpipewire libx11 libxtst libxfixes libxext)
   optdepends=('xdg-desktop-portal: screen capture on Wayland'
               'pipewire: screen capture on Wayland'
               'libva-mesa-driver: VAAPI encoding on AMD'
               'intel-media-driver: VAAPI/Quick Sync encoding on Intel'
               'qt6-declarative: lunaris-approval-helper (the tray: connection requests, chat)'
-              'qt6-wayland: lunaris-approval-helper in a native Wayland window')
-  # The approval helper was a package of its own (to 0.9.2). Only it uses
-  # Qt, so Qt is optional: a server installs none of it.
-  conflicts=(lunaris-approval-helper)
-  replaces=(lunaris-approval-helper)
-  provides=("lunaris-approval-helper=$pkgver")
+              'qt6-multimedia: lunaris-client (the viewer)'
+              'xdg-utils: open lunaris:// links'
+              'qt6-wayland: the tray and the viewer in native Wayland windows')
+  # The approval helper (to 0.9.2) and the viewer (to 0.10) were packages of
+  # their own. Only they use Qt, so Qt is optional: a server installs none
+  # of it.
+  conflicts=(lunaris-approval-helper lunaris-client)
+  replaces=(lunaris-approval-helper lunaris-client)
+  provides=("lunaris-approval-helper=$pkgver" "lunaris-client=$pkgver")
   install=lunaris-agent.install
   cd "$pkgbase-$pkgver"
   bash scripts/packaging/linux/stage.sh agent target/release/lunaris-agent "$pkgdir" "$srcdir/ffmpeg"
   bash scripts/packaging/linux/stage.sh approval-helper target/release/lunaris-approval-helper "$pkgdir"
-}
-
-package_lunaris-client() {
-  pkgdesc="Lunaris remote desktop stream window (opened from the server's web page)"
-  depends=("${_common_depends[@]}" "${_qt_depends[@]}" qt6-multimedia)
-  optdepends=('xdg-utils: open lunaris:// links'
-              'libva-mesa-driver: VAAPI decoding on AMD'
-              'intel-media-driver: VAAPI decoding on Intel'
-              'qt6-wayland: native Wayland window')
-  cd "$pkgbase-$pkgver"
-  bash scripts/packaging/linux/stage.sh client target/release/client-desktop "$pkgdir" "$srcdir/ffmpeg"
+  bash scripts/packaging/linux/stage.sh client target/release/client-desktop "$pkgdir"
 }

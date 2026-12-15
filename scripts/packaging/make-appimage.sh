@@ -2,10 +2,12 @@
 # Assemble a Lunaris AppImage from a built binary. Runs inside the build container
 # (see build-appimages.sh).
 #
-# Usage: make-appimage.sh <agent|client-desktop|client-qml> <binary> <output-dir>
-#   agent           Lunaris-Agent-<version>-x86_64.AppImage   (lunaris-agent: command line, no Qt)
-#   client-desktop  client-desktop-x86_64.AppImage            (the stream window, opened from the server's web page)
-#   client-qml      client-qml-x86_64.AppImage                (the same program, kept for old links)
+# Usage: make-appimage.sh lunaris <agent binary> <output-dir> <client binary>
+#        make-appimage.sh <agent|client-desktop> <binary> <output-dir>
+#   lunaris         Lunaris-<version>-x86_64.AppImage         (the Lunaris app: the viewer and the agent;
+#                                                              AppRun picks one, see below)
+#   agent           Lunaris-Agent-<version>-x86_64.AppImage   (lunaris-agent alone: command line, no Qt)
+#   client-desktop  client-desktop-x86_64.AppImage            (the viewer alone)
 #
 # Env: APPIMAGE_ZSTD_LEVEL  squashfs zstd level (default 22)
 #      SKIP_SMOKE=1    skip the start-up check at the end
@@ -14,12 +16,24 @@ set -euo pipefail
 VARIANT="$1"
 BIN="$2"
 OUT="$3"
+CLIENT_BIN="${4:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/scripts/packaging"
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 DEPS=/opt/deps
 
 case "$VARIANT" in
+    lunaris)
+        # One AppImage for both (to 0.10 two: the agent's without Qt, the
+        # viewer's): the agent runs only once the computer is added to a
+        # server, a computer that only views others runs the viewer alone.
+        NAME=lunaris TITLE="Lunaris" ICON_NAME=lunaris-client
+        COMMENT="Remote computers of a Lunaris server; share this one"
+        QML_DIR="$ROOT/client-qml/qml" EXEC=lunaris-client MIME="MimeType=x-scheme-handler/lunaris;" CONFIG_DIR="" QT=1
+        ICON_SRC="$ROOT/client-desktop/icons/128x128.png" ICON_SIZE=128
+        OUTFILE="$OUT/Lunaris-${VERSION}-x86_64.AppImage" SMOKE_ARGS=("lunaris://connect?smoke=1")
+        [[ -x "$CLIENT_BIN" ]] || { echo "usage: $0 lunaris <agent binary> <output-dir> <client binary>" >&2; exit 2; }
+        ;;
     agent)
         NAME=lunaris-agent TITLE="Lunaris Agent" ICON_NAME=lunaris-agent
         COMMENT="Share this computer with a Lunaris server (command line)"
@@ -36,7 +50,7 @@ case "$VARIANT" in
         # a link it ignores keeps its window up for the start-up check.
         OUTFILE="$OUT/${VARIANT}-x86_64.AppImage" SMOKE_ARGS=("lunaris://connect?smoke=1")
         ;;
-    *) echo "usage: $0 <agent|client-desktop> <binary> <output-dir>" >&2; exit 2 ;;
+    *) echo "usage: $0 <lunaris|agent|client-desktop> <binary> <output-dir> [client binary]" >&2; exit 2 ;;
 esac
 
 WORK="$(mktemp -d)"
@@ -44,9 +58,15 @@ trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/AppDir"
 USR="$APPDIR/usr"
 
-install -Dm755 "$BIN" "$USR/bin/$NAME"
 # The Rust binaries are built with symbols; they are not needed at run time.
-strip --strip-unneeded "$USR/bin/$NAME"
+if [[ "$VARIANT" == lunaris ]]; then
+    install -Dm755 "$BIN" "$USR/bin/lunaris-agent"
+    install -Dm755 "$CLIENT_BIN" "$USR/bin/lunaris-client"
+    strip --strip-unneeded "$USR/bin/lunaris-agent" "$USR/bin/lunaris-client"
+else
+    install -Dm755 "$BIN" "$USR/bin/$NAME"
+    strip --strip-unneeded "$USR/bin/$NAME"
+fi
 install -Dm644 "$ICON_SRC" "$USR/share/icons/hicolor/${ICON_SIZE}x${ICON_SIZE}/apps/$ICON_NAME.png"
 install -d "$USR/share/applications"
 cat > "$USR/share/applications/$NAME.desktop" <<DESKTOP
@@ -121,7 +141,38 @@ if ! /sbin/ldconfig -p 2>/dev/null | grep -q 'libva\\.so\\.2 '; then
     export LD_LIBRARY_PATH="\$HERE/usr/lib/libva-fallback\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 fi
 EOF
-echo "exec \"\$HERE/usr/bin/$NAME\" \"\$@\"" >> "$WORK/AppRun"
+if [[ "$VARIANT" == lunaris ]]; then
+    # Which program: --agent / --client say so; a lunaris:// link is the
+    # viewer's; started by a name of the agent's (the installed
+    # /opt/lunaris-agent/lunaris-agent.AppImage, /usr/local/bin/lunaris-agent,
+    # a download kept as lunaris-agent-linux-x86_64.AppImage) the agent, as
+    # before; with no arguments the viewer; anything else (--cli,
+    # --enroll, --capture-service ... of the services and autostart entries
+    # that run AppRun) the agent. The agent keeps agent_config.json in a
+    # per-user directory (it is read from the working directory).
+    cat >> "$WORK/AppRun" <<'APPRUN'
+called="$(basename "${ARGV0:-$0}")"
+run=agent
+case "$1" in
+    --agent) shift ;;
+    --client) shift; run=client ;;
+    lunaris:*) run=client ;;
+    *)
+        case "$called" in
+            lunaris-agent*) ;;
+            *) [ $# -eq 0 ] && run=client ;;
+        esac ;;
+esac
+if [ "$run" = client ]; then
+    exec "$HERE/usr/bin/lunaris-client" "$@"
+fi
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/lunaris-agent"
+mkdir -p "$dir" && cd "$dir" || exit 1
+exec "$HERE/usr/bin/lunaris-agent" "$@"
+APPRUN
+else
+    echo "exec \"\$HERE/usr/bin/$NAME\" \"\$@\"" >> "$WORK/AppRun"
+fi
 chmod 755 "$WORK/AppRun"
 
 export QML_SOURCES_PATHS="$QML_DIR"
@@ -191,4 +242,6 @@ ls -l "$OUTFILE"
 #    new config in a throw-away HOME).
 if [[ -z "${SKIP_SMOKE:-}" ]]; then
     "$HERE/smoke-appimage.sh" "$OUTFILE" 8 "${SMOKE_ARGS[@]}"
+    # The agent of the one AppImage too (headless, a new config).
+    if [[ "$VARIANT" == lunaris ]]; then "$HERE/smoke-appimage.sh" "$OUTFILE" 8 --agent; fi
 fi

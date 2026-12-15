@@ -135,12 +135,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # rpm (fedora:44) and arch are paused: the pipewire/libspa 0.8 crates
-        # don't build with clang 21 (bindgen 0.69); needs the pipewire 0.9
-        # upgrade in lunaris-media. The scripts support them already.
         include:
           - format: deb
             image: ubuntu:24.04
+          - format: rpm
+            image: fedora:44
+          - format: arch
+            image: archlinux:latest
     steps:
       # actions/checkout needs git in the container to produce a real clone
       # (the Arch build uses `git archive`).
@@ -228,14 +229,60 @@ jobs:
       - name: Install and start
         run: bash scripts/packaging/linux/smoke-deb.sh dist
 
-  # The agent and the client AppImages, built together in one Ubuntu 22.04
-  # container (Qt 6.8 for the client, a trimmed static FFmpeg, see
-  # Containerfile.appimage; the agent AppImage has no Qt):
+  # The Fedora and Arch packages, installed in a bare container of their
+  # system: the agent alone first (no Qt may come with it on Arch, where Qt
+  # is optional), then the viewer and the tray with Qt; every program must
+  # find all its libraries and symbols, and the agent prints its help.
+  test-linux-other-packages:
+    name: Install ${{ matrix.format }} on ${{ matrix.image }}
+    needs: [build-linux-packages]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: rpm
+            image: fedora:44
+          - format: arch
+            image: archlinux:latest
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-packages-${{ matrix.format }}
+          path: dist
+
+      - name: Install and check
+        run: |
+          set -eu
+          ls -la dist
+          if [ "${{ matrix.format }}" = rpm ]; then
+            dnf -y install --setopt=install_weak_deps=False dist/lunaris-agent-*.rpm
+            if rpm -qa | grep -q '^qt6-qtbase-[0-9]'; then echo "lunaris-agent alone installed Qt"; exit 1; fi
+            dnf -y install qt6-qtdeclarative qt6-qtmultimedia
+          else
+            pacman -Syu --noconfirm
+            pacman -U --noconfirm dist/lunaris-agent-*.pkg.tar.zst
+            if pacman -Q qt6-base >/dev/null 2>&1; then echo "lunaris-agent alone installed Qt"; exit 1; fi
+            pacman -S --noconfirm qt6-declarative qt6-multimedia
+          fi
+          for b in lunaris-agent lunaris-approval-helper lunaris-client; do
+            test -x "/usr/bin/$b" || { echo "/usr/bin/$b is missing"; exit 1; }
+            if ldd -r "/usr/bin/$b" 2>&1 | grep -E 'not found|undefined symbol'; then echo "$b misses libraries"; exit 1; fi
+          done
+          test -f /usr/share/applications/lunaris-client.desktop
+          lunaris-agent --help >/dev/null
+          echo "OK: ${{ matrix.format }} installs on ${{ matrix.image }}"
+
+  # The one AppImage (the viewer and the agent), built in an Ubuntu 22.04
+  # container (Qt 6.8, a trimmed static FFmpeg, see Containerfile.appimage):
   # runs on glibc >= 2.35, no distro FFmpeg or Qt is bundled. build-appimages.sh
-  # prunes the bundles, runs a start-up check on each (smoke-appimage.sh, under
-  # xvfb) and repeats it in a bare ubuntu:22.04 container.
+  # prunes the bundle, runs a start-up check of the viewer and of the agent
+  # (smoke-appimage.sh, under xvfb) and repeats it in a bare ubuntu:22.04
+  # container.
   build-agent-appimage:
-    name: Build Linux AppImages (agent + client)
+    name: Build Linux AppImage (viewer + agent)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -271,20 +318,17 @@ jobs:
           key: agent-appimage-${{ hashFiles('Cargo.lock', 'scripts/packaging/Containerfile.appimage', 'scripts/packaging/build-ffmpeg-static.sh') }}
           restore-keys: agent-appimage-
 
-      - name: Build AppImages
+      - name: Build AppImage
         run: CONTAINER=docker ./scripts/packaging/build-appimages.sh
 
-      - name: Upload Agent AppImage
+      # One AppImage: the viewer, and the agent once the computer is added
+      # to a server (published under the agent's name, which installed
+      # agents update themselves from).
+      - name: Upload AppImage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: agent-linux-appimage
-          path: dist/Lunaris-Agent-*-x86_64.AppImage
-
-      - name: Upload Client Desktop Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: client-desktop-linux
-          path: dist/client-desktop-x86_64.AppImage
+          path: dist/Lunaris-[0-9]*-x86_64.AppImage
 
   build-ffmpeg-windows:
     name: Build FFmpeg for Windows (trimmed)
@@ -461,32 +505,30 @@ jobs:
           name: server-installer-windows
           path: lunaris-server-installer.exe
 
-      - name: Package Client Desktop
+      # The viewer (lunaris-client.exe): in the one installer with the agent
+      # (to 0.10 an installer of its own, "Lunaris Client").
+      - name: Package Viewer
         run: |
-          New-Item -ItemType Directory -Force -Path lunaris-client-desktop
-          Copy-Item target/release/client-desktop.exe -Destination lunaris-client-desktop/
-          & "${env:QT_ROOT_DIR}/bin/windeployqt.exe" --qmldir client-qml/qml --no-translations --no-opengl-sw --no-compiler-runtime lunaris-client-desktop/client-desktop.exe
+          New-Item -ItemType Directory -Force -Path lunaris-client
+          Copy-Item target/release/client-desktop.exe -Destination lunaris-client/lunaris-client.exe
+          & "${env:QT_ROOT_DIR}/bin/windeployqt.exe" --qmldir client-qml/qml --no-translations --no-opengl-sw --no-compiler-runtime lunaris-client/lunaris-client.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           # Drop what the app does not use (see the script), then add our FFmpeg.
-          ./scripts/packaging/windows/prune-qt.ps1 -Dir lunaris-client-desktop
-          Copy-Item "C:/ffmpeg/bin/*.dll" -Destination lunaris-client-desktop/
-          Copy-Item LICENSE, scripts/packaging/THIRD-PARTY-NOTICES.md -Destination lunaris-client-desktop/
-          # The client quits without a lunaris:// link: one it ignores keeps it up.
-          ./scripts/packaging/windows/smoke-qml.ps1 -Exe lunaris-client-desktop/client-desktop.exe -ExeArgs 'lunaris://connect?smoke=1'
-          Compress-Archive -Path lunaris-client-desktop/* -DestinationPath lunaris-client-desktop-windows.zip
-          
-          # Create Windows NSIS Installer
-          makensis client-desktop-installer.nsi
-
+          ./scripts/packaging/windows/prune-qt.ps1 -Dir lunaris-client
+          Copy-Item "C:/ffmpeg/bin/*.dll" -Destination lunaris-client/
+          Copy-Item LICENSE, scripts/packaging/THIRD-PARTY-NOTICES.md -Destination lunaris-client/
+          # The viewer quits without a lunaris:// link: one it ignores keeps it up.
+          ./scripts/packaging/windows/smoke-qml.ps1 -Exe lunaris-client/lunaris-client.exe -ExeArgs 'lunaris://connect?smoke=1'
         shell: pwsh
 
       - name: Package Agent
         run: |
-          # Two self-contained folders that the installer puts in one install
+          # Three self-contained folders that the installer puts in one install
           # folder (the agent only lets a helper from its own folder answer):
           #   lunaris-agent/            the command-line agent (the LunarisAgentService
           #                             service runs it; no Qt), FFmpeg, the MSVC runtime
           #   lunaris-approval-helper/  the optional tray (Qt + its QML modules)
+          #   lunaris-client/           the viewer (Qt + its QML modules, Package Viewer)
           New-Item -ItemType Directory -Force -Path lunaris-agent, lunaris-approval-helper
           Copy-Item target/release/lunaris-agent.exe -Destination lunaris-agent/
           Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" -Destination lunaris-agent/
@@ -513,27 +555,15 @@ jobs:
           $p = Start-Process lunaris-approval-helper/lunaris-approval-helper.exe -PassThru -Wait -Environment @{ PATH = $clean }
           if ($p.ExitCode -ne 0) { throw "lunaris-approval-helper exited with $($p.ExitCode)" }
 
-          # The zip: both in one folder, as installed.
+          # The zip: all three in one folder, as installed.
           New-Item -ItemType Directory -Force -Path lunaris-agent-zip
-          Copy-Item -Recurse lunaris-agent/*, lunaris-approval-helper/* -Destination lunaris-agent-zip/ -Force
+          Copy-Item -Recurse lunaris-agent/*, lunaris-approval-helper/*, lunaris-client/* -Destination lunaris-agent-zip/ -Force
           Compress-Archive -Path lunaris-agent-zip/* -DestinationPath lunaris-agent-windows.zip
 
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           makensis /DVERSION=$version scripts/packaging/agent-installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
         shell: pwsh
-
-      - name: Upload Client Desktop Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: client-desktop-windows
-          path: lunaris-client-desktop-windows.zip
-
-      - name: Upload Client Desktop Installer Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: client-desktop-installer-windows
-          path: lunaris-client-installer.exe
 
       - name: Upload Agent Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -547,8 +577,8 @@ jobs:
           name: agent-installer-windows
           path: lunaris-agent-installer.exe
 
-  # macOS: Lunaris.app (agent + menu bar helper), "Lunaris Client.app" (the
-  # stream window that lunaris:// links open) and the server, for Apple
+  # macOS: Lunaris.app (agent, menu bar helper and, inside it, "Lunaris
+  # Client.app", the viewer that lunaris:// links open) and the server, for Apple
   # Silicon and Intel (cross-compiled on the Apple Silicon runner; the Qt
   # from aqt is universal). The agent captures with ScreenCaptureKit and
   # encodes with VideoToolbox (trimmed static FFmpeg, build-ffmpeg-macos.sh).
@@ -668,8 +698,7 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           out="target/${{ matrix.target }}/release"
           mkdir -p dist
-          scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist
-          scripts/packaging/macos/make-client-app.sh "$out/client-desktop" "$QT_ROOT_DIR" "$version" dist
+          scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist "$out/client-desktop"
           cp "$out/server" dist/lunaris-server
           codesign --force --sign "${LUNARIS_MAC_SIGN_IDENTITY:--}" --identifier dev.lunaris.server dist/lunaris-server
           tar -C dist -czf "dist/lunaris-server-macos-${{ matrix.arch }}.tar.gz" lunaris-server
@@ -685,7 +714,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [build-server-linux, build-server-docker, build-linux-packages, test-linux-packages, build-agent-appimage, build-windows, build-macos]
+    needs: [build-server-linux, build-server-docker, build-linux-packages, test-linux-packages, test-linux-other-packages, build-agent-appimage, build-windows, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # Signs and publishes: runs in the "release" environment, so the signing
@@ -728,12 +757,6 @@ jobs:
           name: server-linux-deb
           path: ./artifacts/linux-server-deb
 
-      - name: Download Linux Client Desktop Artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: client-desktop-linux
-          path: ./artifacts/linux-client-desktop
-
       - name: Download Windows Server Artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -745,12 +768,6 @@ jobs:
         with:
           name: server-installer-windows
           path: ./artifacts/windows-server-installer
-
-      - name: Download Windows Client Desktop Artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: client-desktop-windows
-          path: ./artifacts/windows-client-desktop
 
       - name: Download Linux distro packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -777,12 +794,6 @@ jobs:
           name: agent-installer-windows
           path: ./artifacts/windows-agent-installer
 
-      - name: Download Windows Client Desktop Installer Artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: client-desktop-installer-windows
-          path: ./artifacts/windows-client-desktop-installer
-
 
 
       - name: Download macOS Artifacts
@@ -799,17 +810,14 @@ jobs:
           # Linux
           mv ./artifacts/linux-server/lunaris-server-linux-*.tar.gz ./release-files/
           mv ./artifacts/linux-server-deb/lunaris-server_*.deb ./release-files/
-          mv ./artifacts/linux-client-desktop/client-desktop-x86_64.AppImage ./release-files/lunaris-client-desktop-linux.AppImage
           mv ./artifacts/linux-packages/* ./release-files/
-          mv ./artifacts/linux-agent/Lunaris-Agent-*-x86_64.AppImage ./release-files/lunaris-agent-linux-x86_64.AppImage
+          mv ./artifacts/linux-agent/Lunaris-[0-9]*-x86_64.AppImage ./release-files/lunaris-agent-linux-x86_64.AppImage
 
           # Windows
           mv ./artifacts/windows-server/lunaris-server-windows-x86_64.zip ./release-files/
           mv ./artifacts/windows-server-installer/lunaris-server-installer.exe ./release-files/lunaris-server-installer-windows.exe
-          mv ./artifacts/windows-client-desktop/lunaris-client-desktop-windows.zip ./release-files/
           mv ./artifacts/windows-agent/lunaris-agent-windows.zip ./release-files/
           mv ./artifacts/windows-agent-installer/lunaris-agent-installer.exe ./release-files/lunaris-agent-installer-windows.exe
-          mv ./artifacts/windows-client-desktop-installer/lunaris-client-installer.exe ./release-files/lunaris-client-installer-windows.exe
 
           # macOS
           mv ./artifacts/macos/Lunaris-*-macos-*.zip ./release-files/
@@ -885,17 +893,14 @@ jobs:
           files: |
             release-files/lunaris-server-linux-x86_64.tar.gz
             release-files/lunaris-server-linux-aarch64.tar.gz
-            release-files/lunaris-client-desktop-linux.AppImage
             release-files/lunaris-agent-linux-x86_64.AppImage
             release-files/*.deb
             release-files/*.rpm
             release-files/*.pkg.tar.zst
             release-files/lunaris-server-windows-x86_64.zip
             release-files/lunaris-server-installer-windows.exe
-            release-files/lunaris-client-desktop-windows.zip
             release-files/lunaris-agent-windows.zip
             release-files/lunaris-agent-installer-windows.exe
-            release-files/lunaris-client-installer-windows.exe
             release-files/Lunaris-*-macos-*.zip
             release-files/lunaris-server-macos-*.tar.gz
             release-files/SHA256SUMS

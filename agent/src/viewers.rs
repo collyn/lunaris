@@ -66,7 +66,49 @@ pub fn left(client: &str) {
         }
         snapshot(&viewers)
     };
+    let nobody = now.names.is_empty();
     publish(now);
+    if nobody {
+        trim_when_idle();
+    }
+}
+
+/// Linux (glibc): the memory a stream freed goes back to the system once
+/// nobody watches. glibc keeps what was freed in its arenas (one for each
+/// thread of a stream's pipeline) for the next allocation: an agent that
+/// had streamed for a while kept 400-500 MB while idle (2026-12-15:
+/// 497 MB, 158 MB after a trim). 10 s after the last viewer left (the
+/// pipeline is let go by then), and only while still nobody watches (a
+/// trim locks the arenas: not in the middle of a stream).
+fn trim_when_idle() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::sync::atomic::AtomicBool;
+        static PENDING: AtomicBool = AtomicBool::new(false);
+        if PENDING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("heap-trim".into()).spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            PENDING.store(false, Ordering::SeqCst);
+            if !lock(&VIEWERS).is_empty() {
+                return;
+            }
+            let rss = || {
+                std::fs::read_to_string("/proc/self/statm")
+                    .ok()
+                    .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    .map(|pages| pages * 4096 / (1024 * 1024))
+            };
+            let before = rss();
+            // SAFETY: malloc_trim only gives free heap pages back.
+            unsafe { libc::malloc_trim(0) };
+            tracing::info!("Nobody watches: memory given back ({:?} MB -> {:?} MB)", before, rss());
+        });
+        if spawned.is_err() {
+            PENDING.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 /// A helper shows who is connected from now on; it gets who is there now.

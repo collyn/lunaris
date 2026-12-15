@@ -1,9 +1,19 @@
-; Lunaris Agent installer for Windows.
+; The Lunaris installer for Windows: the viewer, the agent and its tray in one
+; (to 0.10 the viewer had an installer of its own, "Lunaris Client").
 ; Built in CI from the repository root:
 ;   makensis /DVERSION=<x.y.z> scripts\packaging\agent-installer.nsi
 ; expecting the command-line agent (lunaris-agent.exe, FFmpeg and MSVC runtime
-; DLLs) in .\lunaris-agent\ and the approval helper (windeployqt'ed) in
-; .\lunaris-approval-helper\.
+; DLLs) in .\lunaris-agent\, the approval helper (windeployqt'ed) in
+; .\lunaris-approval-helper\ and the viewer (lunaris-client.exe,
+; windeployqt'ed) in .\lunaris-client\. The file keeps the agent's name
+; (lunaris-agent-installer-windows.exe): agents update themselves with it.
+;
+; The viewer opens the computers of a Lunaris server from its web page
+; (lunaris:// links). Sharing this computer is a choice: on when the computer
+; already shares (an upgrade), when the installer carries a join code (the
+; server's "Add computer" link) and when it runs silently (the server's
+; one-line install, the agent's own update); off for a computer that only
+; views others. Unchosen, the agent program is there but nothing of it runs.
 ;
 ; The agent has no window: it runs as the LunarisAgentService Windows service
 ; (as SYSTEM in the console session, agent/src/win_service.rs), installed and
@@ -22,11 +32,16 @@
   !define VERSION "0.0.0"
 !endif
 
+; APP names the install folder, the registry keys, the Start menu folder and
+; the firewall rule, as before (upgrades find them); TITLE is what is shown.
 !define APP     "Lunaris Agent"
+!define TITLE   "Lunaris"
 !define EXE     "lunaris-agent.exe"
+!define CLIENT  "lunaris-client.exe"
 !define UNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
+!define OLD_CLIENT_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lunaris Client"
 
-Name "${APP}"
+Name "${TITLE}"
 ; One LZMA stream over all files: about a third smaller than the default.
 SetCompressor /SOLID lzma
 OutFile "..\..\lunaris-agent-installer.exe"
@@ -63,6 +78,8 @@ Var FinishText
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Vietnamese"
 
+LangString FinishViewer ${LANG_ENGLISH} "Lunaris is installed. Open a computer from your Lunaris server's web page (Open in the Lunaris app).$\r$\n$\r$\nThis computer is not shared. To share it, run the installer from the server's $\"Add computer$\" link."
+LangString FinishViewer ${LANG_VIETNAMESE} "Đã cài Lunaris. Mở một máy tính từ trang web của máy chủ Lunaris (Mở trong ứng dụng Lunaris).$\r$\n$\r$\nMáy này chưa được chia sẻ. Để chia sẻ, chạy bộ cài tải bằng link $\"Thêm máy tính$\" của máy chủ."
 LangString FinishPlain ${LANG_ENGLISH} "Lunaris Agent is installed and runs as the $\"Lunaris Agent$\" Windows service (it starts at boot).$\r$\n$\r$\nTo join a Lunaris server: open Lunaris Agent from the Start menu and sign in or paste a join code, or download the installer again with the server's $\"Add computer$\" link.$\r$\n$\r$\nSettings, log: %ProgramData%\Lunaris."
 LangString FinishPlain ${LANG_VIETNAMESE} "Lunaris Agent đã được cài và chạy như dịch vụ Windows $\"Lunaris Agent$\" (tự chạy khi bật máy).$\r$\n$\r$\nĐể nối vào một máy chủ Lunaris: mở Lunaris Agent trong menu Start rồi đăng nhập hoặc dán mã tham gia, hoặc tải lại bộ cài bằng link $\"Thêm máy tính$\" của máy chủ.$\r$\n$\r$\nThiết lập, nhật ký: %ProgramData%\Lunaris."
 LangString FinishJoined ${LANG_ENGLISH} "All done. This computer has joined the Lunaris server and shows up there in a moment.$\r$\n$\r$\nLunaris Agent starts by itself with Windows. Its icon in the tray shows who is connected."
@@ -93,6 +110,7 @@ Function .onInit
   code_close:
   FileClose $0
   code_done:
+  Call ChooseDefaults
 FunctionEnd
 
 Function SkipWithCode
@@ -108,6 +126,7 @@ FunctionEnd
 Var ServiceWasRunning
 Var ServiceExisted
 Var HelperChosen
+Var ShareChosen
 
 ; ---- Safe install / uninstall -------------------------------------------------
 ; The uninstaller removes only what the installer put there (install.log), never a
@@ -220,8 +239,7 @@ Function un.BadRel
   Exch $R0
 FunctionEnd
 
-Section "Lunaris Agent (service)" SecAgent
-  SectionIn RO
+Section "-Files"
   Call CheckInstDir
   StrCmp $InstDirOk 1 +3
     MessageBox MB_OK|MB_ICONSTOP "The install folder $INSTDIR is not empty and is not a previous install. Choose an empty folder." /SD IDOK
@@ -230,6 +248,7 @@ Section "Lunaris Agent (service)" SecAgent
   StrCpy $ServiceWasRunning 0
   StrCpy $ServiceExisted 0
   StrCpy $HelperChosen 0
+  StrCpy $ShareChosen 0
   nsExec::Exec 'sc query LunarisAgentService'
   Pop $0
   StrCmp $0 0 0 +2
@@ -239,9 +258,10 @@ Section "Lunaris Agent (service)" SecAgent
   StrCmp $0 0 0 svc_not_running
     StrCpy $ServiceWasRunning 1
   svc_not_running:
-  ; Replace a running copy on upgrade.
+  ; Replace a running copy on upgrade (a viewer too: its files are here).
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
   nsExec::Exec 'taskkill /IM "lunaris-approval-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "${CLIENT}" /F'
 
   SetOutPath "$INSTDIR"
   File /r "..\..\lunaris-agent\*"
@@ -264,9 +284,49 @@ Section "Lunaris Agent (service)" SecAgent
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
   ; Set again by the helper component when it is chosen.
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"
-
-  ; Let peers reach the agent directly (WebRTC P2P / WebTransport).
+  ; Set again by the sharing component when it is chosen.
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
+SectionEnd
+
+; The viewer (lunaris-client.exe, Qt): the window of a remote computer that
+; the server's web page opens with a lunaris:// link. It has no shortcut: it
+; opens from the links (as the "Lunaris Client" of earlier versions).
+Section "Viewer (open computers from the server's web page)" SecViewer
+  ; The "Lunaris Client" of earlier versions goes (its own uninstaller,
+  ; silent and in place; the files it does not know of stay).
+  ReadRegStr $0 HKLM "${OLD_CLIENT_UNINST}" "UninstallString"
+  StrCmp $0 "" old_client_done
+    ; The folder of its uninstaller ("<folder>\uninstall.exe", quoted).
+    StrCpy $1 $0 "" 1
+    StrCpy $1 $1 -15
+    IfFileExists "$1\uninstall.exe" 0 old_client_key
+      nsExec::Exec 'taskkill /IM "client-desktop.exe" /F'
+      Pop $2
+      DetailPrint "Removing the earlier Lunaris Client from $1"
+      ExecWait '"$1\uninstall.exe" /S _?=$1'
+      Delete "$1\uninstall.exe"
+      RMDir "$1"
+    old_client_key:
+    DeleteRegKey HKLM "${OLD_CLIENT_UNINST}"
+  old_client_done:
+
+  SetOutPath "$INSTDIR"
+  File /r "..\..\lunaris-client\*"
+  ; lunaris:// opens it, for every user (and for this one, whose own entry
+  ; may still name the earlier client; the viewer writes it again when it
+  ; starts).
+  WriteRegStr HKLM "Software\Classes\lunaris" "" "URL:Lunaris"
+  WriteRegStr HKLM "Software\Classes\lunaris" "URL Protocol" ""
+  WriteRegStr HKLM "Software\Classes\lunaris\shell\open\command" "" '"$INSTDIR\${CLIENT}" "%1"'
+  WriteRegStr HKCU "Software\Classes\lunaris" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\lunaris\shell\open\command" "" '"$INSTDIR\${CLIENT}" "%1"'
+SectionEnd
+
+; Sharing this computer: the LunarisAgentService service runs the agent
+; (installed and started below, in "-Service and records").
+Section "Share this computer (Lunaris Agent service)" SecShare
+  StrCpy $ShareChosen 1
+  ; Let peers reach the agent directly (WebRTC P2P / WebTransport).
   nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" enable=yes'
 SectionEnd
 
@@ -295,7 +355,7 @@ Section "-Service and records"
   Call LogDir
   FileClose $LogFile
 
-  WriteRegStr HKLM "${UNINST}" "DisplayName" "${APP}"
+  WriteRegStr HKLM "${UNINST}" "DisplayName" "${TITLE}"
   WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UNINST}" "Publisher" "Lunaris"
   WriteRegStr HKLM "${UNINST}" "DisplayIcon" '"$INSTDIR\${EXE}"'
@@ -304,6 +364,15 @@ Section "-Service and records"
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 
+  ; Not shared: no service (one there is removed: sharing was unticked).
+  StrCmp $ShareChosen 1 share_on
+    StrCpy $FinishText "$(FinishViewer)"
+    StrCmp $ServiceExisted 1 0 svc_done
+      DetailPrint "This computer is no longer shared: removing the Lunaris Agent service"
+      nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
+      Pop $0
+    Goto svc_done
+  share_on:
   ; The service: created on a first install (start at boot, started now), on
   ; an upgrade only started again when it was running (an administrator may
   ; have stopped it on purpose).
@@ -357,6 +426,7 @@ Section "-Service and records"
   ; (`--join @<this installer>`, exit code 4: no code here after all) and the
   ; service starts again with it.
   StrCmp $HasCode 1 0 join_done
+  StrCmp $ShareChosen 1 0 join_done
     DetailPrint "$(JoiningServer)"
     nsExec::ExecToStack '"$INSTDIR\${EXE}" --system --join "@$EXEPATH"'
     Pop $0
@@ -396,15 +466,40 @@ Section "-Service and records"
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecAgent} "The agent (command line, no window), run by the Lunaris Agent Windows service."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "A tray program that asks the person at this computer before anyone connects without the password (needs Qt, about 40 MB)."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecViewer} "The window of a remote computer, opened from the Lunaris server's web page (lunaris:// links)."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecShare} "Share this computer: the agent runs as the Lunaris Agent Windows service and is managed from the server's web page."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "With sharing: a tray program that asks the person at this computer before anyone connects without the password, and shows the chat."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; What is ticked at first: the viewer always; sharing and its tray when the
+; computer shares already (the service is there), when this installer
+; carries a join code, and when it runs silently (the server's one-line
+; install, the agent's own update from the server); not for a computer that
+; only views others (they can be ticked).
+Function ChooseDefaults
+  nsExec::Exec 'sc query LunarisAgentService'
+  Pop $0
+  StrCmp $0 0 cd_share
+  StrCmp $HasCode 1 cd_share
+  IfSilent cd_share
+    SectionSetFlags ${SecShare} 0
+    SectionSetFlags ${SecHelper} 0
+  cd_share:
+FunctionEnd
 
 Section "Uninstall"
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
   nsExec::Exec 'taskkill /IM "lunaris-approval-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "${CLIENT}" /F'
+  ; lunaris:// links: the viewer's (this user's own entry too when it names it).
+  ReadRegStr $0 HKLM "Software\Classes\lunaris\shell\open\command" ""
+  StrCmp $0 '"$INSTDIR\${CLIENT}" "%1"' 0 +2
+    DeleteRegKey HKLM "Software\Classes\lunaris"
+  ReadRegStr $0 HKCU "Software\Classes\lunaris\shell\open\command" ""
+  StrCmp $0 '"$INSTDIR\${CLIENT}" "%1"' 0 +2
+    DeleteRegKey HKCU "Software\Classes\lunaris"
   ; "Start at login" entry of the agent window of earlier versions (current user).
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgent"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"

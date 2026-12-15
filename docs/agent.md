@@ -123,25 +123,38 @@ system service has no one to ask.
 
 ## Install the stream window (the computers that control)
 
-Any browser works as a viewer. The **Lunaris client** (`lunaris-client`) is
+Any browser works as a viewer. The **Lunaris viewer** (`lunaris-client`) is
 a small native stream window with hardware video decoding and the lowest
 latency (games): on the server's web page, **Open in the Lunaris app** on a
 computer opens it. It has no window of its own and no menu entry: it only
 handles those `lunaris://` links (started by itself it says so and quits),
-and closing the stream closes it. It is updated by its package or by
-running the new installer or AppImage.
+and closing the stream closes it.
+
+From 0.11 the viewer comes in the same download as the agent and its tray
+(the separate "Lunaris Client" packages of earlier versions are replaced by
+it when it is installed). On a computer that only views others nothing of
+the agent runs: it starts once the computer is added to a server. The Windows
+installer asks whether to share this computer (ticked when it already
+shares, when it comes from the server's **Add computer** link and when it
+runs silently); macOS keeps the viewer inside `Lunaris.app`
+(`Contents/Helpers/Lunaris Client.app`); the AppImage runs the viewer when
+started without arguments or with a `lunaris://` link, and the agent with
+the agent's arguments or under the agent's name (`--agent` / `--client`
+choose).
 
 | System | Package |
 |---|---|
-| Ubuntu 24.04+, Debian 13+ | `sudo apt install ./lunaris-client_<ver>_amd64.deb` |
-| Fedora, Arch and other Linux (glibc 2.35+) | `lunaris-client-desktop-linux.AppImage` |
-| Windows | `lunaris-client-installer-windows.exe` |
+| Ubuntu 24.04+, Debian 13+ | `sudo apt install ./lunaris-agent_<ver>_amd64.deb` |
+| Fedora | `sudo dnf install ./lunaris-agent-<ver>-1.fc<NN>.x86_64.rpm` |
+| Arch Linux | `sudo pacman -U lunaris-agent-<ver>-1-x86_64.pkg.tar.zst` |
+| Other Linux (glibc 2.35+) | `lunaris-agent-linux-x86_64.AppImage` (save it as `Lunaris.AppImage`) |
+| Windows | `lunaris-agent-installer-windows.exe` |
+| macOS | `Lunaris-<ver>-macos-<arm64/x86_64>.zip` |
 
 The distro packages use the system's Qt and PipeWire and carry their own small
 static FFmpeg (hardware encoders/decoders, x264, SVT-AV1), so they work the same
-on every distro. (`.rpm` and Arch packages of the agent, the helper and the
-client are prepared in `scripts/packaging/` and will be published once the
-PipeWire bindings are updated.)
+on every distro. Qt is recommended, not required: a server installs the agent
+without it (`apt --no-install-recommends`, `dnf --setopt=install_weak_deps=False`).
 
 ## Connect directly, without a server
 

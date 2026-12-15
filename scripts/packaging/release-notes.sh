@@ -95,20 +95,16 @@ sudo cat /var/lib/lunaris/setup_code.txt
 Docker and the other ways: [Installing the server](https://github.com/$repo/blob/main/docs/server.md).
 Already on 0.9.9 or newer: **Administration → Server → Update now** on the Lunaris page.
 
-### Agent (the computer you control)
+### Lunaris app (the viewer, and the agent of a computer you control)
+
+One download for both. The web page is all you need to connect: the viewer
+is optional (**Open in the Lunaris app** on a computer's card, lowest delay,
+for games). The agent shares a computer once it is added to a server (**Add
+computer** on the server's page); on a computer that only views others
+nothing of it runs.
 
 EOF
 app_table lunaris-agent lunaris-agent-installer-windows.exe lunaris-agent-windows.zip lunaris-agent-linux-x86_64.AppImage Lunaris
-
-cat <<EOF
-
-### Lunaris app (lowest delay, for games)
-
-The web page is all you need to connect. This app is optional: **Open in the
-Lunaris app** on a computer's card uses it.
-
-EOF
-app_table lunaris-client lunaris-client-installer-windows.exe lunaris-client-desktop-windows.zip lunaris-client-desktop-linux.AppImage Lunaris-Client
 
 cat <<EOF
 
