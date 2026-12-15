@@ -100,6 +100,12 @@ StubBridge {
     function setRecordMicrophone(on) { stub.microphone = on; }
     function setShareOptions(clipboard, files) { stub.share = { clipboard: clipboard, files: files }; }
     function setGamepadEnabled(on) { stub.gamepad = on; }
+    // One application window of the host (`--app-id`): not in these tests.
+    function appWindowMode() { return false; }
+    signal videoSizeChanged(int width, int height)
+    signal windowStateChanged(string json)
+    property int mouseSpeed: 100
+    function setMouseSpeed(percent) { stub.mouseSpeed = percent; }
     function gamepadsJson() { return "[]"; }
     function vibrateGamepad(slot) {}
     // The file connection (files.rs), as far as the chat needs it.
@@ -124,4 +130,18 @@ StubBridge {
     function filesDownload(names, remoteDir, localDir) { stub.filesDownloads = stub.filesDownloads.concat([{ names: names, remoteDir: remoteDir, localDir: localDir }]); }
     function filesCancel(id) { stub.filesCancelled = stub.filesCancelled.concat([id]); }
     function filesClearFinished() {}
+
+    // Later parts of the bridge (app windows, full screen, stores): what a
+    // plain whole-screen session answers.
+    function hasPicture() { return true; }
+    function startsFullScreen() { return false; }
+    function opensApp() { return false; }
+    function fullRemoteOpen() { return false; }
+    function openFullRemote() {}
+    function screenRefreshRate() { return 60; }
+    function sendWindowCommand(json) {}
+    function setPopupSink(slot, sink) {}
+    property var stores: ({})
+    function loadStore(name) { return stub.stores[name] || ""; }
+    function saveStore(name, json) { var s = stub.stores; s[name] = json; stub.stores = s; }
 }

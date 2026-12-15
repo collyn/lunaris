@@ -25,38 +25,42 @@ export const appSystem = (userAgent: string): AppSystem => {
 export type AppInstallStep = { text: string; command?: string; download?: string };
 
 /** How to install the desktop app of `version` on `system` (the same steps
- *  update it). */
+ *  update it). From 0.11 the app is one download with the agent (published
+ *  under the agent's file names, which installed agents update from); the
+ *  agent of it runs only once the computer is added to a server. */
 export function appInstallSteps(system: AppSystem, version: string): AppInstallStep[] {
   const v = version.replace(/^v/, '');
   const base = `${DOWNLOAD}/v${v}`;
   switch (system) {
     case 'windows': {
-      const url = `${base}/lunaris-client-installer-windows.exe`;
+      const url = `${base}/lunaris-agent-installer-windows.exe`;
       return [
         { text: 'Download the installer and run it:', download: url },
         {
           text: 'Or paste this in PowerShell:',
-          command: `irm ${url} -OutFile "$env:TEMP\\lunaris-client-installer.exe"; & "$env:TEMP\\lunaris-client-installer.exe"`,
+          command: `irm ${url} -OutFile "$env:TEMP\\lunaris-installer.exe"; & "$env:TEMP\\lunaris-installer.exe"`,
         },
       ];
     }
     case 'linux': {
-      const deb = `lunaris-client_${v}_amd64.deb`;
-      const appImage = `${base}/lunaris-client-desktop-linux.AppImage`;
+      const deb = `lunaris-agent_${v}_amd64.deb`;
+      // Kept under a name of its own: run without arguments it is the
+      // viewer (under the agent's name, the agent).
+      const appImage = `${base}/lunaris-agent-linux-x86_64.AppImage`;
       return [
         { text: 'Ubuntu 24.04 or later, Debian 13 or later, Linux Mint 22 or later: paste this in a terminal:', command: `curl -fLO ${base}/${deb}\nsudo apt install ./${deb}` },
         {
           text: 'Other Linux systems: the AppImage (running it once makes it the program for Lunaris links):',
-          command: `curl -fL -o ~/lunaris-client.AppImage ${appImage}\nchmod +x ~/lunaris-client.AppImage\n~/lunaris-client.AppImage`,
+          command: `curl -fL -o ~/Lunaris.AppImage ${appImage}\nchmod +x ~/Lunaris.AppImage\n~/Lunaris.AppImage`,
         },
       ];
     }
     case 'macos':
       // A browser does not say which processor the Mac has: both are offered.
       return [
-        { text: 'A Mac with Apple silicon (M1 and later): download, unzip, and move Lunaris Client to Applications:', download: `${base}/Lunaris-Client-${v}-macos-arm64.zip` },
-        { text: 'A Mac with an Intel processor:', download: `${base}/Lunaris-Client-${v}-macos-x86_64.zip` },
-        { text: 'Open Lunaris Client once: macOS asks to confirm it the first time (System Settings, Privacy & Security, Open Anyway). Then try again here.' },
+        { text: 'A Mac with Apple silicon (M1 and later): download, unzip, and move Lunaris to Applications:', download: `${base}/Lunaris-${v}-macos-arm64.zip` },
+        { text: 'A Mac with an Intel processor:', download: `${base}/Lunaris-${v}-macos-x86_64.zip` },
+        { text: 'Open Lunaris once: macOS asks to confirm it the first time (System Settings, Privacy & Security, Open Anyway). Then try again here.' },
       ];
     case 'other':
       return [];

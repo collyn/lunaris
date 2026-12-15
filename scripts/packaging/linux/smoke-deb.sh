@@ -58,8 +58,9 @@ fi
 dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' 'libqt6core6*' 'libqt6gui6*' 'libqt6widgets6*' 'lunaris-*' 2>/dev/null \
     | sed -n 's/^ii //p'
 
-# The helper in the agent's package runs with what that package recommends
-# for it (Qt): of each "a | b" the first one this release has.
+# The helper and the viewer in the agent's package run with what that
+# package recommends for them (Qt): of each "a | b" the first one this
+# release has.
 NAMES=()
 for deb in "${DEBS[@]}"; do NAMES+=("$(dpkg-deb -f "$deb" Package)"); done
 if [[ -x /usr/bin/lunaris-approval-helper && ${#AGENT_DEB[@]} -gt 0 ]]; then
@@ -71,10 +72,11 @@ if [[ -x /usr/bin/lunaris-approval-helper && ${#AGENT_DEB[@]} -gt 0 ]]; then
     done < <(dpkg-deb -f "${AGENT_DEB[0]}" Recommends | tr ',' '\n' | sed -E 's/\([^)]*\)//g' | grep -Ei 'qt6|qml6')
     if ! apt-get install -y --no-install-recommends "${wanted[@]}" >"$STAGE/apt.log" 2>&1; then
         tail -40 "$STAGE/apt.log"
-        echo "smoke: FAILED: what lunaris-agent recommends for its helper does not install on $PRETTY_NAME" >&2
+        echo "smoke: FAILED: what lunaris-agent recommends for its helper and viewer does not install on $PRETTY_NAME" >&2
         exit 1
     fi
     NAMES+=(lunaris-approval-helper)
+    if [[ -x /usr/bin/lunaris-client ]]; then NAMES+=(lunaris-client); fi
 fi
 
 FAILED=0

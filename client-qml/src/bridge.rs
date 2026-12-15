@@ -45,6 +45,9 @@ pub struct AppArgs {
     /// session's own settings so that a session never runs with another
     /// one's flag.
     pub untrusted: bool,
+    /// The link's own resolution, frame rate, bitrate and codec, once the
+    /// settings kept for the computer were put in (`stream_memory`).
+    pub link_stream: Option<crate::stream_memory::Values>,
 }
 
 pub static APP_ARGS: std::sync::OnceLock<AppArgs> = std::sync::OnceLock::new();
@@ -296,6 +299,11 @@ impl StreamBridgeRust {
     }
 }
 
+/// `client_config.json`: the app's files are kept beside it.
+pub(crate) fn config_path() -> std::path::PathBuf {
+    get_config_path()
+}
+
 fn get_config_path() -> std::path::PathBuf {
     let mut path = if let Ok(home) = std::env::var("HOME") {
         std::path::PathBuf::from(home)
@@ -381,6 +389,10 @@ pub static PENDING_SOURCE_STATUS: std::sync::Mutex<Option<(String, String)>> = s
 /// to QML (`source_displays_updated`).
 pub static PENDING_SOURCE_DISPLAYS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
+/// A picture of this stream was decoded: an app window shows its loading
+/// bar until then (`has_picture`).
+pub static PICTURE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The host's picture size from its last EncoderStatus, for `video_size_changed`.
 pub static PENDING_VIDEO_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 
@@ -407,6 +419,28 @@ fn general_frame(text: &str) -> bytes::BytesMut {
     frame.extend_from_slice(&(body.len() as u16).to_be_bytes());
     frame.extend_from_slice(body);
     frame
+}
+
+/// The icon file of the application shown (its `window_icon` message,
+/// saved), for the windows' icon: set from the Qt thread.
+static PENDING_WINDOW_ICON: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// A `window_icon` message: the application's name and icon, saved for
+/// this window's taskbar button (app_icon.rs).
+fn window_icon_of(data: &[u8]) -> Option<std::path::PathBuf> {
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.contains("window_icon") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "window_icon" {
+        return None;
+    }
+    let args = APP_ARGS.get()?;
+    let id = crate::app_icon::desktop_id(&args.host_id, args.app_id)?;
+    let png = crate::app_icon::png_of(value.get("icon")?.as_str()?)?;
+    let name = value.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+    crate::app_icon::save(&id, name, &args.host_name, &png)
 }
 
 /// The `window_state` message of an app window stream, if `data` is one.
@@ -890,6 +924,11 @@ pub mod qobject {
         #[qinvokable]
         fn set_pointer_locked(self: Pin<&mut StreamBridge>, locked: bool);
 
+        /// The picture's size in the window (a locked pointer's moves are
+        /// scaled by it).
+        #[qinvokable]
+        fn set_picture_area(self: Pin<&mut StreamBridge>, width: f64, height: f64);
+
         #[qinvokable]
         fn update_stream_config(
             self: Pin<&mut StreamBridge>,
@@ -962,6 +1001,9 @@ pub mod qobject {
         fn set_gamepad_enabled(self: Pin<&mut StreamBridge>, enabled: bool);
         #[qinvokable]
         fn vibrate_gamepad(self: Pin<&mut StreamBridge>, slot: i32);
+        /// How far a locked pointer (games) moves, in percent (10-300).
+        #[qinvokable]
+        fn set_mouse_speed(self: Pin<&mut StreamBridge>, percent: i32);
 
         #[qinvokable]
         fn files_open_current(self: Pin<&mut StreamBridge>) -> bool;
@@ -1026,6 +1068,10 @@ pub mod qobject {
         #[qinvokable]
         fn app_window_mode(self: &StreamBridge) -> bool;
 
+        /// A picture of the current stream was decoded.
+        #[qinvokable]
+        fn has_picture(self: &StreamBridge) -> bool;
+
         /// An application was asked for (`--app-id`): when its window
         /// closes, it may show another (a launcher's), asked for again.
         #[qinvokable]
@@ -1088,6 +1134,7 @@ impl qobject::StreamBridge {
     pub fn start_stream(mut self: Pin<&mut Self>) {
         println!("Starting WebRTC streaming pipeline...");
         self.as_mut().stop_stream();
+        PICTURE_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         super::pointer_in_picture::reset();
         *STREAM_STATS.lock().unwrap() = Some(StreamStats {
             ping: 0.0,
@@ -1112,6 +1159,9 @@ impl qobject::StreamBridge {
             if let Some(args) = APP_ARGS.get() {
                 *active_config_lock = Some(args.clone());
             }
+        }
+        if let Some(config) = active_config_lock.as_mut() {
+            crate::stream_memory::apply(config);
         }
         let mut args = match &*active_config_lock {
             Some(a) => a.clone(),
@@ -1399,6 +1449,10 @@ impl qobject::StreamBridge {
         qobject::set_pointer_locked_helper(locked);
     }
 
+    pub fn set_picture_area(self: Pin<&mut Self>, width: f64, height: f64) {
+        crate::input::set_picture_area(width, height);
+    }
+
     pub fn update_stream_config(
         self: Pin<&mut Self>,
         res: QString,
@@ -1476,8 +1530,10 @@ impl qobject::StreamBridge {
                 config.disable_cuda = effective_disable_cuda;
                 config.render_backend = render_backend_str.clone();
                 config.input_protocol = input_proto_str;
+                crate::stream_memory::remember(config);
             } else if let Some(args) = APP_ARGS.get() {
                 let mut new_config = args.clone();
+                crate::stream_memory::apply(&mut new_config);
                 new_config.width = width;
                 new_config.height = height;
                 new_config.fps = fps as u32;
@@ -1487,6 +1543,7 @@ impl qobject::StreamBridge {
                 new_config.disable_cuda = effective_disable_cuda;
                 new_config.render_backend = render_backend_str.clone();
                 new_config.input_protocol = input_proto_str;
+                crate::stream_memory::remember(&new_config);
                 *active_config_lock = Some(new_config);
             }
         }
@@ -1642,6 +1699,9 @@ impl qobject::StreamBridge {
                 *active_config_lock = Some(args.clone());
             }
         }
+        if let Some(config) = active_config_lock.as_mut() {
+            crate::stream_memory::apply(config);
+        }
         if let Some(ref config) = *active_config_lock {
             let res = format!("{}x{}", config.width, config.height);
             let res_qstring = cxx_qt_lib::QString::from(&res);
@@ -1700,6 +1760,15 @@ impl qobject::StreamBridge {
         if let Some((w, h)) = video_size {
             self.as_mut().video_size_changed(w as i32, h as i32);
         }
+        if let Some(icon) = PENDING_WINDOW_ICON.lock().unwrap().take() {
+            extern "C" {
+                fn lunaris_set_application_icon(path: *const std::ffi::c_char);
+            }
+            if let Ok(path) = std::ffi::CString::new(icon.to_string_lossy().as_bytes()) {
+                // SAFETY: a NUL-terminated path, read during the call; on the Qt thread.
+                unsafe { lunaris_set_application_icon(path.as_ptr()) };
+            }
+        }
         let window_state = PENDING_WINDOW_STATE.lock().unwrap().take();
         if let Some(state) = window_state {
             self.as_mut().window_state_changed(QString::from(&state));
@@ -1745,6 +1814,10 @@ impl qobject::StreamBridge {
     pub fn set_gamepad_enabled(self: Pin<&mut Self>, enabled: bool) {
         crate::gamepad::set_enabled(enabled);
         crate::gamepad::start();
+    }
+
+    pub fn set_mouse_speed(self: Pin<&mut Self>, percent: i32) {
+        crate::input::set_mouse_speed(percent);
     }
 
     pub fn vibrate_gamepad(self: Pin<&mut Self>, slot: i32) {
@@ -1859,6 +1932,10 @@ impl qobject::StreamBridge {
         qobject::window_screen_refresh_rate()
     }
 
+    pub fn has_picture(&self) -> bool {
+        PICTURE_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn app_window_mode(&self) -> bool {
         let active = ACTIVE_CONFIG.lock().unwrap().clone();
         active.or_else(|| APP_ARGS.get().cloned()).is_some_and(|a| app_window_args(&a))
@@ -1902,8 +1979,7 @@ impl qobject::StreamBridge {
 
     pub fn open_full_remote(self: Pin<&mut Self>, display_id: QString, width: i32, height: i32) {
         let display = display_id.to_string();
-        // A monitor's id (DXGI output index), not a window's.
-        if display.is_empty() || display.len() > 8 || !display.chars().all(|c| c.is_ascii_digit()) {
+        if !is_monitor_id(&display) {
             return;
         }
         if self.full_remote_open() {
@@ -1940,6 +2016,15 @@ impl qobject::StreamBridge {
 
 /// A second client of this session's host, for display `display` (a
 /// window, or a monitor), with the session's settings.
+/// A monitor's id, not a window's: a Windows host's DXGI output index, or a
+/// Linux host's ("kms:card2:DP-2"; its lock screen, shown to unlock it).
+fn is_monitor_id(display: &str) -> bool {
+    !display.is_empty()
+        && display.len() <= 64
+        && !display.starts_with("window:")
+        && display.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.'))
+}
+
 fn another_client(display: &str) -> Option<std::process::Command> {
     let active = ACTIVE_CONFIG.lock().unwrap().clone();
     let args = active.or_else(|| APP_ARGS.get().cloned())?;
@@ -2610,6 +2695,8 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                                     *PENDING_SOURCE_DISPLAYS.lock().unwrap() = Some(displays);
                                 } else if let Some(state) = window_state_of(&msg.data) {
                                     *PENDING_WINDOW_STATE.lock().unwrap() = Some(state);
+                                } else if let Some(icon) = window_icon_of(&msg.data) {
+                                    *PENDING_WINDOW_ICON.lock().unwrap() = Some(icon);
                                 } else if let Some((id, hit)) = window_hit_of(&msg.data) {
                                     let mut hits = PENDING_WINDOW_HITS.lock().unwrap();
                                     hits.retain(|(i, _)| *i != id);
@@ -3019,6 +3106,7 @@ async fn handle_remote_track(
                             if !decoded_frames.is_empty() {
                                 if *decode_count_ref == 0 {
                                     has_decoded_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    PICTURE_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
                                 *decode_count_ref += decoded_frames.len();
                                 *total_decode_time_ref += decode_time_ms;
@@ -4934,5 +5022,20 @@ mod security_fix_tests {
         assert!(webtransport_pinned_digest(None, None).is_err());
         assert!(webtransport_pinned_digest(Some("zz"), None).is_err());
         assert!(webtransport_pinned_digest(None, Some("t")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod monitor_id_tests {
+    use super::is_monitor_id;
+
+    #[test]
+    fn monitors_of_both_hosts_not_windows() {
+        assert!(is_monitor_id("0"));
+        assert!(is_monitor_id("kms:card2:DP-2"));
+        assert!(!is_monitor_id("window:12"));
+        assert!(!is_monitor_id(""));
+        assert!(!is_monitor_id("a b"));
+        assert!(!is_monitor_id("--server=x;y"));
     }
 }

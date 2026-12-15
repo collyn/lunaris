@@ -407,6 +407,76 @@ Window {
         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; enabled: btn.on
             cursorShape: Qt.PointingHandCursor; onClicked: btn.clicked() }
     }
+    // A value to give (the ID, the password): large, in its own box, with
+    // its buttons inside.
+    component ValueBox: Rectangle {
+        default property alias content: valueRow.data
+        Layout.fillWidth: true
+        implicitHeight: Math.max(52, valueRow.implicitHeight + 16)
+        radius: Theme.radius
+        color: Theme.surface2
+        border.width: 1
+        border.color: Theme.border
+        RowLayout { id: valueRow; anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 8; spacing: 2 }
+    }
+    // A button that is only an icon (copy, eye, eye-off, check), its name
+    // in a tooltip.
+    component IconBtn: Rectangle {
+        id: ib
+        property string icon: "copy"
+        property string tip: ""
+        signal clicked()
+        implicitWidth: 34
+        implicitHeight: 34
+        radius: Theme.radiusSm
+        color: ibMa.containsMouse ? Theme.surface3 : "transparent"
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+        Keys.onReturnPressed: clicked()
+        Keys.onSpacePressed: clicked()
+        readonly property color ink: icon === "check" ? Theme.textStrong : ibMa.containsMouse ? Theme.textStrong : Theme.textMuted
+        onInkChanged: glyph.requestPaint()
+        onIconChanged: glyph.requestPaint()
+        Rectangle { anchors.fill: parent; anchors.margins: -2; radius: parent.radius + 2; color: "transparent"
+            border.width: 2; border.color: Theme.accentA(0.6); visible: ib.activeFocus }
+        Canvas {
+            id: glyph
+            anchors.centerIn: parent
+            width: 18; height: 18
+            onPaint: {
+                var c = getContext("2d");
+                c.reset();
+                c.scale(width / 24, height / 24);
+                c.strokeStyle = ib.ink;
+                c.lineWidth = 2;
+                c.lineCap = "round";
+                c.lineJoin = "round";
+                function rr(x, y, w, h, r) {
+                    c.beginPath();
+                    c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.arcTo(x + w, y, x + w, y + r, r);
+                    c.lineTo(x + w, y + h - r); c.arcTo(x + w, y + h, x + w - r, y + h, r);
+                    c.lineTo(x + r, y + h); c.arcTo(x, y + h, x, y + h - r, r);
+                    c.lineTo(x, y + r); c.arcTo(x, y, x + r, y, r);
+                    c.closePath(); c.stroke();
+                }
+                if (ib.icon === "copy") {
+                    rr(9, 9, 11, 11, 2);
+                    c.beginPath(); c.moveTo(5, 15); c.lineTo(5, 6); c.arcTo(5, 4, 7, 4, 2); c.lineTo(15, 4); c.stroke();
+                } else if (ib.icon === "check") {
+                    c.beginPath(); c.moveTo(5, 12.5); c.lineTo(10, 17.5); c.lineTo(19.5, 7); c.stroke();
+                } else {
+                    c.beginPath(); c.moveTo(2, 12); c.quadraticCurveTo(12, 1, 22, 12); c.quadraticCurveTo(12, 23, 2, 12); c.stroke();
+                    c.beginPath(); c.arc(12, 12, 3, 0, Math.PI * 2); c.stroke();
+                    if (ib.icon === "eye-off") { c.beginPath(); c.moveTo(4, 20); c.lineTo(20, 4); c.stroke(); }
+                }
+            }
+        }
+        ToolTip.visible: ibMa.containsMouse && tip !== ""
+        ToolTip.text: tip
+        ToolTip.delay: 400
+        MouseArea { id: ibMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ib.clicked() }
+    }
     // The web page's switch.
     component Toggle: Rectangle {
         id: sw
@@ -475,7 +545,7 @@ Window {
                 Rectangle {
                     Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 10
                     color: Theme.surface2; border.width: 1; border.color: Theme.border
-                    Image { anchors.centerIn: parent; width: 26; height: 26; source: "qrc:/icons/icon.png"; smooth: true; mipmap: true }
+                    MonoMark { anchors.centerIn: parent }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -595,28 +665,27 @@ Window {
                             text: win.t("Let Lunadesk accounts you allow control this computer with its ID and password, from lunadesk.net, without a Lunaris server.") }
 
                         // The ID and the password.
-                        RowLayout { Layout.fillWidth: true; spacing: 12
+                        Text { visible: win.idOn && win.idInfo.id !== ""; text: win.t("ID"); color: Theme.textMuted; font.pixelSize: 12 }
+                        ValueBox {
                             visible: win.idOn && win.idInfo.id !== ""
-                            ColumnLayout { Layout.fillWidth: true; spacing: 2
-                                Text { text: win.t("ID"); color: Theme.textMuted; font.pixelSize: 12 }
-                                TextEdit { Layout.fillWidth: true; text: win.idOn ? win.groupId(win.idInfo.id) : ""; readOnly: true; selectByMouse: true
-                                    color: Theme.textStrong; font.pixelSize: 22; font.weight: Font.DemiBold; font.family: "monospace" }
-                            }
-                            Btn { label: win.copiedWhat === "id" ? win.t("Copied") : win.t("Copy"); Layout.alignment: Qt.AlignBottom
+                            TextEdit { Layout.fillWidth: true; text: win.idOn ? win.groupId(win.idInfo.id) : ""; readOnly: true; selectByMouse: true
+                                color: Theme.textStrong; font.pixelSize: 22; font.weight: Font.DemiBold; font.family: "monospace" }
+                            IconBtn { icon: win.copiedWhat === "id" ? "check" : "copy"
+                                tip: win.copiedWhat === "id" ? win.t("Copied") : win.t("Copy")
                                 onClicked: { agentBridge.copyText(win.groupId(win.idInfo.id)); win.copied("id") } }
                         }
-                        RowLayout { Layout.fillWidth: true; spacing: 8
+                        Text { visible: win.idOn && win.idInfo.id !== ""; color: Theme.textMuted; font.pixelSize: 12
+                            text: win.t("Password") + (win.idOn ? " · " + (win.idInfo.chosen ? win.t("Chosen by you") : win.t("Generated")) : "") }
+                        ValueBox {
                             visible: win.idOn && win.idInfo.id !== ""
-                            ColumnLayout { Layout.fillWidth: true; spacing: 2
-                                Text { color: Theme.textMuted; font.pixelSize: 12
-                                    text: win.t("Password") + (win.idOn ? " · " + (win.idInfo.chosen ? win.t("Chosen by you") : win.t("Generated")) : "") }
-                                TextEdit { Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
-                                    text: win.showPassword && win.idPassword !== "" ? win.idPassword : "••••••••••••"
-                                    color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; font.family: "monospace" }
-                            }
-                            Btn { Layout.alignment: Qt.AlignBottom; label: win.showPassword ? win.t("Hide") : win.t("Show")
+                            TextEdit { Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
+                                text: win.showPassword && win.idPassword !== "" ? win.idPassword : "••••••••••••"
+                                color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; font.family: "monospace" }
+                            IconBtn { icon: win.showPassword ? "eye-off" : "eye"
+                                tip: win.showPassword ? win.t("Hide") : win.t("Show")
                                 onClicked: { win.showPassword = !win.showPassword; if (!win.showPassword) win.idPassword = ""; win.idSoon() } }
-                            Btn { Layout.alignment: Qt.AlignBottom; label: win.copiedWhat === "password" ? win.t("Copied") : win.t("Copy")
+                            IconBtn { icon: win.copiedWhat === "password" ? "check" : "copy"
+                                tip: win.copiedWhat === "password" ? win.t("Copied") : win.t("Copy")
                                 onClicked: { win.copyWanted = true; win.idSoon() } }
                         }
                         // A new password: made, or chosen here; asked once more.

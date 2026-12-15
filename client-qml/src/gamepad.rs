@@ -4,7 +4,8 @@
 //! A thread owns gilrs for the whole app: it keeps the controllers' state for
 //! the Controllers settings page (`pads_json`) and, during a session, sends
 //! each controller's state on the agent's `gamepad` channel, where it becomes
-//! a virtual Xbox 360 controller (packet format: agent/src/gamepad.rs).
+//! a virtual Xbox 360 controller (packet format: agent/src/gamepad.rs). The
+//! games' rumble on it comes back and is played on the controller here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock};
@@ -17,6 +18,9 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 const MAX_PADS: usize = 8;
 /// The remote side unplugs a controller after 5 s of silence.
 const KEEPALIVE: Duration = Duration::from_secs(1);
+/// A rumble not heard of for this long is stopped (the agent repeats one
+/// going on every 0.5 s; its stop may be lost).
+const RUMBLE_SILENCE: Duration = Duration::from_millis(1500);
 
 mod bits {
     pub const A: u32 = 0x0001;
@@ -58,6 +62,18 @@ struct Pad {
 
 enum Cmd {
     Vibrate(u8),
+    /// A game's rumble on the remote controller: strong, weak motor.
+    Rumble(u8, u16, u16),
+}
+
+/// A rumble message of the agent: `2, slot, strong u16, weak u16`.
+fn parse_rumble(data: &[u8]) -> Option<Cmd> {
+    match data {
+        [2, slot, s0, s1, w0, w1, ..] => {
+            Some(Cmd::Rumble(*slot, u16::from_be_bytes([*s0, *s1]), u16::from_be_bytes([*w0, *w1])))
+        }
+        _ => None,
+    }
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -116,7 +132,11 @@ pub fn attach(channel: Arc<dyn DataChannel>) {
         handle.spawn(async move {
             while let Some(event) = reader.poll().await {
                 let DataChannelEvent::OnMessage(msg) = event else { continue };
-                if msg.is_string {
+                if !msg.is_string {
+                    if let (Some(cmd), Some(tx)) = (parse_rumble(&msg.data), CMDS.get()) {
+                        let _ = tx.lock().unwrap().send(cmd);
+                    }
+                } else {
                     if let Ok(v) = serde_json::from_slice::<Value>(&msg.data) {
                         if v.get("type").and_then(Value::as_str) == Some("gamepad_error") {
                             if let Some(m) = v.get("message").and_then(Value::as_str) {
@@ -243,6 +263,8 @@ fn run(cmds: std_mpsc::Receiver<Cmd>) {
     // Sent state and when, per slot (to repeat it and to report removals).
     let mut sent: [Option<(State, Instant)>; MAX_PADS] = Default::default();
     let mut effects: Vec<(gilrs::ff::Effect, Instant)> = Vec::new();
+    // The games' rumble playing per slot: effect, (strong, weak), last heard.
+    let mut rumbles: [Option<(gilrs::ff::Effect, (u16, u16), Instant)>; MAX_PADS] = Default::default();
     let mut was_attached = false;
 
     loop {
@@ -271,9 +293,56 @@ fn run(cmds: std_mpsc::Receiver<Cmd>) {
                         }
                     }
                 }
+                Cmd::Rumble(slot, strong, weak) => {
+                    let i = slot as usize;
+                    if i >= MAX_PADS {
+                        continue;
+                    }
+                    if (strong, weak) == (0, 0) || !ENABLED.load(Ordering::Relaxed) {
+                        // Dropping the effect stops it.
+                        rumbles[i] = None;
+                        continue;
+                    }
+                    if let Some((_, levels, heard)) = rumbles[i].as_mut() {
+                        if *levels == (strong, weak) {
+                            *heard = Instant::now();
+                            continue;
+                        }
+                    }
+                    let target = gilrs
+                        .gamepads()
+                        .find(|(id, gp)| usize::from(*id) == i && gp.is_ff_supported())
+                        .map(|(id, _)| id);
+                    let Some(id) = target else { continue };
+                    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
+                    // Played on until told otherwise (or not heard of).
+                    let play = Replay { play_for: Ticks::from_ms(1000), ..Default::default() };
+                    let built = EffectBuilder::new()
+                        .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: strong }, scheduling: play, ..Default::default() })
+                        .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: weak }, scheduling: play, ..Default::default() })
+                        .repeat(Repeat::Infinitely)
+                        .gamepads(&[id])
+                        .finish(&mut gilrs);
+                    match built {
+                        Ok(effect) => {
+                            let _ = effect.play();
+                            // The one it replaces stops when dropped.
+                            rumbles[i] = Some((effect, (strong, weak), Instant::now()));
+                        }
+                        Err(e) => {
+                            rumbles[i] = None;
+                            eprintln!("Controller {}: cannot rumble: {}", slot, e);
+                        }
+                    }
+                }
             }
         }
         effects.retain(|(_, at)| at.elapsed() < Duration::from_secs(2));
+        for rumble in rumbles.iter_mut() {
+            if rumble.as_ref().is_some_and(|(_, _, heard)| heard.elapsed() >= RUMBLE_SILENCE) {
+                *rumble = None;
+            }
+        }
 
         let pads: Vec<Pad> = gilrs
             .gamepads()
@@ -293,6 +362,10 @@ fn run(cmds: std_mpsc::Receiver<Cmd>) {
         let attached = CHANNEL.lock().unwrap().is_some();
         if attached && !was_attached {
             sent = Default::default();
+        }
+        if !attached {
+            // Session over: no game rumbles any more.
+            rumbles = Default::default();
         }
         was_attached = attached;
         if attached {
@@ -325,6 +398,13 @@ fn run(cmds: std_mpsc::Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_agents_rumble() {
+        assert!(matches!(parse_rumble(&[2, 3, 0x12, 0x34, 0xff, 0xff]), Some(Cmd::Rumble(3, 0x1234, 0xffff))));
+        assert!(parse_rumble(&[2, 3, 0x12]).is_none());
+        assert!(parse_rumble(&[1, 3]).is_none());
+    }
 
     #[test]
     fn encodes_like_the_agent_reads() {

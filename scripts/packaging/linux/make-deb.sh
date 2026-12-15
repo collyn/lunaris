@@ -8,7 +8,14 @@
 #                                    so Qt is recommended, not required: a
 #                                    server installs none of it
 #                                    (apt --no-install-recommends).
-#   lunaris-client_<ver>_<arch>.deb  the stream window (Qt)
+#                                    With it too lunaris-client, the stream
+#                                    window that lunaris:// links open (Qt,
+#                                    recommended like the helper's). It was a
+#                                    package of its own to 0.10: this one
+#                                    takes its place. The agent runs only once
+#                                    the computer is added to a server
+#                                    (--enroll): a computer that only views
+#                                    others runs none of it.
 # Run on the build distro: dpkg-shlibdeps computes the shared-library
 # dependencies (Qt, PipeWire, libva, ...) against it.
 #
@@ -18,8 +25,7 @@
 # starts the result on each supported release.
 #
 # Usage: make-deb.sh <cargo target dir> <output dir> <static ffmpeg prefix>
-# Env:   ONLY="agent client"  build a subset
-#        HELPER=0             the agent package without the helper (no Qt on the build computer)
+# Env:   HELPER=0             the package without the helper and the viewer (no Qt on the build computer)
 set -euo pipefail
 
 TARGET="$1"; OUT="$(mkdir -p "$2" && cd "$2" && pwd)"; FFMPEG="$3"
@@ -165,6 +171,24 @@ build() {
         recommends="$recommends, $helper_libs, $QML_COMMON, qt6-wayland"
         # It was a package of its own (to 0.9.2): this one takes its place.
         takes_over="lunaris-approval-helper"
+
+        # The stream window, a package of its own to 0.10: in this one now.
+        local client="$TARGET/release/client-desktop"
+        "$HERE/stage.sh" client "$client" "$root" "$FFMPEG"
+        strip --strip-unneeded "$root/usr/bin/lunaris-client"
+        local client_libs
+        client_libs="$(cd "$work" && dpkg-shlibdeps -O -e "$root/usr/bin/lunaris-client" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+        if grep -q 'private-abi' <<<"$client_libs"; then
+            echo "error: lunaris-client uses Qt private API ($client_libs): it would only run with the build distro's Qt" >&2
+            exit 1
+        fi
+        client_libs="$(tr ',' '\n' <<<"$client_libs" | sed 's/^ *//' \
+            | awk 'NR == FNR { have[$1] = 1; next } !($1 in have)' <(tr ',' '\n' <<<"$shlibs, $helper_libs" | sed 's/^ *//') - \
+            | paste -sd, | sed 's/,/, /g')"
+        client_libs="$(qt_package_alternatives <<<"$client_libs")"
+        if [[ -n "$client_libs" ]]; then recommends="$recommends, $client_libs"; fi
+        recommends="$recommends, qml6-module-qtmultimedia, qml6-module-qtquick-shapes, xdg-utils"
+        takes_over="$takes_over lunaris-client"
     fi
     if [[ "$qt" == yes ]]; then
         # A dependency on Qt's private ABI pins the package to the exact Qt
@@ -200,9 +224,12 @@ build() {
         if [[ -n "$recommends" ]]; then echo "Recommends: $recommends"; fi
         if [[ -n "$suggests" ]]; then echo "Suggests: $suggests"; fi
         if [[ -n "$takes_over" ]]; then
-            echo "Conflicts: $takes_over"
-            echo "Replaces: $takes_over"
-            echo "Provides: $takes_over (= $VERSION)"
+            local list provides=""
+            list="$(sed 's/ /, /g' <<<"$takes_over")"
+            for p in $takes_over; do provides="${provides:+$provides, }$p (= $VERSION)"; done
+            echo "Conflicts: $list"
+            echo "Replaces: $list"
+            echo "Provides: $provides"
         fi
         echo "Description: $description"
     } > "$root/DEBIAN/control"
@@ -219,39 +246,31 @@ build() {
     rm -rf "$work"
 }
 
-# Which packages (default: both); e.g. ONLY="agent" HELPER=0 without Qt installed.
-ONLY="${ONLY:-agent client}"
-
 # The agent: Wayland capture through the portal needs xdg-desktop-portal and
 # PipeWire, hardware encoding the VA-API drivers: only where there is a
 # screen, so recommended, not required (a VPS installs none of it).
-if [[ " $ONLY " == *" agent "* ]]; then
 build agent "$TARGET/release/lunaris-agent" no "" \
     ", xdg-desktop-portal, pipewire, mesa-va-drivers, $INTEL_VA" \
     "" \
-    "Lunaris remote desktop agent (command line, services and tray)
- Shares this computer with a Lunaris server and is managed from its web
- page. On a desktop it runs as the systemd user service lunaris-agent:
- unattended KMS capture through the lunaris-capture service (Wayland
- without the portal prompt), PipeWire/portal or X11 otherwise, hardware
- encoding (VAAPI, NVENC, Quick Sync) and remote keyboard/mouse through
- uinput. On a headless server it runs as the system service
- lunaris-agent-system (RDP, VNC and Sunshine sources, direct access).
- Join a server with lunaris-agent --enroll (see lunaris-agent --help).
+    "Lunaris remote desktop: viewer, agent and tray
+ The Lunaris app for the computers of a Lunaris server.
  .
- With it comes lunaris-approval-helper, the tray of the person at the
- computer: started at a desktop login, it asks before anyone connects
- without the access password and shows the chat. Only it uses Qt, which
- is recommended, not required: a server needs none of it."
-fi
-
-if [[ " $ONLY " == *" client "* ]]; then
-build client "$TARGET/release/client-desktop" yes \
-    ", qml6-module-qtmultimedia, qml6-module-qtquick-shapes" \
-    ", mesa-va-drivers, $INTEL_VA, xdg-utils, xdg-desktop-portal, pipewire" "" \
-    "Lunaris remote desktop stream window
- The low-latency window for the computers of a Lunaris server, opened from
- its web page (Connect), with hardware video decoding (VAAPI, NVDEC), sound,
- clipboard, file transfer and game controllers. Computers are managed on the
- server's web page; lunaris-agent shares this computer."
-fi
+ lunaris-client is the low-latency window of a remote computer, opened from
+ the server's web page (Open in the Lunaris app, lunaris:// links), with
+ hardware video decoding (VAAPI, NVDEC), sound, clipboard, file transfer
+ and game controllers.
+ .
+ lunaris-agent shares this computer once it is added to a server
+ (lunaris-agent --enroll; until then nothing of it runs). On a desktop it
+ runs as the systemd user service lunaris-agent: unattended KMS capture
+ through the lunaris-capture service (Wayland without the portal prompt),
+ PipeWire/portal or X11 otherwise, hardware encoding (VAAPI, NVENC, Quick
+ Sync) and remote keyboard/mouse through uinput. On a headless server it
+ runs as the system service lunaris-agent-system (RDP, VNC and Sunshine
+ sources, direct access).
+ .
+ lunaris-approval-helper is the tray of the person at the computer: it asks
+ before anyone connects without the access password and shows the chat.
+ .
+ Only the viewer and the tray use Qt, which is recommended, not required: a
+ server needs none of it."

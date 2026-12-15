@@ -4,10 +4,10 @@
 
 %global debug_package %{nil}
 %global __brp_strip_static_archive %{nil}
-# The approval helper in the agent's package is the only program of it that
-# uses Qt: its libraries are recommended there, not required (a server
-# installs the agent without any of it: dnf --setopt=install_weak_deps=False).
-%global __requires_exclude_from ^/usr/bin/lunaris-approval-helper$
+# The approval helper and the viewer are the programs of the package that
+# use Qt: their libraries are recommended, not required (a server installs
+# the agent without any of it: dnf --setopt=install_weak_deps=False).
+%global __requires_exclude_from ^/usr/bin/lunaris-(approval-helper|client)$
 
 Name:           lunaris
 Version:        %{lunaris_version}
@@ -20,18 +20,28 @@ URL:            https://github.com/collyn/lunaris
 Lunaris remote desktop.
 
 %package -n lunaris-agent
-Summary:        Lunaris remote desktop agent (command line, services and tray)
+Summary:        Lunaris remote desktop: viewer, agent and tray
 Recommends:     xdg-desktop-portal
 Recommends:     pipewire
 Recommends:     mesa-va-drivers
 # For lunaris-approval-helper (a package of its own to 0.9.2).
 Recommends:     qt6-qtdeclarative
 Recommends:     qt6-qtwayland
+# For lunaris-client (a package of its own to 0.10).
+Recommends:     qt6-qtmultimedia
+Recommends:     xdg-utils
 Obsoletes:      lunaris-approval-helper < %{version}-%{release}
 Provides:       lunaris-approval-helper = %{version}-%{release}
+Obsoletes:      lunaris-client < %{version}-%{release}
+Provides:       lunaris-client = %{version}-%{release}
 
 %description -n lunaris-agent
-Shares this computer with a Lunaris server and is managed from its web page.
+The Lunaris app. lunaris-client is the low-latency window of a remote
+computer, opened from the server's web page (lunaris:// links), with hardware
+video decoding (VAAPI, NVDEC).
+lunaris-agent shares this computer once it is added to a server
+(lunaris-agent --enroll; until then nothing of it runs) and is managed from
+the server's web page.
 On a desktop it runs as the systemd user service lunaris-agent (KMS capture
 through the lunaris-capture service, PipeWire/portal or X11 otherwise,
 hardware encoding, remote keyboard/mouse through uinput); on a headless server
@@ -39,20 +49,7 @@ as the system service lunaris-agent-system. Join a server with
 lunaris-agent --enroll (see lunaris-agent --help).
 With it comes lunaris-approval-helper, the tray of the person at the computer:
 started at a desktop login, it asks before anyone connects without the access
-password and shows the chat. Only it uses Qt.
-
-%package -n lunaris-client
-Summary:        Lunaris remote desktop client
-Requires:       qt6-qtdeclarative
-Requires:       qt6-qtmultimedia
-Recommends:     xdg-utils
-Recommends:     mesa-va-drivers
-Recommends:     qt6-qtwayland
-
-%description -n lunaris-client
-The low-latency stream window for the computers of a Lunaris server, opened
-from its web page, with hardware video decoding (VAAPI, NVDEC). Computers are
-managed on the server's web page; lunaris-agent shares this computer.
+password and shows the chat. Only the viewer and the tray use Qt.
 
 %install
 cp -a %{stage_agent}/. %{buildroot}/
@@ -98,14 +95,14 @@ fi
 /usr/lib/sysusers.d/lunaris-agent.conf
 /usr/lib/udev/rules.d/60-lunaris-input.rules
 /usr/lib/modules-load.d/lunaris.conf
+/usr/share/applications/lunaris-agent-kwin.desktop
+/usr/share/gnome-shell/extensions/lunaris-windows@lunaris
 /usr/lib/systemd/system/lunaris-capture.service
 %license /usr/share/licenses/lunaris-approval-helper
 /usr/bin/lunaris-approval-helper
 %config(noreplace) /etc/xdg/autostart/lunaris-approval-helper.desktop
 /usr/share/applications/lunaris-agent-join.desktop
 /usr/share/icons/hicolor/256x256/apps/lunaris-approval-helper.png
-
-%files -n lunaris-client
 %license /usr/share/licenses/lunaris-client
 /usr/bin/lunaris-client
 /usr/share/applications/lunaris-client.desktop

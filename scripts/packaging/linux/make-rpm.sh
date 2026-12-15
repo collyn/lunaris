@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the lunaris-agent (no Qt), lunaris-approval-helper and lunaris-client
-# RPMs (Fedora) from prebuilt binaries.
+# Builds the lunaris-agent RPM (Fedora) from prebuilt binaries: the agent (no
+# Qt), the approval helper and the viewer (lunaris-client) in one package.
 #
 # Usage: make-rpm.sh <cargo target dir> <output dir> <static ffmpeg prefix>
 set -euo pipefail

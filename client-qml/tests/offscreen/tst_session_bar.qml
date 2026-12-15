@@ -207,6 +207,24 @@ Item {
             pressChoice("webtransport");
             compare(last().inputProtocol, "webtransport");
             compare(app.activeInputProtocol, "webtransport");
+            // The pointer speed: a slider under the queue limit, kept in
+            // ViewPrefs and given to the bridge.
+            var speed = findChild(app, "setting-mouseSpeed");
+            verify(speed !== null && speed.visible);
+            verify(speed.y > findChild(app, "setting-mouseQueue").y);
+            verify(speed.y < findChild(app, "setting-inputProtocol").y);
+            shot("top-mouse-speed");
+            mouseClick(speed, speed.width - 18, speed.height - 13);
+            compare(ViewPrefs.mouseSpeed, 300);
+            compare(bridge.mouseSpeed, 300);
+            mouseClick(speed, 18, speed.height - 13);
+            compare(ViewPrefs.mouseSpeed, 10);
+            mouseClick(speed, 18 + (speed.width - 36) * (90 / 290), speed.height - 13);
+            compare(ViewPrefs.mouseSpeed, 100);
+            speed.forceActiveFocus();
+            keyClick(Qt.Key_Right);
+            compare(ViewPrefs.mouseSpeed, 105);
+            ViewPrefs.mouseSpeed = 100;
             // The lock closes the menu: the pointer is in the picture now.
             press("lockRow");
             verify(app.isPointerLocked);

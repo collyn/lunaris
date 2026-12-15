@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build the portable Lunaris AppImages (they run on glibc >= 2.35 distros):
-# the agent (the command-line program, without Qt) and the client
-# (client-desktop).
+# Build the portable Lunaris AppImage (it runs on glibc >= 2.35 distros): the
+# viewer (client-desktop) and the agent in one (to 0.10 two AppImages; ONLY=
+# "agent client-desktop" still builds them).
 #
 # The build happens inside an Ubuntu 22.04 container with Qt 6.8 and a trimmed,
 # static FFmpeg 8.1 (+ x264, SVT-AV1, dav1d) — see Containerfile.appimage. One
 # cargo build makes both binaries; make-appimage.sh packs each and runs the
 # start-up check (smoke-appimage.sh) in the container; a second check then runs
 # the results in a bare ubuntu:22.04 container.
-# Output: dist/Lunaris-Agent-*.AppImage, dist/client-desktop-x86_64.AppImage
+# Output: dist/Lunaris-<version>-x86_64.AppImage
 #
 # Env: CONTAINER=docker       use docker instead of podman
 #      PODMAN_ROOT=<dir>      podman storage/temp location (when / is short on space)
@@ -20,7 +20,7 @@
 #      APPIMAGE_ZSTD_LEVEL=22 squashfs zstd level (see make-appimage.sh)
 #      SKIP_SMOKE=1           skip the start-up checks
 #      SKIP_CLEAN_SMOKE=1     skip only the bare-container check
-#      ONLY="agent client-desktop"  build a subset of the AppImages
+#      ONLY="lunaris"          which AppImages (lunaris, agent, client-desktop)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,7 +30,7 @@ ENGINE="${CONTAINER:-$(command -v podman >/dev/null && echo podman || echo docke
 TARGET_DIR="${LUNARIS_APPIMAGE_TARGET_DIR:-$ROOT/build-dir/target-appimage}"
 CARGO_CACHE="${LUNARIS_CARGO_CACHE:-$ROOT/build-dir/cargo-cache}"
 OUT_DIR="${LUNARIS_APPIMAGE_OUT_DIR:-$ROOT/dist}"
-ONLY="${ONLY:-agent client-desktop}"
+ONLY="${ONLY:-lunaris}"
 CLEAN_IMAGE=docker.io/library/ubuntu:22.04
 
 if [[ "$ENGINE" == podman && -n "${PODMAN_ROOT:-}" ]]; then
@@ -56,8 +56,8 @@ fi
 # static-ffmpeg: the FFmpeg of the build image is linked into the binaries.
 PKGS=()
 FEATURES=()
-[[ " $ONLY " == *" agent "* ]] && PKGS+=(-p agent) && FEATURES+=(agent/static-ffmpeg)
-[[ " $ONLY " == *" client-"* ]] && PKGS+=(-p client-desktop) && FEATURES+=(client-desktop/static-ffmpeg)
+if [[ " $ONLY " == *" agent "* || " $ONLY " == *" lunaris "* ]]; then PKGS+=(-p agent) && FEATURES+=(agent/static-ffmpeg); fi
+if [[ " $ONLY " == *" client-"* || " $ONLY " == *" lunaris "* ]]; then PKGS+=(-p client-desktop) && FEATURES+=(client-desktop/static-ffmpeg); fi
 CARGO_ARGS="--release ${PKGS[*]} --features $(IFS=,; echo "${FEATURES[*]}") --target-dir /target"
 if [[ -n "${LUNARIS_MEDIA_PATH:-}" ]]; then
     RUN_ARGS+=(-v "$(cd "$LUNARIS_MEDIA_PATH" && pwd):/lunaris-media:ro")
@@ -86,8 +86,11 @@ fi
     bash -c 'set -e
              cargo build $CARGO_ARGS
              for v in $ONLY; do
-                 bin=/target/release/client-desktop; [ "$v" = agent ] && bin=/target/release/lunaris-agent
-                 /src/scripts/packaging/make-appimage.sh "$v" "$bin" /out
+                 case "$v" in
+                     lunaris) /src/scripts/packaging/make-appimage.sh lunaris /target/release/lunaris-agent /out /target/release/client-desktop ;;
+                     agent)   /src/scripts/packaging/make-appimage.sh agent /target/release/lunaris-agent /out ;;
+                     *)       /src/scripts/packaging/make-appimage.sh "$v" /target/release/client-desktop /out ;;
+                 esac
              done'
 
 # The same start-up check in a bare Ubuntu 22.04 with only what a desktop provides
@@ -96,6 +99,8 @@ fi
 if [[ -z "${SKIP_SMOKE:-}" && -z "${SKIP_CLEAN_SMOKE:-}" ]]; then
     for v in $ONLY; do
         case "$v" in
+            # The one AppImage: its viewer here, its agent below.
+            lunaris) f=$(basename "$(ls "$OUT_DIR"/Lunaris-[0-9]*-x86_64.AppImage | tail -1)"); args="lunaris://connect?smoke=1" ;;
             agent) f=$(basename "$(ls "$OUT_DIR"/Lunaris-Agent-*-x86_64.AppImage | tail -1)"); args="" ;;
             # The client quits without a lunaris:// link: one it ignores keeps it up.
             *)     f="$v-x86_64.AppImage"; args="lunaris://connect?smoke=1" ;;
@@ -107,6 +112,7 @@ if [[ -z "${SKIP_SMOKE:-}" && -z "${SKIP_CLEAN_SMOKE:-}" ]]; then
                 libxfixes3 libxtst6 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
                 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
                 libdbus-1-3 libpipewire-0.3-0 >/dev/null
-            /pkg/smoke-appimage.sh "/out/$0" 8 $1' "$f" "$args"
+            /pkg/smoke-appimage.sh "/out/$0" 8 $1
+            if [ "$2" = lunaris ]; then /pkg/smoke-appimage.sh "/out/$0" 8 --agent; fi' "$f" "$args" "$v"
     done
 fi

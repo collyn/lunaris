@@ -57,7 +57,7 @@ link to the release page.
 ## Check a release by hand
 
 ```sh
-gh release download v0.6.4 --repo collyn/lunaris -p SHA256SUMS -p SHA256SUMS.sig -p 'lunaris-client_*_amd64.deb'
+gh release download v0.6.4 --repo collyn/lunaris -p SHA256SUMS -p SHA256SUMS.sig -p 'lunaris-agent_*_amd64.deb'
 # Public key in PEM form, from the base64 one in verify.rs:
 { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo '<key>' | base64 -d; } \
   | openssl pkey -pubin -inform DER -out release-pub.pem

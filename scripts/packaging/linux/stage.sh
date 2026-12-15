@@ -33,6 +33,16 @@ case "$KIND" in
         install -Dm644 "$HERE/lunaris-agent-update.path" "$DEST/usr/lib/systemd/system/lunaris-agent-update.path"
         install -Dm644 "$HERE/lunaris-agent-update.service" "$DEST/usr/lib/systemd/system/lunaris-agent-update.service"
         install -Dm644 "$HERE/lunaris-agent-update.tmpfiles" "$DEST/usr/lib/tmpfiles.d/lunaris-agent-update.conf"
+        # KDE Plasma: KWin's window list and window streams for application
+        # windows (see the file).
+        install -Dm644 "$HERE/lunaris-agent-kwin.desktop" "$DEST/usr/share/applications/lunaris-agent-kwin.desktop"
+        # GNOME: the Shell extension telling the agent of the windows and
+        # doing what their viewers ask (enabled by the agent, see
+        # agent/gnome-extension).
+        EXT=lunaris-windows@lunaris
+        for f in metadata.json extension.js; do
+            install -Dm644 "$ROOT/agent/gnome-extension/$EXT/$f" "$DEST/usr/share/gnome-shell/extensions/$EXT/$f"
+        done
         ;;
     client)
         # The stream window only: no uinput access (that is the agent's).

@@ -545,6 +545,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
         source_id,
         // Set when the link's session is decided (`judge` / `confirm_pending`).
         untrusted: true,
+        link_stream: None,
     };
     Some(Link { args, ticket })
 }

@@ -14,6 +14,12 @@
 //!   rx i16, ry i16` (17 bytes; sticks -32768..32767, y grows downwards);
 //! - removed: `1, id u8`.
 //!
+//! The other way, a game's rumble on a virtual controller goes back to the
+//! client's controller: `2, id u8, strong u16, weak u16` (the two motors,
+//! 0..65535; 0, 0 stops). It is sent when it changes and repeated every
+//! `RUMBLE_REPEAT` while on (and for a moment after it stops), so a lost
+//! message is made good; the client stops a rumble it stops hearing of.
+//!
 //! A controller that hasn't been heard from for a few seconds is unplugged
 //! (client gone or channel lost); all are unplugged when the session ends.
 
@@ -31,6 +37,11 @@ use webrtc::peer_connection::PeerConnection;
 const MAX_PADS: u8 = 8;
 /// Unplugged after this long without a state (the client repeats every 1 s).
 const IDLE_UNPLUG: Duration = Duration::from_secs(5);
+/// A rumble going on is sent again this often (the client stops one it has
+/// not heard of for 1.5 s).
+const RUMBLE_REPEAT: Duration = Duration::from_millis(500);
+/// A stopped rumble is still repeated this long (a lost stop is made good).
+const RUMBLE_STOP_REPEAT: Duration = Duration::from_millis(1500);
 
 pub mod buttons {
     pub const A: u32 = 0x0001;
@@ -97,6 +108,50 @@ enum Event {
     Closed,
 }
 
+/// The rumble message for controller `id`: `2, id, strong u16, weak u16`.
+pub fn encode_rumble(id: u8, (strong, weak): (u16, u16)) -> [u8; 6] {
+    let [s0, s1] = strong.to_be_bytes();
+    let [w0, w1] = weak.to_be_bytes();
+    [2, id, s0, s1, w0, w1]
+}
+
+/// What was last sent of one controller's rumble.
+#[derive(Debug, Clone, Copy)]
+struct RumbleSent {
+    motors: (u16, u16),
+    changed: Instant,
+    sent: Option<Instant>,
+}
+
+impl RumbleSent {
+    fn new(now: Instant) -> Self {
+        RumbleSent { motors: (0, 0), changed: now, sent: None }
+    }
+
+    /// Whether `motors` (the controller's rumble now) is to be sent at `now`:
+    /// a change, or a repeat while it goes on or has just stopped.
+    fn due(&mut self, motors: (u16, u16), now: Instant) -> bool {
+        if motors != self.motors {
+            self.motors = motors;
+            self.changed = now;
+        } else {
+            let Some(sent) = self.sent else { return false };
+            let on = motors != (0, 0) || now.duration_since(self.changed) < RUMBLE_STOP_REPEAT;
+            if !on || now.duration_since(sent) < RUMBLE_REPEAT {
+                return false;
+            }
+        }
+        self.sent = Some(now);
+        true
+    }
+}
+
+struct Plugged {
+    pad: Box<dyn VirtualPad>,
+    seen: Instant,
+    rumble: RumbleSent,
+}
+
 /// Opens the `gamepad` channel on a session's connection whose controllers
 /// belong to another computer (a connector's: Sunshine): each state or
 /// unplugging goes to `sink` as it comes; nothing is plugged in here.
@@ -136,9 +191,19 @@ pub async fn attach(pc: &Arc<dyn PeerConnection>) -> anyhow::Result<()> {
             let _ = reply_channel.send_text(&json!({"type": "gamepad_error", "message": message}).to_string()).await;
         }
     });
+    // ...and sends the games' rumble back.
+    let rumble_channel = channel.clone();
+    let (rumble_tx, mut rumble_rx) = tokio::sync::mpsc::unbounded_channel::<[u8; 6]>();
+    tokio::spawn(async move {
+        while let Some(message) = rumble_rx.recv().await {
+            if rumble_channel.send(bytes::BytesMut::from(&message[..])).await.is_err() {
+                break;
+            }
+        }
+    });
     std::thread::Builder::new()
         .name("lunaris-gamepads".into())
-        .spawn(move || pads_thread(rx, err_tx))?;
+        .spawn(move || pads_thread(rx, err_tx, rumble_tx))?;
 
     let tx = Arc::new(Mutex::new(tx));
     // webrtc 0.21: events are polled; one task reads the messages and the close.
@@ -165,11 +230,18 @@ pub async fn attach(pc: &Arc<dyn PeerConnection>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn pads_thread(rx: std_mpsc::Receiver<Event>, errors: tokio::sync::mpsc::UnboundedSender<String>) {
-    let mut pads: HashMap<u8, (Box<dyn VirtualPad>, Instant)> = HashMap::new();
+fn pads_thread(
+    rx: std_mpsc::Receiver<Event>,
+    errors: tokio::sync::mpsc::UnboundedSender<String>,
+    rumble: tokio::sync::mpsc::UnboundedSender<[u8; 6]>,
+) {
+    let mut pads: HashMap<u8, Plugged> = HashMap::new();
     let mut reported = false;
     loop {
-        match rx.recv_timeout(Duration::from_secs(1)) {
+        // With controllers plugged in, their rumble is looked at often (a
+        // game waits for its rumble effect to be taken).
+        let wait = if pads.is_empty() { Duration::from_secs(1) } else { Duration::from_millis(8) };
+        match rx.recv_timeout(wait) {
             Ok(Event::Msg(PadMsg::State { id, kind, state })) => {
                 if id >= MAX_PADS {
                     continue;
@@ -178,7 +250,7 @@ fn pads_thread(rx: std_mpsc::Receiver<Event>, errors: tokio::sync::mpsc::Unbound
                     match new_pad(id) {
                         Ok(pad) => {
                             info!("Controller {} connected (client kind {}): virtual Xbox 360 controller", id, kind);
-                            pads.insert(id, (pad, Instant::now()));
+                            pads.insert(id, Plugged { pad, seen: Instant::now(), rumble: RumbleSent::new(Instant::now()) });
                         }
                         Err(e) => {
                             if !reported {
@@ -190,9 +262,9 @@ fn pads_thread(rx: std_mpsc::Receiver<Event>, errors: tokio::sync::mpsc::Unbound
                         }
                     }
                 }
-                if let Some((pad, seen)) = pads.get_mut(&id) {
-                    *seen = Instant::now();
-                    if let Err(e) = pad.update(&state) {
+                if let Some(p) = pads.get_mut(&id) {
+                    p.seen = Instant::now();
+                    if let Err(e) = p.pad.update(&state) {
                         warn!("Controller {}: {}", id, e);
                     }
                 }
@@ -205,8 +277,15 @@ fn pads_thread(rx: std_mpsc::Receiver<Event>, errors: tokio::sync::mpsc::Unbound
             Ok(Event::Closed) | Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
         }
-        pads.retain(|id, (_, seen)| {
-            let keep = seen.elapsed() < IDLE_UNPLUG;
+        let now = Instant::now();
+        for (id, p) in pads.iter_mut() {
+            let motors = p.pad.motors();
+            if p.rumble.due(motors, now) {
+                let _ = rumble.send(encode_rumble(*id, motors));
+            }
+        }
+        pads.retain(|id, p| {
+            let keep = p.seen.elapsed() < IDLE_UNPLUG;
             if !keep {
                 info!("Controller {} silent for {:?}: unplugged", id, IDLE_UNPLUG);
             }
@@ -220,6 +299,12 @@ fn pads_thread(rx: std_mpsc::Receiver<Event>, errors: tokio::sync::mpsc::Unbound
 
 trait VirtualPad {
     fn update(&mut self, state: &PadState) -> Result<(), String>;
+
+    /// The rumble games ask of the controller now (strong, weak motor,
+    /// 0..65535).
+    fn motors(&mut self) -> (u16, u16) {
+        (0, 0)
+    }
 }
 
 // ---------------------------------------------------------------- Linux
@@ -233,7 +318,13 @@ fn new_pad(id: u8) -> Result<Box<dyn VirtualPad>, String> {
 mod linux {
     use super::{buttons as b, PadState, VirtualPad};
     use evdev::uinput::VirtualDevice;
-    use evdev::{AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode, UinputAbsSetup};
+    use evdev::{
+        AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, BusType, EventSummary, EventType, FFEffectCode, FFEffectKind,
+        InputEvent, InputId, KeyCode, UInputCode, UinputAbsSetup,
+    };
+    use std::collections::HashMap;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
 
     /// Buttons in the order and codes of the kernel's xpad driver.
     const KEYS: [(u32, KeyCode); 11] = [
@@ -255,6 +346,10 @@ mod linux {
     pub struct XpadDevice {
         dev: VirtualDevice,
         last: Option<PadState>,
+        /// Rumble effects games uploaded: id -> (strong, weak, length ms).
+        effects: HashMap<i16, (u16, u16, u16)>,
+        /// Effects playing, until when (None: until stopped).
+        playing: HashMap<i16, Option<Instant>>,
     }
 
     impl XpadDevice {
@@ -291,9 +386,21 @@ mod linux {
                 .map_err(err)?
                 .with_absolute_axis(&UinputAbsSetup::new(Abs::ABS_HAT0Y, hat))
                 .map_err(err)?
+                // Rumble, as the xpad driver has it.
+                .with_ff(&[FFEffectCode::FF_RUMBLE].into_iter().collect::<AttributeSet<_>>())
+                .map_err(err)?
+                .with_ff_effects_max(16)
                 .build()
                 .map_err(err)?;
-            Ok(Self { dev, last: None })
+            // Games' rumble is read without waiting (pads_thread looks often).
+            let fd = dev.as_raw_fd();
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                    return Err(format!("cannot set up a virtual controller: {}", std::io::Error::last_os_error()));
+                }
+            }
+            Ok(Self { dev, last: None, effects: HashMap::new(), playing: HashMap::new() })
         }
     }
 
@@ -345,7 +452,127 @@ mod linux {
             // emit() appends the SYN_REPORT.
             self.dev.emit(&events).map_err(|e| e.to_string())
         }
+
+        fn motors(&mut self) -> (u16, u16) {
+            // What games did since: effects uploaded, erased, played, stopped.
+            loop {
+                let events: Vec<InputEvent> = match self.dev.fetch_events() {
+                    Ok(events) => events.collect(),
+                    Err(_) => break, // WouldBlock: nothing more
+                };
+                if events.is_empty() {
+                    break;
+                }
+                for event in events {
+                    match event.destructure() {
+                        EventSummary::UInput(ev, UInputCode::UI_FF_UPLOAD, _) => {
+                            // The game waits in its ioctl until the event is dropped.
+                            if let Ok(upload) = self.dev.process_ff_upload(ev) {
+                                let effect = upload.effect();
+                                if let FFEffectKind::Rumble { strong_magnitude, weak_magnitude } = effect.kind {
+                                    self.effects
+                                        .insert(upload.effect_id(), (strong_magnitude, weak_magnitude, effect.replay.length));
+                                }
+                            }
+                        }
+                        EventSummary::UInput(ev, UInputCode::UI_FF_ERASE, _) => {
+                            if let Ok(erase) = self.dev.process_ff_erase(ev) {
+                                let id = erase.effect_id() as i16;
+                                self.effects.remove(&id);
+                                self.playing.remove(&id);
+                            }
+                        }
+                        EventSummary::ForceFeedback(_, code, value) => {
+                            let Ok(id) = i16::try_from(code.0) else { continue };
+                            if value > 0 {
+                                if let Some(&(_, _, length)) = self.effects.get(&id) {
+                                    let until = (length > 0)
+                                        .then(|| Instant::now() + Duration::from_millis(length as u64 * value as u64));
+                                    self.playing.insert(id, until);
+                                }
+                            } else {
+                                self.playing.remove(&id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let now = Instant::now();
+            self.playing.retain(|_, until| until.is_none_or(|t| t > now));
+            super::strongest(self.playing.keys().filter_map(|id| self.effects.get(id)).map(|&(s, w, _)| (s, w)))
+        }
     }
+    /// A game's rumble on a real virtual controller (needs /dev/uinput and
+    /// the new event node readable: `cargo test -p agent --lib
+    /// live_rumble -- --ignored`).
+    #[cfg(test)]
+    mod live_tests {
+        use super::XpadDevice;
+        use crate::gamepad::VirtualPad;
+        use evdev::{FFEffectData, FFEffectKind, FFReplay, FFTrigger};
+        use std::time::{Duration, Instant};
+
+        fn wait_for(pad: &mut XpadDevice, want: (u16, u16)) -> (u16, u16) {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let m = pad.motors();
+                if m == want || Instant::now() > until {
+                    return m;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        #[ignore]
+        fn live_rumble() {
+            let mut pad = XpadDevice::new(77).expect("virtual controller");
+            let name = "Microsoft X-Box 360 pad 77";
+            // The game side: its own thread, as its upload waits for the pad.
+            let game = std::thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut dev = loop {
+                    if let Some((_, d)) = evdev::enumerate().find(|(_, d)| d.name() == Some(name)) {
+                        break d;
+                    }
+                    assert!(Instant::now() < until, "event node of the virtual controller not found");
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                let data = |strong, weak, length| FFEffectData {
+                    direction: 0,
+                    trigger: FFTrigger { button: 0, interval: 0 },
+                    replay: FFReplay { length, delay: 0 },
+                    kind: FFEffectKind::Rumble { strong_magnitude: strong, weak_magnitude: weak },
+                };
+                let mut long = dev.upload_ff_effect(data(40000, 1000, 0)).expect("upload");
+                long.play(1).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                let mut short = dev.upload_ff_effect(data(100, 50000, 200)).expect("upload");
+                short.play(1).unwrap();
+                std::thread::sleep(Duration::from_millis(600));
+                long.stop().unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                drop((long, short, dev));
+            });
+            assert_eq!(wait_for(&mut pad, (40000, 1000)), (40000, 1000), "the first effect plays");
+            assert_eq!(wait_for(&mut pad, (40000, 50000)), (40000, 50000), "both play: each motor at the strongest");
+            assert_eq!(wait_for(&mut pad, (40000, 1000)), (40000, 1000), "the 200 ms one is over");
+            assert_eq!(wait_for(&mut pad, (0, 0)), (0, 0), "stopped");
+            // The game closing erases its effects: answered as the agent does.
+            while !game.is_finished() {
+                pad.motors();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            game.join().unwrap();
+        }
+    }
+}
+
+/// The rumble of several effects playing at once: each motor at the strongest.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn strongest(effects: impl Iterator<Item = (u16, u16)>) -> (u16, u16) {
+    effects.fold((0, 0), |(s, w), (es, ew)| (s.max(es), w.max(ew)))
 }
 
 // ---------------------------------------------------------------- Windows
@@ -362,6 +589,8 @@ mod windows {
 
     pub struct ViGEmPad {
         target: Xbox360Wired<Client>,
+        /// Games' rumble (large, small motor), set by ViGEm's notifications.
+        motors: std::sync::Arc<std::sync::Mutex<(u16, u16)>>,
     }
 
     impl ViGEmPad {
@@ -372,7 +601,19 @@ mod windows {
             let mut target = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
             target.plugin().map_err(|e| format!("cannot plug in a virtual controller: {}", e))?;
             target.wait_ready().map_err(|e| format!("virtual controller not ready: {}", e))?;
-            Ok(Self { target })
+            let motors = std::sync::Arc::new(std::sync::Mutex::new((0u16, 0u16)));
+            // The notification thread ends when the controller is unplugged.
+            match target.request_notification() {
+                Ok(notifications) => {
+                    let set = motors.clone();
+                    notifications.spawn_thread(move |_, n| {
+                        *set.lock().unwrap_or_else(|e| e.into_inner()) =
+                            (u16::from(n.large_motor) * 257, u16::from(n.small_motor) * 257);
+                    });
+                }
+                Err(e) => tracing::warn!("Virtual controller: no rumble ({})", e),
+            }
+            Ok(Self { target, motors })
         }
     }
 
@@ -415,6 +656,10 @@ mod windows {
             };
             self.target.update(&pad).map_err(|e| e.to_string())
         }
+
+        fn motors(&mut self) -> (u16, u16) {
+            *self.motors.lock().unwrap_or_else(|e| e.into_inner())
+        }
     }
 
     impl Drop for ViGEmPad {
@@ -454,5 +699,28 @@ mod tests {
         assert_eq!(parse(&[1, 3]), Some(PadMsg::Removed { id: 3 }));
         assert_eq!(parse(&[0, 1, 2]), None);
         assert_eq!(parse(&[]), None);
+    }
+
+    #[test]
+    fn rumble_messages() {
+        assert_eq!(encode_rumble(3, (0x1234, 0xffff)), [2, 3, 0x12, 0x34, 0xff, 0xff]);
+        assert_eq!(strongest([(10, 500), (300, 20)].into_iter()), (300, 500));
+        assert_eq!(strongest(std::iter::empty()), (0, 0));
+    }
+
+    #[test]
+    fn rumble_is_sent_on_change_and_repeated_while_on() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut r = RumbleSent::new(t0);
+        assert!(!r.due((0, 0), ms(10)), "nothing to say before any rumble");
+        assert!(r.due((100, 50), ms(20)), "a change is sent");
+        assert!(!r.due((100, 50), ms(100)));
+        assert!(r.due((100, 50), ms(520)), "repeated while on");
+        assert!(r.due((0, 0), ms(600)), "a stop is sent");
+        assert!(!r.due((0, 0), ms(700)));
+        assert!(r.due((0, 0), ms(1100)), "and repeated a moment");
+        assert!(r.due((0, 0), ms(1600)));
+        assert!(!r.due((0, 0), ms(2200)), "then no more");
     }
 }

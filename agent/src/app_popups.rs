@@ -250,6 +250,10 @@ pub fn spawn(
         let mut before: Option<std::collections::HashSet<String>> = None;
         let mut last_sent = Instant::now();
         let wake = Arc::new(tokio::sync::Notify::new());
+        // The application's name and icon, told once (its viewer's taskbar
+        // button shows them).
+        let m = main.clone();
+        let mut icon = tokio::task::spawn_blocking(move || crate::apps::icon_for(&m)).await.ok().flatten();
         loop {
             // A dialog shows within 100 ms of opening (a look costs about a
             // millisecond: one walk over the top-level windows).
@@ -266,7 +270,20 @@ pub fn spawn(
                 // for its application's next window).
                 // Its application gone too: no next window to wait for.
                 let m = main.clone();
-                let running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                let mut running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                // Linux: a program whose last window closed may take a
+                // moment to exit (Firefox saves its session): still seen
+                // running, its viewer would wait for a next window and ask
+                // again, which starts it again. It is given 3 s to exit.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    let started = std::time::Instant::now();
+                    while running && started.elapsed() < Duration::from_secs(3) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let m = main.clone();
+                        running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                    }
+                }
                 crate::apps::window_closed(&main);
                 if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
                     let message = serde_json::json!({ "type": "window_state", "closed": true, "running": running }).to_string();
@@ -342,15 +359,15 @@ pub fn spawn(
                     Some(serde_json::json!({"slot": n, "id": a.id, "kind": a.kind, "title": a.title, "width": width, "height": height}))
                 })
                 .collect();
-            let message = serde_json::json!({
-                "type": "window_state",
-                "id": main,
-                "title": state.title,
-                "fullscreen": state.fullscreen,
-                "monitor": state.monitor.as_ref().map(|(id, w, h)| serde_json::json!({ "id": id, "width": w, "height": h })),
-                "slots": slot_list,
-            })
-            .to_string();
+            let message = window_state_message(&main, &state, slot_list);
+            if let Some((name, data)) = icon.as_ref() {
+                if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
+                    let told = serde_json::json!({ "type": "window_icon", "id": main, "name": name, "icon": data }).to_string();
+                    if channel.send_text(&told).await.is_ok() {
+                        icon = None;
+                    }
+                }
+            }
             if last.as_deref() == Some(message.as_str()) && last_sent.elapsed() < Duration::from_secs(5) {
                 continue;
             }
@@ -378,6 +395,7 @@ async fn hits(mine: Arc<Mutex<Vec<String>>>, channel: Arc<dyn DataChannel>) {
         let Ok((found, moving)) =
             tokio::task::spawn_blocking(move || (crate::apps::hit_under_pointer(), crate::apps::moving_window(&ids))).await
         else {
+            log::warn!("Window hits: the look failed; no more hits for this session");
             break;
         };
         // The application moves its window itself (its own title bar,
@@ -388,7 +406,7 @@ async fn hits(mine: Arc<Mutex<Vec<String>>>, channel: Arc<dyn DataChannel>) {
                 if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
                     let message = serde_json::json!({ "type": "window_hit", "id": id, "hit": "moving" }).to_string();
                     if channel.send_text(&message).await.is_ok() {
-                        log::debug!("Window {id}: moved by its application: its viewer moves its own");
+                        log::info!("Window {id}: moved by its application: its viewer moves its own");
                     }
                 }
             }
@@ -412,5 +430,88 @@ async fn hits(mine: Arc<Mutex<Vec<String>>>, channel: Arc<dyn DataChannel>) {
         if channel.send_text(&message).await.is_ok() {
             last = Some((id, hit));
         }
+    }
+}
+
+/// What the viewer is told of its window (`window_state`): its title, its
+/// state on the host (fullscreen, maximised, minimised: the viewer's window
+/// follows), the monitor it covers and its dialogs' tracks.
+fn window_state_message(main: &str, state: &crate::apps::WindowState, slots: Vec<serde_json::Value>) -> String {
+    serde_json::json!({
+        "type": "window_state",
+        "id": main,
+        "title": state.title,
+        "fullscreen": state.fullscreen,
+        "maximized": state.maximized,
+        "minimized": state.minimized,
+        "monitor": state.monitor.as_ref().map(|(id, w, h)| serde_json::json!({ "id": id, "width": w, "height": h })),
+        "slots": slots,
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod window_state_tests {
+    use super::*;
+
+    fn state() -> crate::apps::WindowState {
+        crate::apps::WindowState {
+            title: "notes.txt".into(),
+            fullscreen: false,
+            maximized: false,
+            minimized: false,
+            monitor: None,
+            others: Vec::new(),
+        }
+    }
+
+    fn told(state: &crate::apps::WindowState) -> serde_json::Value {
+        serde_json::from_str(&window_state_message("window:7", state, Vec::new())).unwrap()
+    }
+
+    #[test]
+    fn the_viewer_is_told_every_state() {
+        let m = told(&state());
+        assert_eq!(m["type"], "window_state");
+        assert_eq!(m["id"], "window:7");
+        assert_eq!(m["title"], "notes.txt");
+        // Each state is always there (the viewer follows a change of it).
+        for key in ["fullscreen", "maximized", "minimized"] {
+            assert_eq!(m[key], false, "{key}");
+        }
+        assert!(m["monitor"].is_null());
+        assert_eq!(m["slots"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_window_minimised_on_the_host_is_told_minimised() {
+        let mut s = state();
+        s.minimized = true;
+        let m = told(&s);
+        assert_eq!(m["minimized"], true);
+        assert_eq!(m["maximized"], false, "minimised is not maximised");
+        // Both (minimised from maximised): both told, the viewer restores
+        // to maximised.
+        s.maximized = true;
+        let m = told(&s);
+        assert_eq!((m["minimized"].clone(), m["maximized"].clone()), (true.into(), true.into()));
+    }
+
+    #[test]
+    fn a_locked_screen_names_the_monitor_to_open() {
+        let mut s = state();
+        s.fullscreen = true;
+        s.monitor = Some(("screen:0".into(), 1920, 1080));
+        let m = told(&s);
+        assert_eq!(m["fullscreen"], true);
+        assert_eq!(m["monitor"], serde_json::json!({ "id": "screen:0", "width": 1920, "height": 1080 }));
+    }
+
+    #[test]
+    fn the_dialogs_tracks_are_passed_on() {
+        let slots = vec![serde_json::json!({ "slot": 0, "id": "window:9", "kind": "dialog", "title": "Print", "width": 776, "height": 652 })];
+        let m: serde_json::Value = serde_json::from_str(&window_state_message("window:7", &state(), slots)).unwrap();
+        assert_eq!(m["slots"][0]["id"], "window:9");
+        assert_eq!(m["slots"][0]["width"], 776);
     }
 }

@@ -347,6 +347,12 @@ fn av1_unit_has_sequence_header(unit: &[u8]) -> bool {
 
 pub struct HardwareDecoder {
     codec_ctx: *mut ffi::AVCodecContext,
+    /// Reads the picture size of each key frame's sequence header before it
+    /// is decoded (`size_change`), with a context of its own.
+    parser: *mut ffi::AVCodecParserContext,
+    parser_ctx: *mut ffi::AVCodecContext,
+    /// The picture size of the stream being decoded, from its key frames.
+    stream_size: Option<(i32, i32)>,
     hw_device_ctx: *mut ffi::AVBufferRef,
     hw_device_type: ffi::AVHWDeviceType,
     /// The device is the D3D11 renderer's decode device (frames can be
@@ -680,7 +686,89 @@ impl HardwareDecoder {
             own_picture: false,
             last_color: None,
             presentation_label: std::sync::Mutex::new((String::new(), "", String::new())),
+            parser: unsafe {
+                let p = ffi::av_parser_init(codec_id as i32);
+                if !p.is_null() {
+                    // Each packet is one whole picture: parsed at once.
+                    (*p).flags |= ffi::PARSER_FLAG_COMPLETE_FRAMES as i32;
+                }
+                p
+            },
+            parser_ctx: unsafe { ffi::avcodec_alloc_context3(std::ptr::null()) },
+            stream_size: None,
         })
+    }
+
+    /// The picture size a key frame in `data` starts, read by FFmpeg's parser
+    /// from its sequence header (None: not a key frame, or not known).
+    fn key_frame_size(&mut self, data: &[u8]) -> Option<(i32, i32)> {
+        if self.parser.is_null() || self.parser_ctx.is_null() || data.is_empty() {
+            return None;
+        }
+        unsafe {
+            let mut out: *mut u8 = std::ptr::null_mut();
+            let mut out_size: i32 = 0;
+            ffi::av_parser_parse2(
+                self.parser,
+                self.parser_ctx,
+                &mut out,
+                &mut out_size,
+                data.as_ptr(),
+                data.len() as i32,
+                ffi::AV_NOPTS_VALUE,
+                ffi::AV_NOPTS_VALUE,
+                0,
+            );
+            let p = &*self.parser;
+            (p.key_frame == 1 && p.width > 0 && p.height > 0).then_some((p.width, p.height))
+        }
+    }
+
+    /// A key frame of another size than the stream's (the host's window was
+    /// resized: its encoder started again): a decoder of its own takes it,
+    /// as for a new stream. A hardware decoder told of the new size in the
+    /// middle of a stream gets its surfaces made again while pictures of the
+    /// old ones are still held (the renderer, the pacing queue); D3D11VA on
+    /// an AMD GPU (RX 6600 XT) then showed stripes of pink garbage that no
+    /// key frame cleared, and its driver was reset (AMD_WATCHDOG, a TDR).
+    fn follow_size_change(&mut self, data: &[u8]) {
+        let Some(size) = self.key_frame_size(data) else { return };
+        let before = self.stream_size.replace(size);
+        let on_device = self.hw_device_type != ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE;
+        if !on_device || before.is_none_or(|b| b == size) {
+            return;
+        }
+        let before = before.unwrap_or_default();
+        println!(
+            "Stream size {}x{} -> {}x{}: a new decoder for the new size",
+            before.0, before.1, size.0, size.1
+        );
+        // Decoding into Qt's Direct3D 11 renderer: as between two streams,
+        // the old decoder is freed and the renderer let go of its pictures
+        // before the new decoder's device is made (made while they were
+        // still held, an HEVC stream showed nothing more, or green).
+        if self.d3d11_device {
+            unsafe {
+                if !self.codec_ctx.is_null() {
+                    ffi::avcodec_free_context(&mut self.codec_ctx);
+                }
+                if !self.hw_device_ctx.is_null() {
+                    ffi::av_buffer_unref(&mut self.hw_device_ctx);
+                }
+            }
+            crate::bridge::qobject::set_d3d11_stream_active(false);
+            crate::bridge::qobject::set_d3d11_stream_active(true);
+        }
+        match Self::open(self.codec_type, !self.hardware_decode_requested, self.hardware_gave_up) {
+            Ok(mut fresh) => {
+                fresh.own_picture = self.own_picture;
+                fresh.hardware_gave_up = self.hardware_gave_up;
+                fresh.stream_size = Some(size);
+                // The old decoder (and its device) is freed here.
+                *self = fresh;
+            }
+            Err(e) => eprintln!("No new decoder for the new size, the old one goes on: {:?}", e),
+        }
     }
 
     /// What decodes the pictures, for the stats: the device's name while
@@ -855,6 +943,11 @@ impl HardwareDecoder {
     }
 
     pub fn decode(&mut self, data: &[u8]) -> Result<Vec<DecodedFrame>, anyhow::Error> {
+        self.follow_size_change(data);
+        if self.codec_ctx.is_null() {
+            // Freed for a new size, and no new decoder could be opened.
+            anyhow::bail!("no decoder for the new size");
+        }
         self.decode_guarded(data, |decoder, frame| decoder.process_frame(frame))
     }
 
@@ -1623,6 +1716,13 @@ impl Drop for HardwareDecoder {
             if !self.codec_ctx.is_null() {
                 ffi::avcodec_free_context(&mut self.codec_ctx);
             }
+            if !self.parser.is_null() {
+                ffi::av_parser_close(self.parser);
+                self.parser = std::ptr::null_mut();
+            }
+            if !self.parser_ctx.is_null() {
+                ffi::avcodec_free_context(&mut self.parser_ctx);
+            }
             if !self.hw_device_ctx.is_null() {
                 ffi::av_buffer_unref(&mut self.hw_device_ctx);
             }
@@ -1983,5 +2083,98 @@ pub extern "C" fn lunaris_release_video_frame(owner: u64) {
     let mut frame = owner as usize as *mut ffi::AVFrame;
     if !frame.is_null() {
         unsafe { ffi::av_frame_free(&mut frame) };
+    }
+}
+
+#[cfg(test)]
+mod size_change_tests {
+    use super::*;
+
+    /// A stream of `frames` pictures of `size` (ffmpeg's command), cut into
+    /// its access units at the access unit delimiters it is given.
+    fn units(codec: &str, size: (u32, u32), frames: u32) -> Option<Vec<Vec<u8>>> {
+        let (encoder, bsf, format, aud): (&str, &str, &str, &[u8]) = match codec {
+            "h264" => ("libx264", "h264_metadata=aud=insert", "h264", &[0, 0, 0, 1, 0x09]),
+            _ => ("libx265", "hevc_metadata=aud=insert", "hevc", &[0, 0, 0, 1, 0x46, 0x01]),
+        };
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size={}x{}:rate=30", size.0, size.1))
+            .args(["-frames:v", &frames.to_string(), "-c:v", encoder, "-bf", "0", "-pix_fmt", "yuv420p"])
+            .args(["-x265-params", "log-level=error", "-bsf:v", bsf, "-f", format, "-"])
+            .output()
+            .ok()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return None;
+        }
+        let data = out.stdout;
+        let starts: Vec<usize> = (0..data.len().saturating_sub(aud.len()))
+            .filter(|&i| &data[i..i + aud.len()] == aud)
+            .collect();
+        Some(starts.iter().enumerate().map(|(n, &s)| data[s..*starts.get(n + 1).unwrap_or(&data.len())].to_vec()).collect())
+    }
+
+    #[test]
+    fn key_frames_tell_their_size() {
+        for (codec, kind) in [("h264", CodecType::H264), ("h265", CodecType::H265)] {
+            let Some(small) = units(codec, (640, 360), 3) else {
+                eprintln!("no ffmpeg with {codec}: skipped");
+                continue;
+            };
+            let large = units(codec, (1280, 720), 3).unwrap();
+            let mut decoder = HardwareDecoder::new(kind, true).unwrap();
+            assert_eq!(decoder.key_frame_size(&small[0]), Some((640, 360)), "{codec}");
+            assert_eq!(decoder.key_frame_size(&small[1]), None, "{codec}: not a key frame");
+            assert_eq!(decoder.key_frame_size(&large[0]), Some((1280, 720)), "{codec}");
+        }
+    }
+
+    /// The window of a stream made larger and smaller: every picture comes
+    /// out at its size, on the device where there is one (a new decoder at
+    /// each change).
+    #[test]
+    fn pictures_follow_size_changes() {
+        for (codec, kind) in [("h264", CodecType::H264), ("h265", CodecType::H265)] {
+            let sizes = [(640u32, 360u32), (1280, 720), (800, 600), (1920, 1040)];
+            let Some(first) = units(codec, sizes[0], 10) else {
+                eprintln!("no ffmpeg with {codec}: skipped");
+                continue;
+            };
+            let mut streams = vec![first];
+            for &s in &sizes[1..] {
+                streams.push(units(codec, s, 10).unwrap());
+            }
+            let mut decoder = HardwareDecoder::new(kind, false).unwrap();
+            let on_device = decoder.hw_device_type != ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE;
+            let mut seen = Vec::new();
+            for (stream, size) in streams.iter().zip(sizes) {
+                for unit in stream {
+                    // As `decode` does: before the unit is decoded.
+                    decoder.follow_size_change(unit);
+                    for (w, h) in decoder
+                        .decode_guarded(unit, |_, f| unsafe {
+                            let s = ((*f).width, (*f).height);
+                            ffi::av_frame_free(&mut (f as *mut _));
+                            Ok(s)
+                        })
+                        .unwrap()
+                    {
+                        seen.push(((w, h), size));
+                    }
+                }
+                assert_eq!(decoder.stream_size, Some((size.0 as i32, size.1 as i32)), "{codec}");
+            }
+            // Pictures come out late by a few (the decoder's delay); each
+            // size is seen, in order.
+            let shown: Vec<(i32, i32)> = seen.iter().map(|s| s.0).fold(Vec::new(), |mut v, s| {
+                if v.last() != Some(&s) {
+                    v.push(s);
+                }
+                v
+            });
+            let want: Vec<(i32, i32)> = sizes.iter().map(|&(w, h)| (w as i32, h as i32)).collect();
+            assert_eq!(shown, want, "{codec} (on a device: {on_device})");
+            println!("{codec}: {} pictures, on a device: {on_device}", seen.len());
+        }
     }
 }

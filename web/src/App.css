@@ -5899,6 +5899,10 @@ select option:disabled { color: var(--text-subtle); }
 .simple-panel .simple-end:hover { background: #b91c1c; color: #fff; }
 /* A setting's line (the choice taken, an arrow) and its choices in place. */
 .simple-settings { min-width: 290px; }
+.simple-slider { cursor: default; }
+.simple-slider .stream-submenu-label { width: 100%; }
+.simple-slider-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.simple-slider .ssd-range { margin: 6px 0 2px; }
 .simple-setting-value { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--text-muted); font-size: 0.8rem; white-space: nowrap; }
 .simple-chevron { opacity: 0.7; flex-shrink: 0; }
 .simple-back { justify-content: flex-start; }

@@ -23,7 +23,66 @@ pub fn record_microphone() -> bool {
     RECORD_MICROPHONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Silence for this long: the output is paused (the desktop shows the
+/// window as playing sound only while it does).
+const QUIET_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether `samples` are heard (above -80 dB), at the gain set.
+fn heard(samples: &[f32]) -> bool {
+    let gain = f32::from_bits(AUDIO_GAIN.load(std::sync::atomic::Ordering::Relaxed));
+    gain > 0.0 && samples.iter().any(|s| (s * gain).abs() > 1e-4)
+}
+
+/// The sender of the stream's sound to the output device. The output runs
+/// on a thread of its own, which pauses it after `QUIET_PAUSE` of silence
+/// (the host sends silence too) and plays it again with the next sound: a
+/// desktop's "playing sound" mark on the window (KDE's task bar) is then
+/// shown only while there is sound.
 pub fn setup_audio() -> Option<mpsc::UnboundedSender<Vec<f32>>> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<f32>>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+    std::thread::Builder::new()
+        .name("audio-out".into())
+        .spawn(move || {
+            let Some((stream, out)) = open_output() else {
+                let _ = ready_tx.send(false);
+                return;
+            };
+            let _ = ready_tx.send(true);
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_time().build() else { return };
+            let mut playing = true;
+            let mut last_heard = std::time::Instant::now();
+            runtime.block_on(async {
+                loop {
+                    let next = tokio::time::timeout(std::time::Duration::from_millis(250), rx.recv()).await;
+                    let samples = match next {
+                        Ok(Some(samples)) => Some(samples),
+                        Ok(None) => break,
+                        Err(_) => None,
+                    };
+                    if let Some(samples) = samples {
+                        if heard(&samples) {
+                            last_heard = std::time::Instant::now();
+                            if !playing {
+                                playing = stream.play().is_ok();
+                            }
+                        }
+                        if playing && out.send(samples).is_err() {
+                            break;
+                        }
+                    }
+                    if playing && last_heard.elapsed() > QUIET_PAUSE && stream.pause().is_ok() {
+                        playing = false;
+                    }
+                }
+            });
+        })
+        .ok()?;
+    ready_rx.recv().ok()?.then_some(tx)
+}
+
+/// The output device's stream (playing) and the sender of its sound.
+fn open_output() -> Option<(cpal::Stream, mpsc::UnboundedSender<Vec<f32>>)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let config = device.default_output_config().ok()?;
@@ -67,12 +126,8 @@ pub fn setup_audio() -> Option<mpsc::UnboundedSender<Vec<f32>>> {
         )
         .ok()?;
 
-    if stream.play().is_ok() {
-        Box::leak(Box::new(stream));
-        Some(tx)
-    } else {
-        None
-    }
+    stream.play().ok()?;
+    Some((stream, tx))
 }
 
 /// The stream's sound (stereo, 48 kHz, as it arrives in Opus packets) played

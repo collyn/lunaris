@@ -1,3 +1,4 @@
 singleton Theme 1.0 Theme.qml
 ApprovalDialog 1.0 ApprovalDialog.qml
 ManageWindow 1.0 ManageWindow.qml
+MonoMark 1.0 MonoMark.qml

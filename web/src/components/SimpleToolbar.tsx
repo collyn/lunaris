@@ -51,6 +51,9 @@ export interface SimpleToolbarProps {
   picture: BarSetting[];
   /** The Mouse menu's settings (queue limit, input protocol). */
   mouse: BarSetting[];
+  /** Pointer speed while it is locked, in percent (mouseSpeed.ts); a
+   *  slider under the queue limit. */
+  mouseSpeed?: { value: number; min: number; max: number; set: (v: number) => void };
   fullscreen: { can: boolean; on: boolean; toggle: () => void };
   sound: { on: boolean; toggle: () => void };
   pointerLock: { on: boolean; toggle: () => void };
@@ -334,7 +337,23 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                   <span className={`stream-submenu-switch ${p.localCursor.on ? 'on' : ''}`} />
                 </button>
                 {p.mouse.length > 0 && <div className="simple-menu-sep" role="separator" />}
-                {p.mouse.map(settingLine)}
+                {p.mouse.length > 0 && settingLine(p.mouse[0])}
+                {p.mouseSpeed && (
+                  <div className="stream-submenu-item simple-slider" data-setting="mouseSpeed">
+                    <span className="stream-submenu-label">
+                      <span className="simple-slider-head">{t('Pointer speed in games')}<span className="simple-setting-value">{p.mouseSpeed.value}%</span></span>
+                      <input
+                        type="range" className="ssd-range"
+                        min={p.mouseSpeed.min} max={p.mouseSpeed.max} step={5}
+                        value={p.mouseSpeed.value}
+                        onChange={(e) => p.mouseSpeed!.set(Number(e.target.value))}
+                        aria-label={t('Pointer speed in games')}
+                      />
+                      <small>{t('While the pointer is locked (games). 100% moves as on this computer.')}</small>
+                    </span>
+                  </div>
+                )}
+                {p.mouse.slice(1).map(settingLine)}
               </>
             )}
           </div>

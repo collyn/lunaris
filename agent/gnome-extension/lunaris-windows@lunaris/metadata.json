@@ -1,0 +1,7 @@
+{
+  "uuid": "lunaris-windows@lunaris",
+  "name": "Lunaris application windows",
+  "description": "Lets the Lunaris agent list this desktop's windows and stream one application window at a time (GNOME offers no other way to know its windows).",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

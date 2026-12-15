@@ -89,6 +89,9 @@ struct Pipeline {
 pub struct Membership {
     pipeline: Arc<Mutex<Pipeline>>,
     viewer: u64,
+    /// An application's window in a GNOME session: the dock is hidden
+    /// while it is watched (gnome_dock.rs).
+    _dock: Option<crate::gnome_dock::DockHidden>,
 }
 
 impl Drop for Membership {
@@ -137,7 +140,7 @@ pub fn join(screen: &str, wanted: StreamConfig, can_join: impl Fn(&StreamConfig)
                 p.viewers.len()
             );
             drop(p);
-            return Joined { events, commands, config, joined_running: true, membership: Membership { pipeline: existing, viewer } };
+            return Joined { events, commands, config, joined_running: true, membership: Membership { pipeline: existing, viewer, _dock: crate::gnome_dock::hidden_for(screen) } };
         }
         if !p.stopping {
             info!(
@@ -158,7 +161,7 @@ pub fn join(screen: &str, wanted: StreamConfig, can_join: impl Fn(&StreamConfig)
     let mut p = pipeline.lock().unwrap();
     let (events, commands, viewer) = add_viewer(&mut p, &pipeline);
     drop(p);
-    Joined { events, commands, config: wanted, joined_running: false, membership: Membership { pipeline, viewer } }
+    Joined { events, commands, config: wanted, joined_running: false, membership: Membership { pipeline, viewer, _dock: crate::gnome_dock::hidden_for(screen) } }
 }
 
 fn add_viewer(p: &mut Pipeline, pipeline: &Arc<Mutex<Pipeline>>) -> (mpsc::Receiver<MediaEvent>, mpsc::Sender<PipelineCommand>, u64) {

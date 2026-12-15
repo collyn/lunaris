@@ -5,6 +5,7 @@ import StreamSettingsDialog, { type StreamSettingsValues, type ViewerSettings } 
 import { t } from '../i18n';
 import { WebShare, readClipboardSync, readFileTransfer } from '../share';
 import { GamepadSender } from '../gamepad';
+import { readMouseSpeed, saveMouseSpeed, MIN_MOUSE_SPEED, MAX_MOUSE_SPEED } from '../mouseSpeed';
 import FileManager from './FileManager';
 import ChatPanel from './ChatPanel';
 import { addChatLine, chatLineFrom, chatPayload, newChatId, type ChatFile, type ChatLine } from '../chat';
@@ -293,6 +294,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
   // Mobile gesture and keyboard refs
   const keyboardInputRef = useRef<HTMLInputElement>(null);
+  // When the keys bar above the phone keyboard was last touched: a phone
+  // (iOS Safari) takes the focus from the hidden field at the touch, before
+  // the button's click, whatever the bar does; the bar stays for the click.
+  const keysBarTouchedAt = useRef(0);
   /** When a finger last touched the picture (performance.now()). */
   const lastTouchAtRef = useRef(0);
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
@@ -943,6 +948,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   }
   // Game controllers (gamepad.ts), sent on the agent's `gamepad` channel.
   const gamepadRef = useRef<GamepadSender | null>(null);
+  // Pointer speed while locked (mouseSpeed.ts): the moves read it as they come.
+  const [mouseSpeed, setMouseSpeed] = useState<number>(readMouseSpeed);
   if (gamepadRef.current === null) {
     gamepadRef.current = new GamepadSender((message) => showShareToast(t(message), 9000));
   }
@@ -1455,8 +1462,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
     const handlePointerLockMove = (event: PointerEvent) => {
       if (!document.pointerLockElement) return;
-      accDxRef.current += event.movementX;
-      accDyRef.current += event.movementY;
+      // Pointer speed (session settings, mouseSpeed.ts): fractions are kept.
+      const speed = readMouseSpeed() / 100;
+      accDxRef.current += event.movementX * speed;
+      accDyRef.current += event.movementY * speed;
     };
 
     const onPointerRawUpdate = (event: PointerEvent) => {
@@ -4321,6 +4330,14 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     sendTextRemote(text);
   };
 
+  // A key of the bar pressed: the hidden field gets the focus back (the
+  // click is a user gesture, so the phone keeps its keyboard up).
+  const keepPhoneKeyboard = () => {
+    const el = keyboardInputRef.current;
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+    setIsKeyboardActive(true);
+  };
+
   const sendSpecialKeyRemote = (key: string) => {
     const vk = PHONE_KEY_CODES[key];
     if (vk) pressKeyRemote(vk);
@@ -4986,6 +5003,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 pick: (v: string) => updateSetting('inputProtocol', v),
               }]),
             ]}
+            mouseSpeed={viewOnly ? undefined : { value: mouseSpeed, min: MIN_MOUSE_SPEED, max: MAX_MOUSE_SPEED, set: (v) => setMouseSpeed(saveMouseSpeed(v)) }}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
@@ -5046,7 +5064,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             zIndex: -100,
             pointerEvents: 'none'
           }}
-          onBlur={() => setIsKeyboardActive(false)}
+          onBlur={() => {
+            if (Date.now() - keysBarTouchedAt.current < 1000) return;
+            setIsKeyboardActive(false);
+          }}
         />
 
         {useCanvasRenderer ? (
@@ -5663,8 +5684,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       {isStreaming && isKeyboardActive && (
         <div
           className="mobile-keys-bar"
-          onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
-          onTouchStart={(e) => e.stopPropagation()}
+          onPointerDown={(e) => { keysBarTouchedAt.current = Date.now(); e.preventDefault(); e.stopPropagation(); }}
+          onTouchStart={(e) => { keysBarTouchedAt.current = Date.now(); e.stopPropagation(); }}
           onTouchMove={(e) => e.stopPropagation()}
           onTouchEnd={(e) => e.stopPropagation()}
         >
@@ -5687,16 +5708,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 type="button"
                 className={`mobile-key ${modifierKeys[key.mod] ? 'active' : ''}`}
                 aria-pressed={modifierKeys[key.mod]}
-                onClick={() => setModifierKeys((prev) => {
-                  const next = { ...prev, [key.mod!]: !prev[key.mod!] };
-                  modifierKeysRef.current = next;
-                  return next;
-                })}
+                onClick={() => {
+                  keepPhoneKeyboard();
+                  setModifierKeys((prev) => {
+                    const next = { ...prev, [key.mod!]: !prev[key.mod!] };
+                    modifierKeysRef.current = next;
+                    return next;
+                  });
+                }}
               >{key.label}</button>
             ) : (
-              <button key={key.label} type="button" className="mobile-key" aria-label={key.key} onClick={() => sendSpecialKeyRemote(key.key!)}>{key.label}</button>
+              <button key={key.label} type="button" className="mobile-key" aria-label={key.key} onClick={() => { keepPhoneKeyboard(); sendSpecialKeyRemote(key.key!); }}>{key.label}</button>
             )))}
-            <button type="button" className="mobile-key wide" onClick={() => pressKeyRemote(46, { ctrl: true, alt: true })}>Ctrl+Alt+Del</button>
+            <button type="button" className="mobile-key wide" onClick={() => { keepPhoneKeyboard(); pressKeyRemote(46, { ctrl: true, alt: true }); }}>Ctrl+Alt+Del</button>
           </div>
         </div>
       )}

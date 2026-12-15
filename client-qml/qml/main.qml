@@ -834,11 +834,26 @@ ApplicationWindow {
         // device pixel. Input is mapped through this box, so it stays right.
         Item {
             id: videoContainer
-            anchors.centerIn: parent
+            // A locked pointer's moves are scaled to the stream by the
+            // picture's size, not the window's (bars, 1:1 on Retina).
+            onWidthChanged: bridge.setPictureArea(width, height)
+            onHeightChanged: bridge.setPictureArea(width, height)
             readonly property real aspect: window.streamWidth / Math.max(1, window.streamHeight)
             readonly property real parentAspect: parent.width / Math.max(1, parent.height)
+            // An application's window is drawn one stream pixel per device
+            // pixel, never stretched nor scaled (scaled text is blurred):
+            // centred when it fits this window; a little larger (maximised on
+            // its host, whose screen is taller than this window maximised
+            // here), its top left corner shown and the rest cut at the
+            // bottom and right edges. Much larger: scaled down whole.
+            readonly property string mode: !window.appWindow ? ViewPrefs.displayMode
+                : (window.streamWidth / Screen.devicePixelRatio <= parent.width * 1.05 + 0.5
+                   && window.streamHeight / Screen.devicePixelRatio <= parent.height * 1.05 + 0.5) ? "native" : "fit"
+            readonly property bool cutAtEdges: window.appWindow && mode === "native"
+            x: cutAtEdges ? Math.max(0, (parent.width - width) / 2) : (parent.width - width) / 2
+            y: cutAtEdges ? Math.max(0, (parent.height - height) / 2) : (parent.height - height) / 2
             width: {
-                switch (ViewPrefs.displayMode) {
+                switch (mode) {
                 case "stretch": return parent.width;
                 case "native": return window.streamWidth / Screen.devicePixelRatio;
                 case "fill": return parentAspect > aspect ? parent.width : parent.height * aspect;
@@ -846,11 +861,78 @@ ApplicationWindow {
                 }
             }
             height: {
-                switch (ViewPrefs.displayMode) {
+                switch (mode) {
                 case "stretch": return parent.height;
                 case "native": return window.streamHeight / Screen.devicePixelRatio;
                 case "fill": return parentAspect > aspect ? parent.width / aspect : parent.height;
                 default: return parentAspect > aspect ? parent.height : parent.width / aspect;
+                }
+            }
+
+            // A macOS host's window: its title bar's close, minimise and
+            // zoom buttons, drawn over the "shared" button macOS puts there
+            // while the window is streamed (that button's menu is another
+            // program's, not in the picture). They take the press here, not
+            // the host (whose pointer is a moment behind): what the button
+            // does is done here. Drawn for a screen of scale 1 (one point a
+            // stream pixel).
+            Item {
+                id: macButtons
+                z: 5
+                visible: window.appWindow && window.agentHostOs === "macos" && window.isStreamMode
+                    && window.appWindowSized && !window.hostFullscreen
+                readonly property real unit: parent.width / Math.max(1, window.streamWidth)
+                x: 6 * unit
+                y: 3 * unit
+                width: 56 * unit
+                height: 22 * unit
+                HoverHandler { id: macButtonsHover }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    hoverEnabled: true
+                    // The button pressed: the third of the box it is in (the
+                    // gaps between them too).
+                    function buttonAt(x) { return Math.max(0, Math.min(2, Math.floor(x / (width / 3)))); }
+                    property int pressedButton: -1
+                    onPressed: (mouse) => { pressedButton = buttonAt(mouse.x); }
+                    onReleased: (mouse) => {
+                        var b = pressedButton;
+                        pressedButton = -1;
+                        if (!containsMouse || b !== buttonAt(mouse.x)) return;
+                        if (b === 0) window.close();
+                        else if (b === 1) window.showMinimized();
+                        else window.toggleMaximized(window);
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: "#2a2a2a"
+                }
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 8 * macButtons.unit
+                    Repeater {
+                        model: [ { c: "#ff5f57", g: "\u00d7" }, { c: "#febc2e", g: "\u2212" }, { c: "#28c840", g: "+" } ]
+                        Rectangle {
+                            width: 12 * macButtons.unit
+                            height: width
+                            radius: width / 2
+                            color: modelData.c
+                            border.color: Qt.darker(modelData.c, 1.25)
+                            border.width: Math.max(0.5, 0.5 * macButtons.unit)
+                            Text {
+                                anchors.centerIn: parent
+                                visible: macButtonsHover.hovered
+                                text: modelData.g
+                                color: "#4d0000"
+                                opacity: 0.75
+                                font.pixelSize: 10 * macButtons.unit
+                                font.bold: true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -892,6 +974,62 @@ ApplicationWindow {
 
         }
 
+        // Until the first picture (an application's window, or the whole
+        // screen): what is being opened and a moving bar, not black.
+        Rectangle {
+            id: appLoading
+            anchors.fill: parent
+            visible: window.isStreamMode && !window.appPicture
+            color: "#202124"
+            Column {
+                anchors.centerIn: parent
+                spacing: 14
+                width: Math.min(parent.width * 0.6, 320)
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    color: "#e8eaed"
+                    font.pixelSize: 15
+                    text: window.appWindow
+                        ? (window.title !== "" && window.title !== "Lunaris" ? window.title : I18n.t("Starting…"))
+                        : (streamSettings.hostName ? I18n.t("Connecting to %1…").arg(streamSettings.hostName) : I18n.t("Connecting…"))
+                }
+                Rectangle {
+                    id: loadingTrack
+                    width: parent.width
+                    height: 4
+                    radius: 2
+                    color: "#3c4043"
+                    clip: true
+                    Rectangle {
+                        width: loadingTrack.width * 0.35
+                        height: parent.height
+                        radius: 2
+                        color: "#8ab4f8"
+                        NumberAnimation on x {
+                            running: appLoading.visible
+                            from: -loadingTrack.width * 0.35
+                            to: loadingTrack.width
+                            duration: 1100
+                            loops: Animation.Infinite
+                            easing.type: Easing.InOutQuad
+                        }
+                    }
+                }
+            }
+        }
+
+        // The decoder's first picture of this stream (a stream started again,
+        // for an application's next window or after a reconnect, shows the
+        // bar again).
+        Timer {
+            interval: 50
+            repeat: true
+            running: window.isStreamMode
+            onTriggered: window.appPicture = bridge.hasPicture()
+        }
+
         // Full-window mouse input overlay — must cover the ENTIRE window,
         // not just videoContainer, so clicks in letterbox areas (e.g., taskbar)
         // are captured and correctly mapped to the remote desktop.
@@ -929,6 +1067,15 @@ ApplicationWindow {
             }
 
             onPressed: (mouse) => {
+                // A macOS host's title bar buttons drawn here (macButtons,
+                // under this area): theirs.
+                if (macButtons.visible) {
+                    var b = macButtons.mapFromItem(streamMouseArea, mouse.x, mouse.y);
+                    if (b.x >= 0 && b.y >= 0 && b.x < macButtons.width && b.y < macButtons.height) {
+                        mouse.accepted = false;
+                        return;
+                    }
+                }
                 rootContainer.forceActiveFocus();
                 window.framePress = window.appWindow && !window.hostFullscreen
                     && window.frameAction(window, window.appWindowId, mouse, true);
@@ -1521,6 +1668,8 @@ ApplicationWindow {
     // size, and resizing, closing and focusing it do the same there. No
     // session bar, unless the application went fullscreen (a game).
     property bool appWindow: false
+    // The current stream has shown a picture (the loading bar until then).
+    property bool appPicture: false
     // The host's window covers its screen: this one is fullscreen too.
     property bool hostFullscreen: false
     // A session of the host's whole screen was opened for the window gone
@@ -1663,6 +1812,14 @@ ApplicationWindow {
                 return;
             }
             if (state.title !== undefined && state.title !== "") window.title = state.title;
+            if (!window.hostStateKnown) {
+                // Its first state: what it is now (maximised or not) is the
+                // host's to say, not this window's first size (its picture's,
+                // which may be cut to this screen).
+                window.hostStateKnown = true;
+                window.askedMaximized = state.maximized === true;
+                window.hostSetSizeAt = Date.now();
+            }
             // Full screen on the host (a game): played in a session of that
             // whole screen, opened once, with all a screen session has
             // (pointer lock, system shortcuts, the game mouse); this window
@@ -1690,6 +1847,37 @@ ApplicationWindow {
                 window.applyVideoSize(window.streamWidth, window.streamHeight);
             }
             if (state.id) window.appWindowId = state.id;
+            // Maximised or restored on the host (its own title bar's button,
+            // inside the stream): this window does the same on this screen.
+            // Only a change is followed (a state sent before the host did
+            // what this window asked is not), and the size this window gets
+            // is not asked of the host back for a while.
+            if (state.maximized !== undefined && state.maximized !== window.hostMaximized) {
+                window.hostMaximized = state.maximized;
+                if (!window.hostFullscreen && window.visibility !== Window.FullScreen && window.visibility !== Window.Minimized) {
+                    var here = window.visibility === Window.Maximized;
+                    if (state.maximized !== here) {
+                        window.hostSetSizeAt = Date.now();
+                        window.askedMaximized = state.maximized;
+                        if (state.maximized) {
+                            window.showMaximized();
+                        } else {
+                            window.showNormal();
+                            window.applyVideoSize(window.streamWidth, window.streamHeight);
+                        }
+                    }
+                }
+            }
+            // Minimised on the host (macOS: the menu of the title bar's
+            // sharing button; an application minimising itself): this
+            // window is minimised too. Shown again, it is activated, which
+            // shows the host's window again (FocusWindow). Only a change is
+            // followed.
+            if (state.minimized !== undefined && state.minimized !== window.hostMinimized) {
+                window.hostMinimized = state.minimized;
+                if (state.minimized && window.visibility !== Window.Minimized && !window.hostFullscreen)
+                    window.showMinimized();
+            }
             // Its dialogs, each on an extra track of this session: a window
             // each, opened when the host says the dialog's size.
             var slots = state.slots || [];
@@ -1867,17 +2055,29 @@ ApplicationWindow {
     }
     // This window was resized (by hand, maximized): the host's follows.
     property bool askedMaximized: false
+    // The host's window is maximised (window_state), and when this window
+    // last followed a change of it.
+    property bool hostMaximized: false
+    property bool hostMinimized: false
+    property double hostSetSizeAt: 0
+    // A window_state came: nothing is asked of the host's window before.
+    property bool hostStateKnown: false
     onVisibilityChanged: if (appWindow && isStreamMode) resizeAsk.restart()
     Timer {
         id: resizeAsk
         interval: 150
         onTriggered: {
-            if (!window.appWindow || !window.isStreamMode || !window.appWindowSized || window.hostFullscreen
+            if (!window.appWindow || !window.isStreamMode || !window.appWindowSized || !window.hostStateKnown || window.hostFullscreen
                     || window.visibility === Window.FullScreen || window.visibility === Window.Minimized) return;
             var dpr = Screen.devicePixelRatio || 1;
             var w = Math.round(window.width * dpr), h = Math.round(window.height * dpr);
             // Maximised here, maximised there (drawn as the host draws it).
             var maximized = window.visibility === Window.Maximized;
+            // Maximised or restored by the host just now: its size is the host's to say.
+            if (Date.now() - window.hostSetSizeAt < 1500) {
+                window.askedMaximized = maximized;
+                return;
+            }
             if (maximized === window.askedMaximized
                     && Math.abs(w - window.streamWidth) <= 2 && Math.abs(h - window.streamHeight) <= 2) return;
             window.resizeAskedAt = Date.now();
@@ -1961,6 +2161,7 @@ ApplicationWindow {
         function onClipboardSyncChanged() { window.applySharing(); }
         function onFileTransferChanged() { window.applySharing(); }
         function onGamepadChanged() { window.applySharing(); }
+        function onMouseSpeedChanged() { bridge.setMouseSpeed(ViewPrefs.mouseSpeed); bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onSystemKeysChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onVsyncChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onBarStyleChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
@@ -1988,6 +2189,7 @@ ApplicationWindow {
         bridge.setRecordMicrophone(ViewPrefs.recordMicrophone);
         bridge.setShareOptions(ViewPrefs.clipboardSync, ViewPrefs.fileTransfer);
         bridge.setGamepadEnabled(ViewPrefs.gamepad);
+        bridge.setMouseSpeed(ViewPrefs.mouseSpeed);
 
         // Center window procedurally on startup to avoid permanent bindings
         window.x = (Screen.width - window.width) / 2;
