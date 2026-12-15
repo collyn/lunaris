@@ -1,7 +1,8 @@
 // Game controllers: reads this browser's controllers (Gamepad API) and sends
 // their state to the remote computer on the `gamepad` data channel, where
 // each becomes a virtual Xbox 360 controller (agent/src/gamepad.rs has the
-// packet format).
+// packet format). The games' rumble on it comes back (`2, id, strong u16,
+// weak u16`) and is played on the controller here.
 //
 // Browsers only expose controllers on secure pages (https or localhost), and
 // only after a button is pressed while the page has focus.
@@ -94,6 +95,31 @@ export async function vibrate(index: number, ms = 600) {
   } catch { /* not supported */ }
 }
 
+type Actuator = {
+  playEffect?: (t: string, p: object) => Promise<unknown>;
+  reset?: () => Promise<unknown>;
+};
+const actuatorOf = (index: number): Actuator | undefined => {
+  try {
+    return (navigator.getGamepads?.()[index] as (Gamepad & { vibrationActuator?: Actuator }) | null)?.vibrationActuator;
+  } catch { return undefined; }
+};
+
+/** A rumble played for this long, and played again before it runs out while
+ *  the agent still says so (it repeats one going on every 0.5 s): a lost stop
+ *  ends with it. */
+const RUMBLE_PLAY_MS = 1600;
+const RUMBLE_REPLAY_MS = 1000;
+
+export type Rumbling = { strong: number; weak: number; playedAt: number };
+
+/** What to do with a rumble message (motors 0..65535) at `now` (ms). */
+export const rumbleStep = (playing: Rumbling | undefined, strong: number, weak: number, now: number): 'play' | 'stop' | 'keep' => {
+  if (strong === 0 && weak === 0) return playing ? 'stop' : 'keep';
+  if (!playing || playing.strong !== strong || playing.weak !== weak) return 'play';
+  return now - playing.playedAt >= RUMBLE_REPLAY_MS ? 'play' : 'keep';
+};
+
 function encodeState(id: number, s: PadState): ArrayBuffer {
   const buf = new ArrayBuffer(17);
   const v = new DataView(buf);
@@ -118,6 +144,7 @@ export class GamepadSender {
   private channel: RTCDataChannel | null = null;
   private raf: number | null = null;
   private last = new Map<number, { state: PadState; at: number }>();
+  private rumbles = new Map<number, Rumbling>();
   private onError: (message: string) => void;
 
   constructor(onError: (message: string) => void) {
@@ -128,6 +155,10 @@ export class GamepadSender {
     this.channel = channel;
     channel.binaryType = 'arraybuffer';
     channel.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        this.rumble(e.data);
+        return;
+      }
       if (typeof e.data !== 'string') return;
       try {
         const msg = JSON.parse(e.data);
@@ -141,6 +172,30 @@ export class GamepadSender {
     this.stop();
     this.channel = null;
     this.last.clear();
+    for (const index of Array.from(this.rumbles.keys())) void actuatorOf(index)?.reset?.()?.catch(() => {});
+    this.rumbles.clear();
+  }
+
+  /** A game's rumble on the remote controller `id` (this browser's slot). */
+  private rumble(data: ArrayBuffer) {
+    if (data.byteLength < 6) return;
+    const v = new DataView(data);
+    if (v.getUint8(0) !== 2) return;
+    const index = v.getUint8(1);
+    const strong = readGamepadEnabled() ? v.getUint16(2, false) : 0;
+    const weak = readGamepadEnabled() ? v.getUint16(4, false) : 0;
+    const now = performance.now();
+    const step = rumbleStep(this.rumbles.get(index), strong, weak, now);
+    const actuator = actuatorOf(index);
+    if (step === 'stop') {
+      this.rumbles.delete(index);
+      void actuator?.reset?.()?.catch(() => {});
+    } else if (step === 'play') {
+      this.rumbles.set(index, { strong, weak, playedAt: now });
+      void actuator?.playEffect?.('dual-rumble', {
+        startDelay: 0, duration: RUMBLE_PLAY_MS, strongMagnitude: strong / 65535, weakMagnitude: weak / 65535,
+      })?.catch(() => {});
+    }
   }
 
   private start() {

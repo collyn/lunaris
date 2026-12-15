@@ -1120,6 +1120,8 @@ const vi: Record<string, string> = {
   'By hand': 'Thủ công',
   'Agent': 'Agent',
   'Game mouse': 'Chuột cho game',
+  'Pointer speed in games': 'Tốc độ chuột trong game',
+  'While the pointer is locked (games). 100% moves as on this computer.': 'Khi con trỏ bị khoá (chơi game). 100% là di chuyển như trên máy này.',
   "Delete token and computers": "Xoá mã và các máy",
   "They are taken off this server and their agents can no longer sign in. To come back, each is joined again with a token.": "Các máy này bị gỡ khỏi server và agent trên đó không đăng nhập được nữa. Muốn dùng lại, phải cho từng máy tham gia lại bằng một mã.",
   "Also remove the computers that joined with it (%1)": "Xoá luôn các máy đã tham gia bằng mã này (%1)",

@@ -45,6 +45,9 @@ pub struct AppArgs {
     /// session's own settings so that a session never runs with another
     /// one's flag.
     pub untrusted: bool,
+    /// The link's own resolution, frame rate, bitrate and codec, once the
+    /// settings kept for the computer were put in (`stream_memory`).
+    pub link_stream: Option<crate::stream_memory::Values>,
 }
 
 pub static APP_ARGS: std::sync::OnceLock<AppArgs> = std::sync::OnceLock::new();
@@ -294,6 +297,11 @@ impl StreamBridgeRust {
         }
         self.tokio_runtime.as_ref().unwrap()
     }
+}
+
+/// `client_config.json`: the app's files are kept beside it.
+pub(crate) fn config_path() -> std::path::PathBuf {
+    get_config_path()
 }
 
 fn get_config_path() -> std::path::PathBuf {
@@ -966,6 +974,9 @@ pub mod qobject {
         fn set_gamepad_enabled(self: Pin<&mut StreamBridge>, enabled: bool);
         #[qinvokable]
         fn vibrate_gamepad(self: Pin<&mut StreamBridge>, slot: i32);
+        /// How far a locked pointer (games) moves, in percent (10-300).
+        #[qinvokable]
+        fn set_mouse_speed(self: Pin<&mut StreamBridge>, percent: i32);
 
         #[qinvokable]
         fn files_open_current(self: Pin<&mut StreamBridge>) -> bool;
@@ -1121,6 +1132,9 @@ impl qobject::StreamBridge {
             if let Some(args) = APP_ARGS.get() {
                 *active_config_lock = Some(args.clone());
             }
+        }
+        if let Some(config) = active_config_lock.as_mut() {
+            crate::stream_memory::apply(config);
         }
         let mut args = match &*active_config_lock {
             Some(a) => a.clone(),
@@ -1485,8 +1499,10 @@ impl qobject::StreamBridge {
                 config.disable_cuda = effective_disable_cuda;
                 config.render_backend = render_backend_str.clone();
                 config.input_protocol = input_proto_str;
+                crate::stream_memory::remember(config);
             } else if let Some(args) = APP_ARGS.get() {
                 let mut new_config = args.clone();
+                crate::stream_memory::apply(&mut new_config);
                 new_config.width = width;
                 new_config.height = height;
                 new_config.fps = fps as u32;
@@ -1496,6 +1512,7 @@ impl qobject::StreamBridge {
                 new_config.disable_cuda = effective_disable_cuda;
                 new_config.render_backend = render_backend_str.clone();
                 new_config.input_protocol = input_proto_str;
+                crate::stream_memory::remember(&new_config);
                 *active_config_lock = Some(new_config);
             }
         }
@@ -1651,6 +1668,9 @@ impl qobject::StreamBridge {
                 *active_config_lock = Some(args.clone());
             }
         }
+        if let Some(config) = active_config_lock.as_mut() {
+            crate::stream_memory::apply(config);
+        }
         if let Some(ref config) = *active_config_lock {
             let res = format!("{}x{}", config.width, config.height);
             let res_qstring = cxx_qt_lib::QString::from(&res);
@@ -1754,6 +1774,10 @@ impl qobject::StreamBridge {
     pub fn set_gamepad_enabled(self: Pin<&mut Self>, enabled: bool) {
         crate::gamepad::set_enabled(enabled);
         crate::gamepad::start();
+    }
+
+    pub fn set_mouse_speed(self: Pin<&mut Self>, percent: i32) {
+        crate::input::set_mouse_speed(percent);
     }
 
     pub fn vibrate_gamepad(self: Pin<&mut Self>, slot: i32) {

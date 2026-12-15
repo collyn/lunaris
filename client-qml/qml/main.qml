@@ -2049,6 +2049,7 @@ ApplicationWindow {
         function onClipboardSyncChanged() { window.applySharing(); }
         function onFileTransferChanged() { window.applySharing(); }
         function onGamepadChanged() { window.applySharing(); }
+        function onMouseSpeedChanged() { bridge.setMouseSpeed(ViewPrefs.mouseSpeed); bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onSystemKeysChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onVsyncChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
         function onBarStyleChanged() { bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
@@ -2076,6 +2077,7 @@ ApplicationWindow {
         bridge.setRecordMicrophone(ViewPrefs.recordMicrophone);
         bridge.setShareOptions(ViewPrefs.clipboardSync, ViewPrefs.fileTransfer);
         bridge.setGamepadEnabled(ViewPrefs.gamepad);
+        bridge.setMouseSpeed(ViewPrefs.mouseSpeed);
 
         // Center window procedurally on startup to avoid permanent bindings
         window.x = (Screen.width - window.width) / 2;

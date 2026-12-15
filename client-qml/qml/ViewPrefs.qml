@@ -18,6 +18,9 @@ QtObject {
     property bool fileTransfer: true
     // Send this device's game controllers to the remote computer.
     property bool gamepad: true
+    // How far a locked pointer (games) moves for a move of this mouse, in
+    // percent: 100 as on this computer (the web client keeps the same).
+    property int mouseSpeed: 100
     // Key combinations this computer's desktop keeps for itself (Alt+Tab,
     // the Super key, ...) go to the remote computer: "off" never,
     // "fullscreen" in full screen, "always" while the pointer is over the
@@ -64,7 +67,7 @@ QtObject {
 
     function toJson() {
         return JSON.stringify({ displayMode: displayMode, audioEnabled: audioEnabled, volume: volume,
-                                recordMicrophone: recordMicrophone, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad,
+                                recordMicrophone: recordMicrophone, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad, mouseSpeed: mouseSpeed,
                                 systemKeys: systemKeys, vsync: vsync,
                                 barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
                                 appWindowStats: appWindowStats, gameMouseHosts: gameMouseHosts });
@@ -80,6 +83,7 @@ QtObject {
             if (typeof p.clipboardSync === "boolean") clipboardSync = p.clipboardSync;
             if (typeof p.fileTransfer === "boolean") fileTransfer = p.fileTransfer;
             if (typeof p.gamepad === "boolean") gamepad = p.gamepad;
+            if (typeof p.mouseSpeed === "number" && isFinite(p.mouseSpeed)) mouseSpeed = Math.max(10, Math.min(300, Math.round(p.mouseSpeed)));
             if (["off", "fullscreen", "always"].indexOf(p.systemKeys) !== -1) systemKeys = p.systemKeys;
             if (typeof p.vsync === "boolean") vsync = p.vsync;
             if (p.barStyle === "simple" || p.barStyle === "advanced") barStyle = p.barStyle;

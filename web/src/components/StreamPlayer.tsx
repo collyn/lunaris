@@ -5,6 +5,7 @@ import StreamSettingsDialog, { type StreamSettingsValues, type ViewerSettings } 
 import { t } from '../i18n';
 import { WebShare, readClipboardSync, readFileTransfer } from '../share';
 import { GamepadSender } from '../gamepad';
+import { readMouseSpeed, saveMouseSpeed, MIN_MOUSE_SPEED, MAX_MOUSE_SPEED } from '../mouseSpeed';
 import FileManager from './FileManager';
 import ChatPanel from './ChatPanel';
 import { addChatLine, chatLineFrom, chatPayload, newChatId, type ChatFile, type ChatLine } from '../chat';
@@ -947,6 +948,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   }
   // Game controllers (gamepad.ts), sent on the agent's `gamepad` channel.
   const gamepadRef = useRef<GamepadSender | null>(null);
+  // Pointer speed while locked (mouseSpeed.ts): the moves read it as they come.
+  const [mouseSpeed, setMouseSpeed] = useState<number>(readMouseSpeed);
   if (gamepadRef.current === null) {
     gamepadRef.current = new GamepadSender((message) => showShareToast(t(message), 9000));
   }
@@ -1459,8 +1462,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
     const handlePointerLockMove = (event: PointerEvent) => {
       if (!document.pointerLockElement) return;
-      accDxRef.current += event.movementX;
-      accDyRef.current += event.movementY;
+      // Pointer speed (session settings, mouseSpeed.ts): fractions are kept.
+      const speed = readMouseSpeed() / 100;
+      accDxRef.current += event.movementX * speed;
+      accDyRef.current += event.movementY * speed;
     };
 
     const onPointerRawUpdate = (event: PointerEvent) => {
@@ -4998,6 +5003,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 pick: (v: string) => updateSetting('inputProtocol', v),
               }]),
             ]}
+            mouseSpeed={viewOnly ? undefined : { value: mouseSpeed, min: MIN_MOUSE_SPEED, max: MAX_MOUSE_SPEED, set: (v) => setMouseSpeed(saveMouseSpeed(v)) }}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}

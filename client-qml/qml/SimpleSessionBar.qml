@@ -498,6 +498,75 @@ Item {
         onClicked: bar.sub = name
     }
 
+    // The pointer speed while it is locked (ViewPrefs.mouseSpeed, 10-300 %):
+    // a slider in the Mouse menu, under the queue limit.
+    component SpeedLine: Item {
+        id: speed
+        readonly property int lo: 10
+        readonly property int hi: 300
+        readonly property real frac: (ViewPrefs.mouseSpeed - lo) / (hi - lo)
+        objectName: "setting-mouseSpeed"
+        height: speedLabels.height + 34
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: I18n.t("Pointer speed in games")
+        function setFrom(x) {
+            var f = Math.max(0, Math.min(1, (x - track.x) / track.width));
+            ViewPrefs.mouseSpeed = Math.round((lo + f * (hi - lo)) / 5) * 5;
+        }
+        Keys.onLeftPressed: ViewPrefs.mouseSpeed = Math.max(lo, ViewPrefs.mouseSpeed - 5)
+        Keys.onRightPressed: ViewPrefs.mouseSpeed = Math.min(hi, ViewPrefs.mouseSpeed + 5)
+        Column {
+            id: speedLabels
+            x: 10
+            y: 8
+            width: parent.width - 20
+            spacing: 2
+            Item {
+                width: parent.width
+                height: speedTitle.implicitHeight
+                Text { id: speedTitle; text: I18n.t("Pointer speed in games"); color: Theme.live.textStrong; font.pixelSize: 14 }
+                Text { anchors.right: parent.right; text: ViewPrefs.mouseSpeed + "%"; color: Theme.live.textMuted; font.pixelSize: 13 }
+            }
+            Text {
+                width: parent.width
+                text: I18n.t("While the pointer is locked (games). 100% moves as on this computer.")
+                color: Theme.live.textMuted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+        }
+        Rectangle {
+            id: track
+            x: 18
+            width: parent.width - 36
+            y: parent.height - 15
+            height: 4
+            radius: 2
+            color: Theme.live.ink(0.2)
+            Rectangle { width: parent.width * speed.frac; height: parent.height; radius: 2; color: Theme.live.accentFg }
+            Rectangle {
+                x: parent.width * speed.frac - width / 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                radius: 7
+                color: "#ffffff"
+                border.color: Theme.live.accentFg
+                border.width: speed.activeFocus ? 3 : 2
+            }
+        }
+        MouseArea {
+            x: track.x - 10
+            width: track.width + 20
+            y: track.y - 10
+            height: 24
+            preventStealing: true
+            onPressed: (mouse) => { speed.forceActiveFocus(); speed.setFrom(mouse.x + x); }
+            onPositionChanged: (mouse) => { if (pressed) speed.setFrom(mouse.x + x); }
+        }
+    }
+
     // The choices of the setting `bar.sub`, in place of the menu's lines.
     Component {
         id: choiceList
@@ -573,6 +642,7 @@ Item {
                 MenuRow { width: parent.width; label: I18n.t("Local cursor"); hasSwitch: true; on: bar.localCursorOn; onClicked: bar.localCursorToggled() }
                 MenuSeparator { width: parent.width }
                 SettingLine { width: parent.width; name: "mouseQueue" }
+                SpeedLine { width: parent.width }
                 SettingLine { width: parent.width; name: "inputProtocol" }
             }
         }

@@ -204,7 +204,21 @@ Popup {
             }
 
             // ===== Mouse =====
-            SectionTitle { visible: panel.gameMouseOffered; text: I18n.t("Mouse") }
+            SectionTitle { text: I18n.t("Mouse") }
+            SettingRow {
+                title: I18n.t("Pointer speed in games")
+                hint: ViewPrefs.mouseSpeed + "% · " + I18n.t("While the pointer is locked (games). 100% moves as on this computer.")
+                Slider {
+                    objectName: "mouseSpeedSlider"
+                    width: 150
+                    from: 10
+                    to: 300
+                    stepSize: 5
+                    value: ViewPrefs.mouseSpeed
+                    onMoved: ViewPrefs.mouseSpeed = Math.round(value)
+                    Accessible.name: I18n.t("Pointer speed in games")
+                }
+            }
             SettingRow {
                 visible: panel.gameMouseOffered
                 title: I18n.t("Game mouse")

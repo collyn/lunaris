@@ -371,6 +371,20 @@ pub fn get_client_timestamp() -> u32 {
     SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
+/// How far a locked pointer (games) moves for a move of this mouse, in
+/// percent (the session settings' pointer speed).
+static MOUSE_SPEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+pub const MOUSE_SPEEDS: std::ops::RangeInclusive<u32> = 10..=300;
+
+pub fn set_mouse_speed(percent: i32) {
+    let percent = u32::try_from(percent).unwrap_or(100).clamp(*MOUSE_SPEEDS.start(), *MOUSE_SPEEDS.end());
+    MOUSE_SPEED.store(percent, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn mouse_speed() -> f64 {
+    MOUSE_SPEED.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.0
+}
+
 pub fn handle_mouse_move(
     x: i32,
     y: i32,
@@ -393,8 +407,9 @@ pub fn handle_mouse_move(
         let _ = senders.mouse_abs.send(Bytes::from(buf));
         RELATIVE_SCALER.lock().unwrap().reset();
     } else {
+        let speed = mouse_speed();
         let factor = |stream: u32, window: i32| {
-            if stream > 0 && window > 0 { stream as f64 / window as f64 } else { 1.0 }
+            speed * if stream > 0 && window > 0 { stream as f64 / window as f64 } else { 1.0 }
         };
         let (scaled_rx, scaled_ry) = RELATIVE_SCALER.lock().unwrap().scale(
             rx,
@@ -510,6 +525,20 @@ pub fn handle_mouse_wheel(angle_x: i32, angle_y: i32, senders: &InputSenders) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mouse_speed_is_kept_in_range() {
+        use super::{mouse_speed, set_mouse_speed};
+        set_mouse_speed(250);
+        assert_eq!(mouse_speed(), 2.5);
+        set_mouse_speed(1000);
+        assert_eq!(mouse_speed(), 3.0);
+        set_mouse_speed(-5);
+        assert_eq!(mouse_speed(), 1.0);
+        set_mouse_speed(1);
+        assert_eq!(mouse_speed(), 0.1);
+        set_mouse_speed(100);
+    }
+
     /// The same way of the hand is the same way on the host, however the
     /// mouse cuts it into moves.
     #[test]

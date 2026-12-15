@@ -6,6 +6,7 @@ import {
 import { t } from '../i18n';
 import { readClipboardSync, readFileTransfer } from '../share';
 import { readGamepadEnabled } from '../gamepad';
+import { readMouseSpeed, saveMouseSpeed, MIN_MOUSE_SPEED, MAX_MOUSE_SPEED } from '../mouseSpeed';
 import { readSystemKeys } from '../keyboard';
 import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
@@ -200,6 +201,7 @@ export default function StreamSettingsDialog({
   const canvasSupported = typeof (window as any).MediaStreamTrackProcessor !== 'undefined';
   const webTransportSupported = typeof (window as any).WebTransport !== 'undefined';
   const [gamepadOn, setGamepadOn] = useState<boolean>(readGamepadEnabled);
+  const [mouseSpeed, setMouseSpeed] = useState<number>(readMouseSpeed);
   // The app's "System shortcuts" has a third choice, "While the pointer is
   // over the picture": a browser gives a page those keys (Keyboard Lock) in
   // full screen only, so here it is "In full screen only" or "Never".
@@ -499,6 +501,15 @@ export default function StreamSettingsDialog({
                     <select value={values.mouseQueueLimit} onChange={(e) => onChange('mouseQueueLimit', Number(e.target.value))}>
                       {MOUSE_QUEUES.map(q => <option key={q} value={q}>{mouseQueueLabel(q)}{q === 256 ? ' ' + t('(recommended)') : ''}</option>)}
                     </select>
+                  </Row>
+                  <Row title={t('Pointer speed in games')} hint={`${mouseSpeed}% · ${t('While the pointer is locked (games). 100% moves as on this computer.')}`}>
+                    <input
+                      type="range" min={MIN_MOUSE_SPEED} max={MAX_MOUSE_SPEED} step={5}
+                      className="ssd-range"
+                      value={mouseSpeed}
+                      onChange={(e) => setMouseSpeed(saveMouseSpeed(Number(e.target.value)))}
+                      aria-label={t('Pointer speed in games')}
+                    />
                   </Row>
                   <Row title={t('System shortcuts')} hint={t('In full screen, send the key combinations the browser and this computer keep for themselves (Alt+Tab, the Windows key, Ctrl+W and others) to the remote computer. Hold Esc to leave full screen. Works in Chrome and Edge; other browsers do not allow it. Applies right away.') + (keyboardLockSupported ? '' : ' ' + t('(not supported by this browser)'))}>
                     <select

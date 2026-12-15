@@ -521,6 +521,8 @@ QtObject {
         "Controllers": "Tay cầm",
         "Game controllers": "Tay cầm chơi game",
         "Game mouse": "Chuột cho game",
+        "Pointer speed in games": "Tốc độ chuột trong game",
+        "While the pointer is locked (games). 100% moves as on this computer.": "Khi con trỏ bị khoá (chơi game). 100% là di chuyển như trên máy này.",
         "Needs usbip-win2": "Cần cài usbip-win2",
         "For games with an anti-cheat": "Cho game có chống gian lận",
         "Needs usbip-win2 on the remote computer: install it there and restart its agent.": "Cần cài usbip-win2 trên máy được điều khiển, rồi khởi động lại agent của máy đó.",

@@ -20,6 +20,7 @@ pub mod secure_fs;
 pub mod server_cert;
 pub mod session_info;
 pub mod share;
+pub mod stream_memory;
 pub mod single_instance;
 
 use bridge::{AppArgs, PendingDashboardEvent, APP_ARGS};
@@ -391,6 +392,7 @@ fn parse_cli_args(
             source_id: None,
             // Typed by the user on this computer's command line.
             untrusted: false,
+            link_stream: None,
         })
     } else {
         None

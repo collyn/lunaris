@@ -2576,6 +2576,17 @@ async fn run_session_logic(
                             crate::apps::shown_for(&window, app.id);
                             display_id = Some(window);
                         }
+                        // A guest who may only watch shows what is open; it
+                        // never starts a program on this computer.
+                        None if view_only => {
+                            info!("Application \"{}\" asked for by a guest who may only watch: not started", app.name);
+                            let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+                                target_id: client_id.clone(),
+                                status: "failed".into(),
+                                reason: Some(format!("{} is not open, and a guest who may only watch cannot start it", app.name)),
+                            }));
+                            continue;
+                        }
                         None => {
                             let (status, reason) = match crate::apps::launch(&app) {
                                 Ok(()) => {
@@ -2623,8 +2634,9 @@ async fn run_session_logic(
                 }
                 let shows_window = display_id.clone().filter(|d| d.starts_with("window:"));
                 // Minimised, it draws nothing: shown again before its capture
-                // starts, given a moment to draw.
-                if let Some(window) = &shows_window {
+                // starts, given a moment to draw (not by a guest who may only
+                // watch: that changes this computer's desktop).
+                if let Some(window) = shows_window.as_ref().filter(|_| !view_only) {
                     if crate::apps::restore_if_minimized(window) {
                         info!("{window} was minimised: restored for its session");
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
