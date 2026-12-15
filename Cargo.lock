@@ -983,6 +983,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "common",
  "cpal",
@@ -3532,7 +3533,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lunaris-media"
 version = "0.1.0"
-source = "git+https://github.com/collyn/lunaris-media.git#9a6d6f4f9838b1b1e5eaef61ea31ef7522404645"
+source = "git+https://github.com/collyn/lunaris-media.git#a43cd1660f609c8f707902a3bd921edbe94a825a"
 dependencies = [
  "ashpd",
  "async-trait",
@@ -3546,6 +3547,7 @@ dependencies = [
  "evdev",
  "ffmpeg-next",
  "foreign-types 0.5.0",
+ "futures-util",
  "libc",
  "libloading 0.9.0",
  "log",
@@ -3559,12 +3561,15 @@ dependencies = [
  "objc2-screen-capture-kit",
  "opus",
  "pipewire",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "wayland-client",
  "wayland-protocols-plasma",
  "windows",
  "x11",
+ "zbus",
 ]
 
 [[package]]

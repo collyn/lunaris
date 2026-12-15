@@ -250,6 +250,10 @@ pub fn spawn(
         let mut before: Option<std::collections::HashSet<String>> = None;
         let mut last_sent = Instant::now();
         let wake = Arc::new(tokio::sync::Notify::new());
+        // The application's name and icon, told once (its viewer's taskbar
+        // button shows them).
+        let m = main.clone();
+        let mut icon = tokio::task::spawn_blocking(move || crate::apps::icon_for(&m)).await.ok().flatten();
         loop {
             // A dialog shows within 100 ms of opening (a look costs about a
             // millisecond: one walk over the top-level windows).
@@ -266,7 +270,20 @@ pub fn spawn(
                 // for its application's next window).
                 // Its application gone too: no next window to wait for.
                 let m = main.clone();
-                let running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                let mut running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                // Linux: a program whose last window closed may take a
+                // moment to exit (Firefox saves its session): still seen
+                // running, its viewer would wait for a next window and ask
+                // again, which starts it again. It is given 3 s to exit.
+                #[cfg(target_os = "linux")]
+                {
+                    let started = std::time::Instant::now();
+                    while running && started.elapsed() < Duration::from_secs(3) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let m = main.clone();
+                        running = tokio::task::spawn_blocking(move || crate::apps::app_running(&m)).await.unwrap_or(true);
+                    }
+                }
                 crate::apps::window_closed(&main);
                 if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
                     let message = serde_json::json!({ "type": "window_state", "closed": true, "running": running }).to_string();
@@ -352,6 +369,14 @@ pub fn spawn(
                 "slots": slot_list,
             })
             .to_string();
+            if let Some((name, data)) = icon.as_ref() {
+                if matches!(channel.ready_state().await, Ok(RTCDataChannelState::Open)) {
+                    let told = serde_json::json!({ "type": "window_icon", "id": main, "name": name, "icon": data }).to_string();
+                    if channel.send_text(&told).await.is_ok() {
+                        icon = None;
+                    }
+                }
+            }
             if last.as_deref() == Some(message.as_str()) && last_sent.elapsed() < Duration::from_secs(5) {
                 continue;
             }

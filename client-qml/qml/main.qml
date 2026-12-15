@@ -834,11 +834,22 @@ ApplicationWindow {
         // device pixel. Input is mapped through this box, so it stays right.
         Item {
             id: videoContainer
-            anchors.centerIn: parent
             readonly property real aspect: window.streamWidth / Math.max(1, window.streamHeight)
             readonly property real parentAspect: parent.width / Math.max(1, parent.height)
+            // An application's window is drawn one stream pixel per device
+            // pixel, never stretched nor scaled (scaled text is blurred):
+            // centred when it fits this window; a little larger (maximised on
+            // its host, whose screen is taller than this window maximised
+            // here), its top left corner shown and the rest cut at the
+            // bottom and right edges. Much larger: scaled down whole.
+            readonly property string mode: !window.appWindow ? ViewPrefs.displayMode
+                : (window.streamWidth / Screen.devicePixelRatio <= parent.width * 1.05 + 0.5
+                   && window.streamHeight / Screen.devicePixelRatio <= parent.height * 1.05 + 0.5) ? "native" : "fit"
+            readonly property bool cutAtEdges: window.appWindow && mode === "native"
+            x: cutAtEdges ? Math.max(0, (parent.width - width) / 2) : (parent.width - width) / 2
+            y: cutAtEdges ? Math.max(0, (parent.height - height) / 2) : (parent.height - height) / 2
             width: {
-                switch (ViewPrefs.displayMode) {
+                switch (mode) {
                 case "stretch": return parent.width;
                 case "native": return window.streamWidth / Screen.devicePixelRatio;
                 case "fill": return parentAspect > aspect ? parent.width : parent.height * aspect;
@@ -846,7 +857,7 @@ ApplicationWindow {
                 }
             }
             height: {
-                switch (ViewPrefs.displayMode) {
+                switch (mode) {
                 case "stretch": return parent.height;
                 case "native": return window.streamHeight / Screen.devicePixelRatio;
                 case "fill": return parentAspect > aspect ? parent.width / aspect : parent.height;
@@ -1721,6 +1732,14 @@ ApplicationWindow {
                 return;
             }
             if (state.title !== undefined && state.title !== "") window.title = state.title;
+            if (!window.hostStateKnown) {
+                // Its first state: what it is now (maximised or not) is the
+                // host's to say, not this window's first size (its picture's,
+                // which may be cut to this screen).
+                window.hostStateKnown = true;
+                window.askedMaximized = state.maximized === true;
+                window.hostSetSizeAt = Date.now();
+            }
             // Full screen on the host (a game): played in a session of that
             // whole screen, opened once, with all a screen session has
             // (pointer lock, system shortcuts, the game mouse); this window
@@ -1950,12 +1969,14 @@ ApplicationWindow {
     // last followed a change of it.
     property bool hostMaximized: false
     property double hostSetSizeAt: 0
+    // A window_state came: nothing is asked of the host's window before.
+    property bool hostStateKnown: false
     onVisibilityChanged: if (appWindow && isStreamMode) resizeAsk.restart()
     Timer {
         id: resizeAsk
         interval: 150
         onTriggered: {
-            if (!window.appWindow || !window.isStreamMode || !window.appWindowSized || window.hostFullscreen
+            if (!window.appWindow || !window.isStreamMode || !window.appWindowSized || !window.hostStateKnown || window.hostFullscreen
                     || window.visibility === Window.FullScreen || window.visibility === Window.Minimized) return;
             var dpr = Screen.devicePixelRatio || 1;
             var w = Math.round(window.width * dpr), h = Math.round(window.height * dpr);

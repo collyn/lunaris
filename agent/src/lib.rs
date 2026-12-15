@@ -36,6 +36,7 @@ mod gamepad;
 mod hub;
 pub mod id_access;
 mod media_hub;
+mod gnome_dock;
 mod input;
 pub mod lunadesk;
 pub mod pairing;
@@ -991,6 +992,8 @@ pub async fn run_agent(
     name: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     CONNECTED_TO_SERVER.store(false, std::sync::atomic::Ordering::SeqCst);
+    // A GNOME dock left hidden by an agent that stopped mid-stream.
+    crate::gnome_dock::restore_left_hidden();
     // macOS: the privacy permissions the person here gives once; asking
     // lists this program (as it is signed) in System Settings.
     #[cfg(target_os = "macos")]

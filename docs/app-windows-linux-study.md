@@ -228,6 +228,46 @@ stream trong khi renderer còn giữ hình cũ: sọc hồng, và driver AMD
 Còn lại: sau vài lần đổi kích thước, đôi khi renderer D3D11 tự tắt ("no
 decode session in get_format") và client vẽ qua CPU (hình vẫn đúng).
 
+## 3d. Đã làm trên GNOME Wayland (2026-12-15)
+
+GNOME Shell 50.1 / Mutter 18 (Ubuntu 26.04 trên laptop .69; phiên
+gnome-shell headless riêng trên máy dev cho test).
+
+- **Danh sách và thao tác:** extension `lunaris-windows@lunaris`
+  (`agent/gnome-extension/`), D-Bus `org.lunaris.Windows` trên bus phiên:
+  `List()` (JSON: id, tiêu đề, app id, pid, khung, buffer, trạng thái, cửa
+  sổ cha), `SetState`, `Close`, `Resize`. Chỉ trả lời tiến trình có
+  `/proc/<pid>/exe` tên bắt đầu bằng `lunaris` (như KWin chỉ cho
+  `stream_window` với file `.desktop` cấp quyền). Dialog lấy app id của cửa
+  sổ cha (cửa sổ gjs/Electron con không có app id riêng).
+- **Video:** `org.gnome.Mutter.ScreenCast` riêng: `CreateSession` →
+  `RecordWindow({window-id, cursor-mode 0})` → `Start` →
+  `PipeWireStreamAdded` (`lunaris-media` `linux_gnome.rs`, một luồng tokio
+  riêng vì zbus 6 không còn API chặn). Không hỏi gì.
+- **Mutter vẽ cửa sổ vào buffer cỡ màn hình** và chỉ vùng của nó qua
+  `SPA_META_VideoCrop` (vùng = buffer của cửa sổ, gồm cả bóng đổ GTK).
+  `run_pipewire_loop` giờ đọc VideoCrop cho mọi stream; với cửa sổ GNOME
+  (`set_cropped`) nó hỏi extension vị trí khung trong buffer mỗi khi vùng
+  đổi cỡ (phóng to thì GTK bỏ bóng đổ) và chỉ gửi khung. DMA-BUF khi đó chỉ
+  xin layout linear, nên cắt bằng cách dời offset, vẫn zero-copy.
+- **Input:** chuột tuyệt đối qua uinput như KDE; bố cục màn hình của GNOME
+  đọc từ `org.gnome.Mutter.DisplayConfig.GetCurrentState` (logical
+  monitor, chia scale khi layout logical). Trước đó `desktop_layout` gọi
+  `kscreen-doctor`, trong phiên GNOME lệnh này chờ KScreen không bao giờ
+  trả lời: stream treo ở `map_input`.
+- GNOME Shell làm tối cửa sổ cha khi có dialog modal, stream cũng tối theo
+  (đúng như người ở máy host thấy).
+- **Cài đặt:** gói agent đặt extension vào
+  `/usr/share/gnome-shell/extensions/`; agent bật nó cho người dùng
+  (`gnome-extensions enable`, hoặc thêm vào `enabled-extensions` khi Shell
+  chưa biết nó). GNOME trên Wayland chỉ đọc extension mới khi đăng nhập:
+  cài xong phải đăng xuất rồi đăng nhập lại một lần.
+- **Test:** `lunaris-media/scripts/test-gnome-windows.sh <thư mục extension>`
+  chạy gnome-shell headless trong D-Bus, Wayland socket, dconf riêng (không
+  đụng desktop đang chạy) và 9 ca (`linux_gnome_live_tests.rs`): liệt kê,
+  dialog, focus (bỏ qua khi headless không có seat), hình đầu đúng cỡ khung
+  và màu, bị che, đổi cỡ, phóng to/khôi phục, thu nhỏ, đóng → SourceClosed.
+
 ## 4. Đề xuất thứ tự
 
 1. **Thử nghiệm KWin** (phần video đã xong, xem 2.1; còn menu): một chương trình nhỏ xin

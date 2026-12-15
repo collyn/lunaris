@@ -21,6 +21,7 @@ pub mod server_cert;
 pub mod session_info;
 pub mod share;
 pub mod stream_memory;
+pub mod app_icon;
 pub mod single_instance;
 
 use bridge::{AppArgs, PendingDashboardEvent, APP_ARGS};
@@ -658,8 +659,15 @@ pub fn run() {
         }
     }
 
+    // An application's window: its own app id (its taskbar button,
+    // app_icon.rs), read when the Qt application is made.
+    if let Some(id) = APP_ARGS.get().and_then(|a| app_icon::desktop_id(&a.host_id, a.app_id)) {
+        std::env::set_var("LUNARIS_DESKTOP_FILE", &id);
+    }
+
     // 1. Create the Qt application (a QApplication: QtWidgets).
     bridge::qobject::create_widgets_application();
+    std::env::remove_var("LUNARIS_DESKTOP_FILE");
 
     // Register our custom QML video rendering item
     bridge::qobject::register_gpu_video_item_type();

@@ -421,6 +421,28 @@ fn general_frame(text: &str) -> bytes::BytesMut {
     frame
 }
 
+/// The icon file of the application shown (its `window_icon` message,
+/// saved), for the windows' icon: set from the Qt thread.
+static PENDING_WINDOW_ICON: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// A `window_icon` message: the application's name and icon, saved for
+/// this window's taskbar button (app_icon.rs).
+fn window_icon_of(data: &[u8]) -> Option<std::path::PathBuf> {
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.contains("window_icon") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "window_icon" {
+        return None;
+    }
+    let args = APP_ARGS.get()?;
+    let id = crate::app_icon::desktop_id(&args.host_id, args.app_id)?;
+    let png = crate::app_icon::png_of(value.get("icon")?.as_str()?)?;
+    let name = value.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+    crate::app_icon::save(&id, name, &args.host_name, &png)
+}
+
 /// The `window_state` message of an app window stream, if `data` is one.
 fn window_state_of(data: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(data).ok()?;
@@ -1729,6 +1751,15 @@ impl qobject::StreamBridge {
         if let Some((w, h)) = video_size {
             self.as_mut().video_size_changed(w as i32, h as i32);
         }
+        if let Some(icon) = PENDING_WINDOW_ICON.lock().unwrap().take() {
+            extern "C" {
+                fn lunaris_set_application_icon(path: *const std::ffi::c_char);
+            }
+            if let Ok(path) = std::ffi::CString::new(icon.to_string_lossy().as_bytes()) {
+                // SAFETY: a NUL-terminated path, read during the call; on the Qt thread.
+                unsafe { lunaris_set_application_icon(path.as_ptr()) };
+            }
+        }
         let window_state = PENDING_WINDOW_STATE.lock().unwrap().take();
         if let Some(state) = window_state {
             self.as_mut().window_state_changed(QString::from(&state));
@@ -2655,6 +2686,8 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                                     *PENDING_SOURCE_DISPLAYS.lock().unwrap() = Some(displays);
                                 } else if let Some(state) = window_state_of(&msg.data) {
                                     *PENDING_WINDOW_STATE.lock().unwrap() = Some(state);
+                                } else if let Some(icon) = window_icon_of(&msg.data) {
+                                    *PENDING_WINDOW_ICON.lock().unwrap() = Some(icon);
                                 } else if let Some((id, hit)) = window_hit_of(&msg.data) {
                                     let mut hits = PENDING_WINDOW_HITS.lock().unwrap();
                                     hits.retain(|(i, _)| *i != id);

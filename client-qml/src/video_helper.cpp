@@ -630,6 +630,15 @@ extern "C" unsigned int lunaris_native_key_position() {
 }
 #endif
 
+// The windows' icon: the application's an application window shows
+// (app_icon.rs), from the Qt thread.
+extern "C" void lunaris_set_application_icon(const char* path) {
+    const QIcon icon(QString::fromUtf8(path));
+    if (!icon.isNull()) {
+        QGuiApplication::setWindowIcon(icon);
+    }
+}
+
 void create_widgets_application() {
     if (!g_widgets_app) {
 #if defined(Q_OS_MACOS)
@@ -646,7 +655,8 @@ void create_widgets_application() {
 #endif
         // The window's icon. On Wayland a window has no icon of its own: the
         // desktop takes it from the desktop entry named here (the app id).
-        QGuiApplication::setDesktopFileName(QStringLiteral("lunaris-client"));
+        // An application window has its application's (app_icon.rs).
+        QGuiApplication::setDesktopFileName(qEnvironmentVariable("LUNARIS_DESKTOP_FILE", QStringLiteral("lunaris-client")));
         QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
 #if defined(Q_OS_LINUX)
         // KDE's platform theme switches Qt Quick Controls to "org.kde.desktop"

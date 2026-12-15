@@ -269,6 +269,15 @@ static LAUNCHED: std::sync::Mutex<Option<std::collections::HashMap<u32, std::tim
 /// The application each shown window was opened for ("window:<hwnd>": id).
 static SHOWN_FOR: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
 
+/// The name and icon (a PNG data URL) of the application `window` is
+/// shown for: its viewer's window shows them (its taskbar button).
+pub fn icon_for(window: &str) -> Option<(String, String)> {
+    let app = SHOWN_FOR.lock().unwrap().iter().find(|(w, _)| w == window).map(|(_, a)| *a)?;
+    let app = find(app)?;
+    let icon = crate::app_icons::icons_of(std::slice::from_ref(&app.path)).into_iter().next()??;
+    Some((app.name, icon))
+}
+
 /// `window` is shown for application `app_id`.
 pub fn shown_for(window: &str, app_id: u32) {
     let mut shown = SHOWN_FOR.lock().unwrap();
@@ -448,6 +457,17 @@ pub fn moving_window(ids: &[String]) -> Option<String> {
             })
             .flatten()
     });
+    // Linux: a maximised window dragged by its title bar is unmaximised
+    // first (another size), the button held: a move too.
+    #[cfg(target_os = "linux")]
+    let moving = {
+        static MAXIMISED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let mut was = MAXIMISED.lock().unwrap();
+        let now: Vec<String> = ids.iter().filter(|id| hwnd_of(id).is_some_and(platform::maximized)).cloned().collect();
+        let unmaximised = (down && last.1).then(|| was.iter().find(|id| !now.contains(id) && ids.contains(id)).cloned()).flatten();
+        *was = now;
+        moving.or(unmaximised)
+    };
     if moving.is_none() && down && last.1 {
         for (id, p) in &at {
             if let Some((_, q)) = last.0.iter().find(|(i, q)| i == id && (q.0, q.1) != (p.0, p.1)) {
@@ -1143,15 +1163,16 @@ mod platform {
 }
 
 /// Linux: the desktop's windows (lunaris_media::capture::linux_windows: KWin
-/// on KDE Plasma Wayland, EWMH on an X11 desktop), applications from their
+/// on KDE Plasma Wayland, the agent's Shell extension and Mutter on GNOME
+/// Wayland, EWMH on an X11 desktop), applications from their
 /// `.desktop` files (desktop_entries.rs). A window's
 /// "program" is `<its app id>.desktop`, the file an application of apps.json
 /// names; the program it runs is where it was started from.
 #[cfg(target_os = "linux")]
 mod platform {
     use super::AppEntry;
-    // KDE Plasma on Wayland (KWin) or an X11 desktop (EWMH), whichever
-    // this session is.
+    // KDE Plasma on Wayland (KWin), GNOME on Wayland (the extension) or an
+    // X11 desktop (EWMH), whichever this session is.
     use lunaris_media::capture::linux_windows::{self as kwin, state, DesktopWindow as KwinWindow};
 
     pub struct WindowEntry {
@@ -1166,7 +1187,80 @@ mod platform {
     }
 
     pub fn supported() -> bool {
-        kwin::available()
+        if kwin::available() {
+            return true;
+        }
+        enable_gnome_extension();
+        false
+    }
+
+    const GNOME_EXTENSION: &str = "lunaris-windows@lunaris";
+
+    /// In a GNOME session, the agent's Shell extension (installed with it)
+    /// is enabled for this user, once: at once when the Shell knows it,
+    /// from the next login when it was installed during this one (GNOME
+    /// on Wayland reads its extensions when the session starts).
+    fn enable_gnome_extension() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .split(':')
+            .any(|d| d.eq_ignore_ascii_case("GNOME"));
+        if !gnome {
+            return;
+        }
+        ONCE.call_once(|| {
+            let run = |cmd: &str, args: &[&str]| {
+                std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success())
+            };
+            if run("gnome-extensions", &["enable", GNOME_EXTENSION]).is_some() {
+                log::info!("GNOME: Shell extension {GNOME_EXTENSION} enabled (application windows)");
+                return;
+            }
+            let Some(listed) = run("gsettings", &["get", "org.gnome.shell", "enabled-extensions"]) else {
+                log::warn!("GNOME: Shell extension {GNOME_EXTENSION} not enabled (no gnome-extensions, no gsettings)");
+                return;
+            };
+            let listed = String::from_utf8_lossy(&listed.stdout).trim().to_string();
+            match with_extension(&listed, GNOME_EXTENSION) {
+                Some(value) if run("gsettings", &["set", "org.gnome.shell", "enabled-extensions", &value]).is_some() => log::info!(
+                    "GNOME: Shell extension {GNOME_EXTENSION} enabled from the next login: application windows need the user to log out and back in once"
+                ),
+                Some(_) => log::warn!("GNOME: could not enable Shell extension {GNOME_EXTENSION}"),
+                None => log::info!(
+                    "GNOME: Shell extension {GNOME_EXTENSION} is enabled but does not answer: installed during this session (log out and back in), or extensions are turned off"
+                ),
+            }
+        });
+    }
+
+    /// GSettings' `enabled-extensions` value (`['a@b', 'c@d']`, `@as []`)
+    /// with `uuid` added; None when it is there already or unreadable.
+    fn with_extension(listed: &str, uuid: &str) -> Option<String> {
+        let inner = listed.strip_prefix("@as").unwrap_or(listed).trim().strip_prefix('[')?.strip_suffix(']')?;
+        let mut items: Vec<String> = inner
+            .split(',')
+            .map(|i| i.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+            .filter(|i| !i.is_empty())
+            .collect();
+        if items.iter().any(|i| i == uuid) {
+            return None;
+        }
+        items.push(uuid.to_string());
+        Some(format!("[{}]", items.iter().map(|i| format!("'{i}'")).collect::<Vec<_>>().join(", ")))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_extension_is_added_to_the_enabled_ones() {
+        let uuid = GNOME_EXTENSION;
+        assert_eq!(with_extension("@as []", uuid).as_deref(), Some("['lunaris-windows@lunaris']"));
+        assert_eq!(
+            with_extension("['ding@rastersoft.com', 'ubuntu-dock@ubuntu.com']", uuid).as_deref(),
+            Some("['ding@rastersoft.com', 'ubuntu-dock@ubuntu.com', 'lunaris-windows@lunaris']")
+        );
+        assert_eq!(with_extension("['lunaris-windows@lunaris']", uuid), None, "there already");
+        assert_eq!(with_extension("nonsense", uuid), None);
     }
 
     /// The program process `pid` runs (`/usr/bin/dolphin`).
@@ -1461,10 +1555,15 @@ mod platform {
         CLIENT
     }
 
-    pub fn in_move_size(_hwnd: isize) -> bool {
-        // KWin's own moves show as the window moving while the button is
-        // held (`moving_window`).
-        false
+    pub fn in_move_size(hwnd: isize) -> bool {
+        // GNOME's moves are told by the extension; KWin's show as the
+        // window moving while the button is held (`moving_window`).
+        kwin::window(hwnd).is_some_and(|w| w.state & state::MOVING != 0)
+    }
+
+    /// Maximised now.
+    pub fn maximized(hwnd: isize) -> bool {
+        kwin::window(hwnd).is_some_and(|w| w.state & state::MAXIMIZED != 0)
     }
 
     pub fn left_button_down() -> bool {
@@ -1500,7 +1599,7 @@ mod platform {
 
     pub fn launch(app: &AppEntry) -> Result<(), String> {
         if !kwin::available() {
-            return Err("application windows need KDE Plasma (Wayland) or an X11 desktop on a Linux host".into());
+            return Err("application windows need KDE Plasma (Wayland), GNOME (with the Lunaris Shell extension: log out and back in once after installing) or an X11 desktop on a Linux host".into());
         }
         crate::desktop_entries::launch(app)
     }

@@ -99,6 +99,7 @@ fi
 /usr/lib/udev/rules.d/60-lunaris-input.rules
 /usr/lib/modules-load.d/lunaris.conf
 /usr/share/applications/lunaris-agent-kwin.desktop
+/usr/share/gnome-shell/extensions/lunaris-windows@lunaris
 /usr/lib/systemd/system/lunaris-capture.service
 %license /usr/share/licenses/lunaris-approval-helper
 /usr/bin/lunaris-approval-helper
