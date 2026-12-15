@@ -98,6 +98,11 @@ fi
 /usr/share/applications/lunaris-agent-kwin.desktop
 /usr/share/gnome-shell/extensions/lunaris-windows@lunaris
 /usr/lib/systemd/system/lunaris-capture.service
+# Updates from the server's web page install a .deb with apt
+# (agent/src/update_helper.rs): not for this package.
+%exclude /usr/lib/systemd/system/lunaris-agent-update.path
+%exclude /usr/lib/systemd/system/lunaris-agent-update.service
+%exclude /usr/lib/tmpfiles.d/lunaris-agent-update.conf
 %license /usr/share/licenses/lunaris-approval-helper
 /usr/bin/lunaris-approval-helper
 %config(noreplace) /etc/xdg/autostart/lunaris-approval-helper.desktop

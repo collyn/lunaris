@@ -57,7 +57,14 @@ package_lunaris-agent() {
   provides=("lunaris-approval-helper=$pkgver" "lunaris-client=$pkgver")
   install=lunaris-agent.install
   cd "$pkgbase-$pkgver"
-  bash scripts/packaging/linux/stage.sh agent target/release/lunaris-agent "$pkgdir" "$srcdir/ffmpeg"
-  bash scripts/packaging/linux/stage.sh approval-helper target/release/lunaris-approval-helper "$pkgdir"
-  bash scripts/packaging/linux/stage.sh client target/release/client-desktop "$pkgdir"
+  # Where build() put the programs (CI builds into its own folder).
+  local out="${CARGO_TARGET_DIR:-target}/release"
+  bash scripts/packaging/linux/stage.sh agent "$out/lunaris-agent" "$pkgdir" "$srcdir/ffmpeg"
+  bash scripts/packaging/linux/stage.sh approval-helper "$out/lunaris-approval-helper" "$pkgdir"
+  bash scripts/packaging/linux/stage.sh client "$out/client-desktop" "$pkgdir"
+  # Updates from the server's web page install a .deb with apt
+  # (agent/src/update_helper.rs): not for this package.
+  rm -f "$pkgdir/usr/lib/systemd/system/lunaris-agent-update.path" \
+    "$pkgdir/usr/lib/systemd/system/lunaris-agent-update.service" \
+    "$pkgdir/usr/lib/tmpfiles.d/lunaris-agent-update.conf"
 }
