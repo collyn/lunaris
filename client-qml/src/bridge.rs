@@ -1951,7 +1951,7 @@ impl qobject::StreamBridge {
         // Only the window commands the agent knows (agent input.rs).
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return };
         let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or_default();
-        if !matches!(kind, "focus_window" | "resize_window" | "close_window" | "pointer_window") {
+        if !matches!(kind, "focus_window" | "resize_window" | "close_window" | "pointer_window" | "fullscreen_window") {
             return;
         }
         if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {

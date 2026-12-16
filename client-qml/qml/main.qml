@@ -370,6 +370,12 @@ ApplicationWindow {
     }
 
     function throttledSendMouseMove(localX, localY, w, h) {
+        // A macOS window in its own full screen: the host's pointer is kept
+        // off the screen's top edge, where macOS slides its menu bar down
+        // over the window (not in the picture: a black band) each time the
+        // pointer goes up to this window's own bar or full-screen button.
+        if (window.hostFullscreen && window.agentHostOs === "macos")
+            localY = Math.max(localY, 8 * h / Math.max(1, window.streamHeight));
         var now = Date.now();
         var elapsed = now - window.lastMouseSendTime;
         if (elapsed >= 4) {
@@ -1003,45 +1009,6 @@ ApplicationWindow {
                 radius: window.roundHostWindow ? 10 * parent.width / Math.max(1, window.streamWidth) : 0
             }
 
-            // Full screen (F11): at the top right, shown while the pointer is
-            // near the top edge (over the title bar).
-            HoverHandler {
-                id: pictureHover
-                enabled: window.appWindow && window.isStreamMode
-            }
-            Rectangle {
-                id: fullscreenButton
-                z: 11
-                readonly property bool near: pictureHover.hovered && pictureHover.point.position.y < 48
-                visible: window.appWindow && window.isStreamMode && window.appPicture
-                    && (near || fullscreenButtonArea.containsMouse)
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.topMargin: 6
-                anchors.rightMargin: 8
-                width: 30
-                height: 26
-                radius: 7
-                color: fullscreenButtonArea.containsMouse ? "#e0303030" : "#b0202020"
-                border.color: "#40ffffff"
-                border.width: 1
-                Icon {
-                    anchors.centerIn: parent
-                    name: (window.hostFullscreen || window.appFullscreen) ? "fullscreenExit" : "fullscreen"
-                    color: "white"
-                    size: 16
-                }
-                MouseArea {
-                    id: fullscreenButtonArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: window.toggleAppFullscreen()
-                }
-                ToolTip.visible: fullscreenButtonArea.containsMouse
-                ToolTip.delay: 600
-                ToolTip.text: (window.hostFullscreen || window.appFullscreen) ? I18n.t("Exit full screen (F11)") : I18n.t("Full screen (F11)")
-            }
 
         }
 
@@ -1201,6 +1168,43 @@ ApplicationWindow {
                 if (btn === Qt.RightButton) return 3;
                 return 0;
             }
+        }
+
+        // Full screen (F11): at the top right of the picture, shown while
+        // the pointer is near its top edge (over the title bar). Above the
+        // input area, which takes every other press.
+        Rectangle {
+            id: fullscreenButton
+            z: 20
+            readonly property bool near: streamMouseArea.containsMouse
+                && streamMouseArea.mouseY - videoContainer.y < 48
+                && streamMouseArea.mouseY >= videoContainer.y
+            visible: window.appWindow && window.isStreamMode && window.appPicture
+                && (near || fullscreenButtonArea.containsMouse)
+            x: Math.min(parent.width, videoContainer.x + videoContainer.width) - width - 8
+            y: Math.max(0, videoContainer.y) + 6
+            width: 30
+            height: 26
+            radius: 7
+            color: fullscreenButtonArea.containsMouse ? "#e0303030" : "#b0202020"
+            border.color: "#40ffffff"
+            border.width: 1
+            Icon {
+                anchors.centerIn: parent
+                name: (window.hostFullscreen || window.appFullscreen) ? "fullscreenExit" : "fullscreen"
+                color: "white"
+                size: 16
+            }
+            MouseArea {
+                id: fullscreenButtonArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: window.toggleAppFullscreen()
+            }
+            ToolTip.visible: fullscreenButtonArea.containsMouse
+            ToolTip.delay: 600
+            ToolTip.text: (window.hostFullscreen || window.appFullscreen) ? I18n.t("Exit full screen (F11)") : I18n.t("Full screen (F11)")
         }
 
         HostCursor {
