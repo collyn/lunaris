@@ -516,6 +516,8 @@ QtObject {
         "Automatic (no prompt when the capture service is installed)": "Tự động (không cần hỏi nếu có dịch vụ chụp)",
         "Ask through the portal": "Hỏi quyền qua portal",
         "Never uses the capture service: the person at this computer approves on the desktop (remembered until withdrawn there), which shows the screen is shared.": "Không dùng dịch vụ chụp: người ở máy này cho phép trên màn hình (được ghi nhớ đến khi thu hồi), và màn hình hiện dấu hiệu đang chia sẻ.",
+        "Full screen (F11)": "Toàn màn hình (F11)",
+        "Exit full screen (F11)": "Thoát toàn màn hình (F11)",
         "Frame rate, bitrate, latency and the codec in a corner of the stream.": "Tốc độ khung hình, bitrate, độ trễ và codec ở góc màn hình.",
         "Size of the picture the remote computer sends. Default 1080p (FHD).": "Kích thước hình ảnh máy kia gửi về. Mặc định 1080p (FHD).",
         "Controllers": "Tay cầm",

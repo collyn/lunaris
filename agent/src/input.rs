@@ -219,6 +219,10 @@ pub enum InboundPacket {
     /// the viewer's window of a `window:<hwnd>` stream was resized (or
     /// maximised); the window follows.
     ResizeWindow { id: Option<String>, width: u32, height: u32, maximized: bool },
+    /// `{"type":"fullscreen_window","on":bool}`: the viewer's full-screen
+    /// button (F11): the window goes full screen (macOS: its own full
+    /// screen), or back.
+    FullscreenWindow { id: Option<String>, on: bool },
     /// `{"type":"close_window"}`: the viewer's window was closed.
     CloseWindow { id: Option<String> },
     /// `{"type":"pointer_window","id":"window:<hwnd>"}`: the pointer is over
@@ -443,6 +447,9 @@ impl InboundPacket {
         match json.get("type")?.as_str()? {
             "focus_window" => return Some(Self::FocusWindow { id }),
             "close_window" => return Some(Self::CloseWindow { id }),
+            "fullscreen_window" => {
+                return Some(Self::FullscreenWindow { id, on: json.get("on").and_then(|v| v.as_bool())? });
+            }
             "pointer_window" => return Some(Self::PointerWindow { id: id? }),
             "resize_window" => {
                 let size = |k: &str| json.get(k).and_then(|v| v.as_u64()).map(|v| v.min(16384) as u32);
@@ -520,6 +527,11 @@ mod tests {
         }
         assert!(general(r#"{"type":"pointer_window","id":"0"}"#).is_none());
         assert!(general(r#"{"type":"resize_window","width":800}"#).is_none());
+        assert!(matches!(
+            general(r#"{"type":"fullscreen_window","id":"window:7","on":true}"#),
+            Some(InboundPacket::FullscreenWindow { id: Some(ref w), on: true }) if w == "window:7"
+        ));
+        assert!(general(r#"{"type":"fullscreen_window"}"#).is_none(), "on or off must be said");
         assert!(matches!(general(r#"{"type":"set_bitrate","value":99999999999}"#), Some(InboundPacket::SetBitrate { kbps: u32::MAX })));
         // A stop, or the word in it, is no command; nor is a broken one.
         assert!(general(r#"{"type":"stop"}"#).is_none());

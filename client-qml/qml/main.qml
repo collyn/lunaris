@@ -13,7 +13,15 @@ ApplicationWindow {
     // App window mode: the host's window draws its own frame and title bar.
     flags: appWindow ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     title: "Lunaris"
-    color: window.isStreamMode ? "#000000" : Theme.bg
+    color: window.isStreamMode ? (window.roundHostWindow ? "transparent" : "#000000") : Theme.bg
+    // A macOS host's window has round corners, transparent outside them
+    // (black once encoded): this window is transparent there (RoundCorners).
+    readonly property bool roundHostWindow: window.appWindow && window.agentHostOs === "macos"
+        && window.isStreamMode && window.appWindowSized && window.appPicture && !window.hostFullscreen
+        && !window.appMaximized
+    // An application's window maximised here: square, black where the
+    // host's window falls short (not the desktop showing through).
+    readonly property bool appMaximized: window.appWindow && window.visibility === Window.Maximized
 
     property bool exitRequested: false
 
@@ -531,6 +539,13 @@ ApplicationWindow {
                 return;
             }
 
+            // An application's window: F11 is this window's full screen.
+            if (event.key === Qt.Key_F11 && window.appWindow) {
+                if (!event.isAutoRepeat) window.toggleAppFullscreen();
+                event.accepted = true;
+                return;
+            }
+
             bridge.sendKeyEventAt(event.key, event.modifiers, event.nativeScanCode, true, event.isAutoRepeat);
             event.accepted = true;
         }
@@ -538,6 +553,10 @@ ApplicationWindow {
         Keys.onReleased: (event) => {
             if (!window.isStreamMode) {
                 event.accepted = false;
+                return;
+            }
+            if (event.key === Qt.Key_F11 && window.appWindow) {
+                event.accepted = true;
                 return;
             }
             if (event.key === Qt.Key_Escape) {
@@ -851,7 +870,11 @@ ApplicationWindow {
                    && window.streamHeight / Screen.devicePixelRatio <= parent.height * 1.05 + 0.5) ? "native" : "fit"
             readonly property bool cutAtEdges: window.appWindow && mode === "native"
             x: cutAtEdges ? Math.max(0, (parent.width - width) / 2) : (parent.width - width) / 2
-            y: cutAtEdges ? Math.max(0, (parent.height - height) / 2) : (parent.height - height) / 2
+            // Maximised here, the host's window as tall as its screen lets
+            // it be (macOS keeps windows off its Dock): at the top, what is
+            // left below.
+            y: (cutAtEdges || window.appMaximized) ? (window.appMaximized ? 0 : Math.max(0, (parent.height - height) / 2))
+                : (parent.height - height) / 2
             width: {
                 switch (mode) {
                 case "stretch": return parent.width;
@@ -970,6 +993,54 @@ ApplicationWindow {
                 id: ioSurfaceVideoItem
                 anchors.fill: parent
                 visible: ioSurfaceVideoItem.surfaceSupported && window.useCuda && ioSurfaceVideoItem.surfaceActive
+            }
+
+            // The host window's corners (10 points round on macOS, one point
+            // a stream pixel): cleared to the desktop under this window.
+            RoundCorners {
+                anchors.fill: parent
+                z: 10
+                radius: window.roundHostWindow ? 10 * parent.width / Math.max(1, window.streamWidth) : 0
+            }
+
+            // Full screen (F11): at the top right, shown while the pointer is
+            // near the top edge (over the title bar).
+            HoverHandler {
+                id: pictureHover
+                enabled: window.appWindow && window.isStreamMode
+            }
+            Rectangle {
+                id: fullscreenButton
+                z: 11
+                readonly property bool near: pictureHover.hovered && pictureHover.point.position.y < 48
+                visible: window.appWindow && window.isStreamMode && window.appPicture
+                    && (near || fullscreenButtonArea.containsMouse)
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: 6
+                anchors.rightMargin: 8
+                width: 30
+                height: 26
+                radius: 7
+                color: fullscreenButtonArea.containsMouse ? "#e0303030" : "#b0202020"
+                border.color: "#40ffffff"
+                border.width: 1
+                Icon {
+                    anchors.centerIn: parent
+                    name: (window.hostFullscreen || window.appFullscreen) ? "fullscreenExit" : "fullscreen"
+                    color: "white"
+                    size: 16
+                }
+                MouseArea {
+                    id: fullscreenButtonArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: window.toggleAppFullscreen()
+                }
+                ToolTip.visible: fullscreenButtonArea.containsMouse
+                ToolTip.delay: 600
+                ToolTip.text: (window.hostFullscreen || window.appFullscreen) ? I18n.t("Exit full screen (F11)") : I18n.t("Full screen (F11)")
             }
 
         }
@@ -1696,6 +1767,30 @@ ApplicationWindow {
     property var windowHits: ({})
     property double captionPressedAt: 0
 
+    // An application's window full screen or back (its button, F11). A
+    // macOS host's window goes to its own full screen (the size of its
+    // screen; maximised, macOS keeps it off the Dock), and this window
+    // follows it (window_state). Others: this window full screen, the
+    // host's maximised.
+    property int visibilityBeforeAppFullscreen: Window.Windowed
+    readonly property bool appFullscreen: window.appWindow && window.visibility === Window.FullScreen
+    function toggleAppFullscreen() {
+        if (!window.appWindow || !window.isStreamMode) return;
+        if (window.agentHostOs === "macos") {
+            bridge.sendWindowCommand(JSON.stringify({ type: "fullscreen_window", id: window.appWindowId, on: !window.hostFullscreen }));
+            return;
+        }
+        if (window.visibility === Window.FullScreen) {
+            window.visibility = window.visibilityBeforeAppFullscreen;
+        } else {
+            window.visibilityBeforeAppFullscreen = window.visibility === Window.Maximized ? Window.Maximized : Window.Windowed;
+            window.visibility = Window.FullScreen;
+            var dpr = Screen.devicePixelRatio || 1;
+            bridge.sendWindowCommand(JSON.stringify({ type: "resize_window", id: window.appWindowId,
+                width: Math.round(Screen.width * dpr), height: Math.round(Screen.height * dpr), maximized: true }));
+        }
+    }
+
     function toggleMaximized(target) {
         if (target.visibility === Window.Maximized) target.showNormal(); else target.showMaximized();
     }
@@ -1922,7 +2017,11 @@ ApplicationWindow {
             property bool placed: false
             // The host's window draws its own frame and title bar.
             flags: (resizable ? Qt.Window : Qt.Dialog) | Qt.FramelessWindowHint
-            color: "#000000"
+            // Another window of a macOS host's application: round corners
+            // as the main window's (RoundCorners below).
+            readonly property bool roundCorners: resizable && window.agentHostOs === "macos"
+                && popup.visibility !== Window.FullScreen
+            color: roundCorners ? "transparent" : "#000000"
             visible: false
             function setPictureSize(w, h) {
                 var dpr = Screen.devicePixelRatio || 1;
@@ -1989,6 +2088,13 @@ ApplicationWindow {
                 id: popupVideo
                 anchors.fill: parent
                 fillMode: VideoOutput.Stretch
+            }
+            RoundCorners {
+                anchors.fill: parent
+                z: 10
+                // 10 points: one point a stream pixel, drawn one stream
+                // pixel a device pixel.
+                radius: popup.roundCorners ? 10 / (Screen.devicePixelRatio || 1) : 0
             }
             Item {
                 anchors.fill: parent

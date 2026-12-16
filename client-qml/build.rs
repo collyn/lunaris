@@ -70,6 +70,7 @@ fn main() {
         ("vaapi_dmabuf_video_item", "src/vaapi_dmabuf_video_item.h"),
         ("iosurface_video_item", "src/iosurface_video_item.h"),
         ("host_cursor", "src/host_cursor.h"),
+        ("round_corners", "src/round_corners.h"),
     ];
     let mut moc_cpp_files = Vec::new();
 
@@ -130,6 +131,7 @@ fn main() {
             cc.file("src/vaapi_dmabuf_video_item.cpp");
             cc.file("src/iosurface_video_item.cpp");
             cc.file("src/host_cursor.cpp");
+            cc.file("src/round_corners.cpp");
             cc.file("src/keyboard_grab.cpp");
             for moc_cpp in &moc_cpp_files {
                 cc.file(moc_cpp);
@@ -175,6 +177,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/iosurface_video_item.cpp");
     println!("cargo:rerun-if-changed=src/host_cursor.h");
     println!("cargo:rerun-if-changed=src/host_cursor.cpp");
+    println!("cargo:rerun-if-changed=src/round_corners.h");
+    println!("cargo:rerun-if-changed=src/round_corners.cpp");
     println!("cargo:rerun-if-changed=src/keyboard_grab.cpp");
     println!("cargo:rerun-if-changed=src/video_helper.h");
     println!("cargo:rerun-if-changed=qml/main.qml");

@@ -669,6 +669,16 @@ pub fn run() {
     bridge::qobject::create_widgets_application();
     std::env::remove_var("LUNARIS_DESKTOP_FILE");
 
+    // An application's window asks for a window with an alpha channel (its
+    // round corners, RoundCorners); a whole screen keeps an opaque one, which
+    // the compositor need not blend.
+    let app_window = APP_ARGS.get().is_some_and(|a| {
+        a.app_id.is_some_and(|id| id > 0) || a.display_id.as_deref().is_some_and(|d| d.starts_with("window:"))
+    });
+    if app_window {
+        std::env::set_var("LUNARIS_APP_WINDOW", "1");
+    }
+
     // Register our custom QML video rendering item
     bridge::qobject::register_gpu_video_item_type();
     bridge::qobject::register_native_video_item_types();

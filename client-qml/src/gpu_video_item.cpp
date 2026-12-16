@@ -1,5 +1,6 @@
 #include "video_helper.h"
 #include "gpu_video_item.h"
+#include "round_corners.h"
 #include <QQuickWindow>
 #include "host_cursor.h"
 #include <QOpenGLContext>
@@ -734,6 +735,13 @@ extern "C" void deliver_cuda_frame(uint64_t cuda_ctx, uint64_t y_ptr, int y_stri
 extern "C" void register_gpu_video_item_type() {
     GpuVideoItem::registerTypes();
     HostCursor::registerTypes();
+    RoundCorners::registerTypes();
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    // An application's window: an alpha channel, so a macOS host's window
+    // can be drawn with its round corners (RoundCorners) in a transparent
+    // window. Before any window.
+    if (qEnvironmentVariableIsSet("LUNARIS_APP_WINDOW")) QQuickWindow::setDefaultAlphaBuffer(true);
+#endif
 }
 
 extern "C" bool cuda_gl_render_failed() {

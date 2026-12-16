@@ -2777,6 +2777,12 @@ fn handle_inbound_packet(
                 crate::apps::resize(&w, width, height, maximized);
             }
         }
+        InboundPacket::FullscreenWindow { id, on } => {
+            if let Some(w) = session_window_target(id, injector) {
+                info!("Window {w}: full screen {} (its viewer)", if on { "on" } else { "off" });
+                crate::apps::set_fullscreen(&w, on);
+            }
+        }
         InboundPacket::CloseWindow { id } => {
             match session_window_target(id.clone(), injector) {
                 Some(w) => {

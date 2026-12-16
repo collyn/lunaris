@@ -293,6 +293,11 @@ pub fn shown_for(window: &str, app_id: u32) {
 /// Client closes its own when it starts League of Legends), which its
 /// viewer asks for.
 pub fn window_closed(window: &str) {
+    // A macOS application keeps running with no window: started again
+    // (`open -a`, as a click on its Dock icon) it shows a new one at once.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let app = SHOWN_FOR.lock().unwrap().iter().find(|(w, _)| w == window).map(|(_, a)| *a);
     if let Some(app) = app {
         LAUNCHED.lock().unwrap().get_or_insert_with(Default::default).insert(app, std::time::Instant::now());
@@ -337,8 +342,11 @@ fn note_prompt(id: &str) {
     }
 }
 
-/// Not started again within this of the last start.
-const RELAUNCH_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// Not started again within this of the last start. On macOS a few
+/// seconds: `open -a` on a running application only asks it for a window
+/// (it gives none while it is still starting), never starts another copy.
+const RELAUNCH_AFTER: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(target_os = "macos") { 6 } else { 60 });
 
 /// Starts `app` for the user at the console (not when it was started in
 /// the last minute and shows no window yet: it is still starting).
@@ -531,6 +539,15 @@ fn hit_name(code: i64) -> &'static str {
 pub fn resize(display_id: &str, width: u32, height: u32, maximized: bool) {
     if let Some(h) = hwnd_of(display_id) {
         platform::resize(h, width.clamp(64, 16384), height.clamp(64, 16384), maximized);
+    }
+}
+
+/// The window goes full screen or back (the viewer's full-screen button).
+/// Only macOS has a full screen of its own for any window; elsewhere the
+/// viewer maximises it.
+pub fn set_fullscreen(display_id: &str, on: bool) {
+    if let Some(h) = hwnd_of(display_id) {
+        platform::set_fullscreen(h, on);
     }
 }
 
@@ -1014,6 +1031,8 @@ mod platform {
                 && (info.hwndMoveSize == h || GetAncestor(info.hwndMoveSize, GA_ROOT) == h)
         }
     }
+
+    pub fn set_fullscreen(_hwnd: isize, _on: bool) {}
 
     pub fn close(hwnd: isize) {
         unsafe {
@@ -1553,6 +1572,8 @@ mod platform {
         }
     }
 
+    pub fn set_fullscreen(_hwnd: isize, _on: bool) {}
+
     pub fn close(hwnd: isize) {
         kwin::close(hwnd);
     }
@@ -1733,24 +1754,26 @@ mod platform {
             .chain(dialogs.map(|w| super::OtherWindow { info: info_of(w), owner: w.parent.map(|p| format!("window:{p}")) }))
             .filter(|o| o.info.width >= 32 && o.info.height >= 32)
             .collect();
+        // Locked: the lock screen, shown in a session of the whole screen.
+        // In its own full screen (green button, the viewer's F11): this
+        // window, full screen in the viewer too.
         let (fullscreen, monitor) = match mac::screen_locked().then(super::primary_screen).flatten() {
             Some(m) => (true, Some(m)),
-            None => (false, None),
+            None => (main.state & state::FULLSCREEN != 0, None),
         };
         let maximized = main.state & state::MAXIMIZED != 0;
         let minimized = main.state & state::MINIMIZED != 0;
         Some(super::WindowState { title: main.title.clone(), fullscreen, maximized, minimized, monitor, others })
     }
 
-    /// The viewer's window was resized: the window takes its size, or the
-    /// screen's usable area with it.
+    /// The viewer's window was resized: the window takes its size;
+    /// maximised, the size of the viewer's maximised window (over the Dock
+    /// if it is taller than the usable area: no bars in the viewer).
     pub fn resize(hwnd: isize, width: u32, height: u32, maximized: bool) {
         let Some(w) = mac::window(hwnd) else { return };
         let is_max = w.state & state::MAXIMIZED != 0;
         if maximized {
-            if !is_max {
-                mac::set_state(hwnd, state::MAXIMIZED, true);
-            }
+            mac::zoom_to(hwnd, width, height);
             return;
         }
         if is_max {
@@ -1759,6 +1782,10 @@ mod platform {
         if is_max || (w.geometry.2, w.geometry.3) != (width, height) {
             mac::resize(hwnd, width, height);
         }
+    }
+
+    pub fn set_fullscreen(hwnd: isize, on: bool) {
+        mac::set_state(hwnd, state::FULLSCREEN, on);
     }
 
     pub fn close(hwnd: isize) {
@@ -1856,6 +1883,8 @@ mod platform {
     }
 
     pub fn resize(_hwnd: isize, _width: u32, _height: u32, _maximized: bool) {}
+
+    pub fn set_fullscreen(_hwnd: isize, _on: bool) {}
 
     pub fn close(_hwnd: isize) {}
 
