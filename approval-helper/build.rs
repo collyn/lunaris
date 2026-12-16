@@ -38,6 +38,7 @@ fn main() {
         "qml/ManageWindow.qml",
         "qml/Theme.qml",
         "qml/MonoMark.qml",
+        "qml/PermissionWindow.qml",
         "qml/qmldir",
         "qml/resources.qrc",
         "qml/icons/icon.png",

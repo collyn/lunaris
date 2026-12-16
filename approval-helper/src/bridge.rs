@@ -127,6 +127,13 @@ pub mod qobject {
         fn id_change(self: &ApprovalBridge, action: &QString, value: &QString) -> QString;
         #[qinvokable]
         fn copy_text(self: &ApprovalBridge, text: &QString);
+
+        // macOS: the permissions the agent lacks (JSON, permissions.rs) and
+        // System Settings opened at one of them (PermissionWindow.qml).
+        #[qinvokable]
+        fn permission_state(self: &ApprovalBridge) -> QString;
+        #[qinvokable]
+        fn open_permission_settings(self: &ApprovalBridge, which: &QString);
     }
 }
 
@@ -218,5 +225,11 @@ impl qobject::ApprovalBridge {
     }
     pub fn copy_text(&self, text: &QString) {
         qobject::manage_copy(text)
+    }
+    pub fn permission_state(&self) -> QString {
+        QString::from(&crate::permissions::state_json())
+    }
+    pub fn open_permission_settings(&self, which: &QString) {
+        crate::permissions::open_settings(&which.to_string())
     }
 }

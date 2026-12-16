@@ -39,6 +39,7 @@ mod media_hub;
 mod gnome_dock;
 #[cfg(target_os = "macos")]
 mod mac_apps;
+mod mac_permissions;
 mod input;
 pub mod lunadesk;
 pub mod pairing;
@@ -197,6 +198,12 @@ struct Args {
     /// Try to open each encoder at 1920x1080@60 and print which ones work, then exit
     #[arg(long)]
     probe_encoders: bool,
+
+    /// macOS: print what macOS lets this program do (Screen Recording,
+    /// Accessibility) as one line of JSON and exit; the running agent asks
+    /// a new process (mac_permissions.rs)
+    #[arg(long, hide = true)]
+    mac_permissions: bool,
 
     /// Accept direct connections (no server) and print the addresses and the
     /// access password (saved in the config, generated on first use)
@@ -422,6 +429,11 @@ where
 async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if args.probe_encoders {
         return probe_encoders();
+    }
+    if args.mac_permissions {
+        #[cfg(target_os = "macos")]
+        mac_permissions::print();
+        return Ok(());
     }
     let config_arg = if args.system {
         let path = system_config_path().ok_or("--system: there is no system service on this platform")?;
@@ -999,7 +1011,10 @@ pub async fn run_agent(
     // macOS: the privacy permissions the person here gives once; asking
     // lists this program (as it is signed) in System Settings.
     #[cfg(target_os = "macos")]
-    lunaris_media::macos_permissions::ask_missing();
+    {
+        lunaris_media::macos_permissions::ask_missing();
+        mac_permissions::watch();
+    }
     if crate::pairing::ensure_client_id(&mut config) {
         let id = config.client_unique_id.clone();
         warn!("The config had no computer id; using a new one: {}", id);

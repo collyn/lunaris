@@ -111,6 +111,12 @@ fn trim_when_idle() {
     }
 }
 
+/// How many watch now.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn count() -> usize {
+    lock(&VIEWERS).len()
+}
+
 /// A helper shows who is connected from now on; it gets who is there now.
 pub fn attach(sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
     let sink: Sink = Arc::from(sink);

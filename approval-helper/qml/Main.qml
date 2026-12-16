@@ -32,6 +32,10 @@ ApplicationWindow {
         onTriggered: if (bridge.takeManageRequest()) manage.open()
     }
 
+    // macOS: a window asking for the agent's privacy permissions while
+    // it lacks one (System Settings opened from it).
+    PermissionWindow { agentBridge: bridge }
+
     ApprovalDialog {
         id: dialog
         agentBridge: bridge

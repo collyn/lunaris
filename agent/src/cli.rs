@@ -342,9 +342,9 @@ pub fn update(config_path: &str, check: bool, json: bool) -> Res<()> {
 /// `lunaris-agent status --json`: what the tray's window shows, one line.
 pub fn status_json(config_path: &str) -> Res<()> {
     let config = std::path::Path::new(config_path).exists().then(|| crate::pairing::load_config(config_path).ok()).flatten();
-    let (running, connected, version) = match crate::status::read(config_path) {
-        Seen::Running(s) => (true, s.connected, Some(s.version)),
-        _ => (false, false, None),
+    let (running, connected, version, permissions) = match crate::status::read(config_path) {
+        Seen::Running(s) => (true, s.connected, Some(s.version), s.permissions),
+        _ => (false, false, None, None),
     };
     let out = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -360,6 +360,8 @@ pub fn status_json(config_path: &str) -> Res<()> {
         "through_lunadesk": config.as_ref().is_some_and(|c| (joined(c) || connected) && crate::lunadesk::authority(&crate::server_ws_url(&c.server_url)).is_some()),
         "name": config.as_ref().map(|c| c.name.clone()).filter(|n| !n.trim().is_empty()),
         "autostart": autostart_enabled(config_path),
+        // macOS: what macOS lets the running agent do (null elsewhere).
+        "permissions": permissions,
     });
     println!("{out}");
     Ok(())

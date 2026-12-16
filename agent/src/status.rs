@@ -28,6 +28,10 @@ pub struct Snapshot {
     pub connected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// macOS: what macOS lets the agent do (mac_permissions.rs), for the
+    /// tray helper's permission window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::mac_permissions::Granted>,
 }
 
 pub fn path_for(config_path: &str) -> PathBuf {
@@ -63,15 +67,17 @@ impl RunState {
             server_url: server_url.trim().to_string(),
             connected: false,
             last_error: None,
+            permissions: None,
         };
         let file = path.clone();
         let task = tokio::spawn(async move {
-            let mut written: Option<(bool, Option<String>)> = None;
+            let mut written: Option<(bool, Option<String>, Option<crate::mac_permissions::Granted>)> = None;
             let mut last_write = std::time::Instant::now();
             loop {
                 snapshot.connected = crate::CONNECTED_TO_SERVER.load(Ordering::SeqCst);
                 snapshot.last_error = crate::LAST_ERROR.lock().ok().and_then(|e| e.clone());
-                let now = (snapshot.connected, snapshot.last_error.clone());
+                snapshot.permissions = crate::mac_permissions::current();
+                let now = (snapshot.connected, snapshot.last_error.clone(), snapshot.permissions);
                 if written.as_ref() != Some(&now) || last_write.elapsed() >= HEARTBEAT {
                     snapshot.updated = now_s();
                     if let Ok(json) = serde_json::to_vec_pretty(&snapshot) {
@@ -152,6 +158,7 @@ mod tests {
             server_url: "wss://x".into(),
             connected: true,
             last_error: None,
+            permissions: None,
         }
     }
 

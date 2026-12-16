@@ -21,6 +21,7 @@
 mod bridge;
 mod helper;
 mod pending;
+mod permissions;
 mod tray;
 
 /// Started with `--join`: the "Join a server" window is shown at once, with
@@ -60,6 +61,93 @@ fn register_viewer() {
     if now.as_deref() != Some(VIEWER_ID) {
         let status = launch_services::set_default_handler("lunaris", VIEWER_ID);
         tracing::info!("lunaris:// links: {:?} -> {} (status {})", now, VIEWER_ID, status);
+    }
+}
+
+/// Whether the login start of the agent (its LaunchAgent, which runs
+/// `current`) should move to the agent beside this program (`own`), a
+/// Lunaris.app put in /Applications or ~/Applications (`home`): another
+/// Lunaris.app, older (`current_version`) or gone, still started at login
+/// after a newer one was installed elsewhere (2026-12-15: 0.11.0 in
+/// /Applications, the agent still the one of ~/Applications). Never for an
+/// app run from anywhere else (a build or test folder), nor between two of
+/// the same version (no going back and forth).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn login_start_moves(
+    own: &std::path::Path,
+    own_version: &str,
+    current: &std::path::Path,
+    current_version: Option<&str>,
+    home: &std::path::Path,
+) -> bool {
+    use std::path::Path;
+    if own == current {
+        return false;
+    }
+    // own: <dir>/Lunaris.app/Contents/MacOS/lunaris-agent
+    let installed = own
+        .ancestors()
+        .nth(4)
+        .is_some_and(|dir| dir == Path::new("/Applications") || dir == home.join("Applications"));
+    if !installed {
+        return false;
+    }
+    let parse = |v: &str| -> Option<Vec<u64>> { v.trim().split('.').map(|n| n.parse().ok()).collect() };
+    match current_version.and_then(parse) {
+        None => true,
+        Some(theirs) => parse(own_version).is_some_and(|ours| ours > theirs),
+    }
+}
+
+/// macOS: the agent's LaunchAgent (written when this computer joined a
+/// server) moves to this Lunaris.app's agent when it named an older one
+/// ([`login_start_moves`]): `lunaris-agent set autostart on` of this app
+/// writes both LaunchAgents for it and starts its agent in place of the old
+/// one. Nothing when the computer was never added (no LaunchAgent).
+#[cfg(target_os = "macos")]
+fn adopt_login_start() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let own = exe.with_file_name("lunaris-agent");
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
+    let plist = home.join("Library/LaunchAgents/com.lunaris.agent.plist");
+    if !plist.exists() || !own.exists() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "ProgramArguments.0", "raw", "-o", "-"])
+        .arg(&plist)
+        .output()
+    else {
+        return;
+    };
+    let current = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if !out.status.success() || current.as_os_str().is_empty() {
+        return;
+    }
+    // <app>/Contents/MacOS/lunaris-agent -> <app>/Contents/Info.plist
+    let current_version = current.parent().and_then(|m| m.parent()).and_then(|contents| {
+        let o = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+            .arg(contents.join("Info.plist"))
+            .output()
+            .ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    });
+    let current_version = if current.exists() { current_version } else { None };
+    if !login_start_moves(&own, env!("CARGO_PKG_VERSION"), &current, current_version.as_deref(), &home) {
+        return;
+    }
+    tracing::info!(
+        "The agent started at login was {} ({:?}): now this app's, {} ({})",
+        current.display(),
+        current_version,
+        own.display(),
+        env!("CARGO_PKG_VERSION")
+    );
+    match std::process::Command::new(&own).args(["set", "autostart", "on"]).output() {
+        Ok(o) if o.status.success() => tracing::info!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => tracing::warn!("lunaris-agent set autostart on: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => tracing::warn!("{}: {}", own.display(), e),
     }
 }
 
@@ -137,7 +225,10 @@ fn main() -> std::process::ExitCode {
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
     #[cfg(target_os = "macos")]
-    register_viewer();
+    {
+        register_viewer();
+        adopt_login_start();
+    }
     if !join && !approval_channel::agent_may_listen() {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");
         return std::process::ExitCode::SUCCESS;
@@ -171,7 +262,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::nested_viewer;
+    use super::{login_start_moves, nested_viewer};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -183,5 +274,30 @@ mod tests {
         // Not in an app bundle (a build folder, Linux, Windows): none.
         assert_eq!(nested_viewer(Path::new("/home/a/target/release/lunaris-approval-helper")), None);
         assert_eq!(nested_viewer(Path::new("lunaris-approval-helper")), None);
+    }
+
+    #[test]
+    fn the_agent_started_at_login_moves_to_a_newer_installed_app() {
+        let home = Path::new("/Users/a");
+        let system = Path::new("/Applications/Lunaris.app/Contents/MacOS/lunaris-agent");
+        let user = Path::new("/Users/a/Applications/Lunaris.app/Contents/MacOS/lunaris-agent");
+        // A newer app in /Applications takes it from an older one in ~/Applications.
+        assert!(login_start_moves(system, "0.11.0", user, Some("0.10.0"), home));
+        assert!(login_start_moves(system, "0.11.0", user, Some("0.8.12"), home));
+        // And the other way round.
+        assert!(login_start_moves(user, "0.11.0", system, Some("0.9.9"), home));
+        // The old one is gone, or its version unreadable: taken.
+        assert!(login_start_moves(system, "0.11.0", user, None, home));
+        // Already this one, the same version or older: left.
+        assert!(!login_start_moves(system, "0.11.0", system, Some("0.10.0"), home));
+        assert!(!login_start_moves(system, "0.11.0", user, Some("0.11.0"), home));
+        assert!(!login_start_moves(system, "0.11.0", user, Some("0.12.0"), home));
+        // 0.10 is newer than 0.9 (numbers, not text).
+        assert!(!login_start_moves(system, "0.9.9", user, Some("0.10.0"), home));
+        // An app run from a build or test folder never takes it.
+        let test = Path::new("/Users/a/lunaris-dev/ci/Lunaris.app/Contents/MacOS/lunaris-agent");
+        assert!(!login_start_moves(test, "0.11.0", system, Some("0.10.0"), home));
+        let bare = Path::new("/Applications/lunaris-agent");
+        assert!(!login_start_moves(bare, "0.11.0", user, Some("0.10.0"), home));
     }
 }
