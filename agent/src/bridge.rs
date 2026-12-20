@@ -2819,11 +2819,18 @@ fn handle_inbound_packet(
         InboundPacket::MouseMove {
             delta_x, delta_y, ..
         } => {
+            // In the stream's pixels: as many of the screen's when the
+            // stream is smaller than what is captured.
+            let (delta_x, delta_y) = lunaris_media::input::scale_relative(
+                injector.display().as_deref(),
+                delta_x as i32,
+                delta_y as i32,
+            );
             // A locked pointer: through the game mouse when it is plugged in
             // (game_mouse.rs: anti-cheats drop injected moves).
-            let through_game_mouse = crate::game_mouse::relative_move(delta_x as i32, delta_y as i32);
+            let through_game_mouse = crate::game_mouse::relative_move(delta_x, delta_y);
             if !through_game_mouse {
-                injector.move_mouse_relative(delta_x as i32, delta_y as i32);
+                injector.move_mouse_relative(delta_x, delta_y);
             }
         }
         InboundPacket::MouseButton { action, button } => {

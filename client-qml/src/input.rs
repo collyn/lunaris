@@ -398,6 +398,25 @@ pub fn set_picture_area(width: f64, height: f64) {
 
 /// The size moves are measured against: the picture's when known, else the
 /// window's.
+/// The stream's real size, as the host last said it (EncoderStatus); 0: not
+/// said yet, the size asked for at the start is used. The host often streams
+/// another size than asked for (a macOS host: its screen's or a window's;
+/// a window that is resized): scaled by the size asked for, a locked
+/// pointer's moves went that much too far or too short on the host, and the
+/// drawn pointer and the host's drifted apart.
+static STREAM_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_stream_size(size: Option<(u32, u32)>) {
+    let packed = size.map_or(0, |(w, h)| ((w as u64) << 32) | h as u64);
+    STREAM_SIZE.store(packed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn stream_size(asked: (u32, u32)) -> (u32, u32) {
+    let packed = STREAM_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+    let said = ((packed >> 32) as u32, (packed & 0xffff_ffff) as u32);
+    if said.0 > 0 && said.1 > 0 { said } else { asked }
+}
+
 fn move_area(window_width: i32, window_height: i32) -> (f64, f64) {
     let packed = PICTURE_AREA.load(std::sync::atomic::Ordering::Relaxed);
     if packed == 0 {
@@ -439,11 +458,12 @@ pub fn handle_mouse_move(
     } else {
         let speed = mouse_speed();
         let (area_w, area_h) = move_area(width, height);
+        let (stream_w, stream_h) = stream_size((senders.stream_width, senders.stream_height));
         let (scaled_rx, scaled_ry) = RELATIVE_SCALER.lock().unwrap().scale(
             rx,
             ry,
-            stream_factor(speed, senders.stream_width, area_w),
-            stream_factor(speed, senders.stream_height, area_h),
+            stream_factor(speed, stream_w, area_w),
+            stream_factor(speed, stream_h, area_h),
         );
         if scaled_rx == 0 && scaled_ry == 0 {
             // Less than a pixel of the stream so far: kept for the next move.
@@ -602,6 +622,20 @@ mod tests {
             assert_eq!(move_area(1280, 720), (1280.0, 720.0), "{w} {h}");
         }
         assert_eq!(stream_factor(1.0, 0, 1280.0), 1.0, "no stream size yet");
+    }
+
+    /// Asked for 3840x2160, a macOS host streams its 1920x1080 screen: the
+    /// moves are scaled by what it streams, not twice as far.
+    #[test]
+    fn a_locked_pointer_is_scaled_by_the_size_the_host_streams() {
+        use super::{set_stream_size, stream_size};
+        set_stream_size(None);
+        assert_eq!(stream_size((3840, 2160)), (3840, 2160), "not said yet: the size asked for");
+        set_stream_size(Some((1920, 1080)));
+        assert_eq!(stream_size((3840, 2160)), (1920, 1080));
+        set_stream_size(Some((0, 1080)));
+        assert_eq!(stream_size((3840, 2160)), (3840, 2160), "nonsense: the size asked for");
+        set_stream_size(None);
     }
 
     #[test]

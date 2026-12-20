@@ -4120,6 +4120,8 @@ async fn run_webrtc_client_task(
         stream_width: width,
         stream_height: height,
     };
+    // A new connection: its host says its own size.
+    super::input::set_stream_size(None);
     *input_senders.lock().unwrap() = Some(senders);
 
     // Setup data channel callbacks
@@ -4495,6 +4497,7 @@ async fn run_webrtc_client_task(
                         // the decoded frames (decoder::shown_size).
                         crate::decoder::set_host_picture_size(width.zip(height));
                         if let Some(size) = width.zip(height) {
+                            super::input::set_stream_size(Some(size));
                             *PENDING_VIDEO_SIZE.lock().unwrap() = Some(size);
                         }
                         let host_os = host_os.unwrap_or_default().to_ascii_lowercase();
