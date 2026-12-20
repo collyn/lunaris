@@ -245,7 +245,7 @@ fn checked_build(build: common::AgentBuild) -> Option<common::AgentBuild> {
     // Only the values this server knows (shown on the computer's page).
     let game_mouse = build
         .game_mouse
-        .filter(|g| [common::GAME_MOUSE_USBIP, common::GAME_MOUSE_NONE].contains(&g.as_str()));
+        .filter(|g| [common::GAME_MOUSE_USBIP, common::GAME_MOUSE_NONE, common::GAME_MOUSE_INSTALLABLE].contains(&g.as_str()));
     (version_ok && os_ok).then(|| common::AgentBuild {
         install: if install_ok { build.install } else { common::INSTALL_MANUAL.to_string() },
         game_mouse,

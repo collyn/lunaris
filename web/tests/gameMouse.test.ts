@@ -2,7 +2,7 @@
 // Run: npm run test:game-mouse   (node --test, no packages needed)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { USBIP_WIN2_RELEASES, gameMouseInfo, gameMouseKey, gameMousePacket } from '../src/gameMouse.ts';
+import { USBIP_WIN2_RELEASES, gameMouseInfo, gameMouseInstallable, gameMouseKey, gameMousePacket, gameMouseReady } from '../src/gameMouse.ts';
 
 const windows = (game_mouse?: string) => ({ version: '0.7.8', os: 'windows', install: 'windows', game_mouse });
 
@@ -24,6 +24,16 @@ test('without it the row says how to get it', () => {
   assert.equal(info?.value, 'Not installed');
   assert.match(info?.note ?? '', /restart its agent/);
   assert.deepEqual(info?.link, { href: USBIP_WIN2_RELEASES, label: 'Download usbip-win2' });
+});
+
+test('when Lunaris there carries the driver, an administrator installs it from here', () => {
+  const info = gameMouseInfo(windows('installable'));
+  assert.equal(info?.value, 'Not installed');
+  assert.equal(info?.install, true);
+  assert.equal(info?.link, undefined);
+  assert.equal(gameMouseInstallable('installable'), true);
+  assert.equal(gameMouseReady('installable'), false);
+  assert.equal(gameMouseReady('usbip'), true);
 });
 
 test('an older agent does not say: it is to be updated', () => {

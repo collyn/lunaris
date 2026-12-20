@@ -32,6 +32,8 @@ mod attach;
 mod cli;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod pointer_speed;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub mod install;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -52,13 +54,20 @@ static RELATIVE: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 /// What the agent's computer offers, for the server's page of the computer
-/// (`AgentBuild::game_mouse`): `"usbip"` with usbip-win2 installed, `"none"`
-/// without; `None` where no game mouse is needed (Linux: uinput is a
-/// device already).
+/// (`AgentBuild::game_mouse`): `"usbip"` with usbip-win2 installed,
+/// `"installable"` without it when the server may install the setup beside
+/// the agent (install.rs), `"none"` otherwise; `None` where no game mouse
+/// is needed (Linux: uinput is a device already).
 pub fn availability() -> Option<&'static str> {
     #[cfg(target_os = "windows")]
     {
-        Some(if attach::usbip_exe().is_some() { common::GAME_MOUSE_USBIP } else { common::GAME_MOUSE_NONE })
+        Some(if attach::usbip_exe().is_some() {
+            common::GAME_MOUSE_USBIP
+        } else if install::offered() {
+            common::GAME_MOUSE_INSTALLABLE
+        } else {
+            common::GAME_MOUSE_NONE
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -95,6 +104,15 @@ pub fn set_wanted(on: bool) {
     }
 }
 
+/// Plugs the mouse in again if it is wanted (usbip-win2 was just installed).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn replug() {
+    #[cfg(target_os = "windows")]
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(plugging::reconcile());
+    }
+}
+
 /// Plugs the mouse in or out to match `WANTED`, one change at a time.
 #[cfg(target_os = "windows")]
 mod plugging {
@@ -116,8 +134,8 @@ mod plugging {
         let Some(exe) = attach::usbip_exe() else {
             if wanted {
                 log::info!(
-                    "Game mouse: usbip-win2 is not installed. Install it from \
-                     https://github.com/vadimgrn/usbip-win2/releases and restart the agent"
+                    "Game mouse: usbip-win2 is not installed. Install it from the viewer's \
+                     game mouse switch, Lunaris's installer or https://github.com/vadimgrn/usbip-win2/releases"
                 );
             }
             return;

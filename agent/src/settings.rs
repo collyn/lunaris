@@ -226,6 +226,13 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
             let apps = crate::apps::apps_msg(*suggestions);
             return AgentMessage::SettingsAnswer { request_id, settings: None, apps: Some(apps), password: None, error: None, code: None };
         }
+        SettingsRequest::InstallGameMouse => {
+            // A setup that runs for a while: this runs off the agent's loop.
+            return match crate::game_mouse::install::install(requester.unwrap_or("someone")) {
+                Ok(()) => AgentMessage::SettingsAnswer { request_id, settings: None, apps: None, password: None, error: None, code: None },
+                Err(refusal) => answer(None, None, Some(refusal)),
+            };
+        }
         SettingsRequest::SetApps { apps } => {
             let who = requester.unwrap_or("someone");
             return match crate::apps::save(apps.clone()) {
@@ -264,7 +271,7 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
         }
         SettingsRequest::Change { change } => apply_change(&mut config, change, channel),
         SettingsRequest::NewPassword { password } => apply_password(&mut config, password.as_ref(), channel),
-        SettingsRequest::Apps { .. } | SettingsRequest::SetApps { .. } => unreachable!("answered above"),
+        SettingsRequest::Apps { .. } | SettingsRequest::SetApps { .. } | SettingsRequest::InstallGameMouse => unreachable!("answered above"),
     };
     if let Err(refusal) = changed {
         info!("Settings: {:?} asked for by {} through {}: refused ({})", request, who, channel.via, refusal.1);

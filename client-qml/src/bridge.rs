@@ -205,9 +205,12 @@ pub static PENDING_HOST_CURSOR: std::sync::Mutex<Option<PendingHostCursor>> =
     std::sync::Mutex::new(None);
 
 pub static PENDING_HOST_OS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// The host's game mouse as its capabilities said ("usbip", "none"; empty:
-/// not said), for `game_mouse_updated`.
+/// The host's game mouse as its capabilities said ("usbip", "installable",
+/// "none"; empty: not said), for `game_mouse_updated`.
 pub static PENDING_GAME_MOUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The server's answer to `install_game_mouse`: empty when its driver is
+/// installed, else why not; for `game_mouse_install_done`.
+pub static PENDING_GAME_MOUSE_INSTALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Debug, Clone)]
 pub struct PendingHostInfo {
@@ -758,11 +761,17 @@ pub mod qobject {
         #[qsignal]
         fn host_os_updated(self: Pin<&mut StreamBridge>, host_os: QString);
 
-        /// The remote computer's game mouse: "usbip" (ready), "none"
-        /// (usbip-win2 is not installed there), "" (not said: an older
-        /// server and agent, or a computer that needs none).
+        /// The remote computer's game mouse: "usbip" (ready), "installable"
+        /// (its driver is not installed there, but an administrator can
+        /// install it: `install_game_mouse`), "none" (usbip-win2 is not
+        /// installed there), "" (not said: an older server and agent, or a
+        /// computer that needs none).
         #[qsignal]
         fn game_mouse_updated(self: Pin<&mut StreamBridge>, availability: QString);
+
+        /// The end of `install_game_mouse`: `error` empty when it is installed.
+        #[qsignal]
+        fn game_mouse_install_done(self: Pin<&mut StreamBridge>, error: QString);
 
         #[qsignal]
         fn host_info_updated(self: Pin<&mut StreamBridge>, gpu_info: QString, host_os: QString);
@@ -872,6 +881,12 @@ pub mod qobject {
         /// while it is on.
         #[qinvokable]
         fn send_game_mouse(self: Pin<&mut StreamBridge>, on: bool);
+
+        /// Asks the server to install the game mouse's driver on the
+        /// computer shown (administrators; it takes about a minute). False
+        /// when no session is connected; else `game_mouse_install_done`.
+        #[qinvokable]
+        fn install_game_mouse(self: Pin<&mut StreamBridge>) -> bool;
 
         /// The id of the computer shown ("" before a stream), for what is
         /// kept per computer (ViewPrefs.gameMouseHosts).
@@ -1335,6 +1350,10 @@ impl qobject::StreamBridge {
         }
     }
 
+    pub fn install_game_mouse(self: Pin<&mut Self>) -> bool {
+        crate::chat::send_about_host(|target_id| common::SignalingMessage::InstallGameMouse { target_id })
+    }
+
     pub fn current_host_id(&self) -> cxx_qt_lib::QString {
         // Started from the command line, the configuration becomes the
         // active one only when the stream starts: the arguments name the
@@ -1649,6 +1668,11 @@ impl qobject::StreamBridge {
         if let Some(game_mouse) = game_mouse {
             self.as_mut()
                 .game_mouse_updated(cxx_qt_lib::QString::from(&game_mouse));
+        }
+        let installed = { PENDING_GAME_MOUSE_INSTALL.lock().unwrap().take() };
+        if let Some(error) = installed {
+            self.as_mut()
+                .game_mouse_install_done(cxx_qt_lib::QString::from(&error));
         }
 
         let host_info = { PENDING_HOST_INFO.lock().unwrap().take() };
@@ -4705,6 +4729,12 @@ async fn run_webrtc_client_task(
                     }
                     SignalingMessage::ChatMessage { id, text, file, from, from_host, sent_at, .. } => {
                         crate::chat::received(id, text, file, from, from_host, sent_at);
+                    }
+                    SignalingMessage::GameMouseInstalled { error, .. } => {
+                        if error.is_none() {
+                            *PENDING_GAME_MOUSE.lock().unwrap() = Some(common::GAME_MOUSE_USBIP.to_string());
+                        }
+                        *PENDING_GAME_MOUSE_INSTALL.lock().unwrap() = Some(error.unwrap_or_default());
                     }
                     SignalingMessage::EndSession { .. } => {
                         println!("Stream session ended by remote host.");

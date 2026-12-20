@@ -464,6 +464,7 @@ pub(crate) async fn run_server(
         .route("/api/admin/hosts/{id}/update", post(host_update::update))
         .route("/api/hosts/{id}/wake", post(wake::wake))
         .route("/api/hosts/{id}/restart", post(host_restart::restart))
+        .route("/api/admin/hosts/{id}/game-mouse", post(host_settings::post_game_mouse))
         .route("/api/hosts/{id}/invites", get(invites::list).post(invites::create))
         .route("/api/invites/{id}", delete(invites::revoke))
         .route("/api/invites/redeem", post(invites::redeem))

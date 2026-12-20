@@ -25,8 +25,16 @@
 ; The optional component "Approval helper" (lunaris-approval-helper.exe, Qt)
 ; lets the person at the computer accept connections made without the
 ; password.
+;
+; With /DUSBIP_SETUP=<path of usbip-win2's installer> (CI fetches it, pinned
+; by its SHA-256: .github/workflows/release.yml), the optional component
+; "Game mouse driver" installs usbip-win2: the agent plugs its game mouse in
+; with it (agent/src/game_mouse/). Its setup also goes beside a sharing
+; agent (drivers\), so the server's administrators can install it later
+; from the web or the viewer.
 
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -40,6 +48,8 @@
 !define CLIENT  "lunaris-client.exe"
 !define UNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 !define OLD_CLIENT_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lunaris Client"
+; usbip-win2's uninstall key (its Inno Setup AppId; agent/src/game_mouse/attach.rs).
+!define USBIP_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
 Name "${TITLE}"
 ; One LZMA stream over all files: about a third smaller than the default.
@@ -326,6 +336,16 @@ SectionEnd
 ; (installed and started below, in "-Service and records").
 Section "Share this computer (Lunaris Agent service)" SecShare
   StrCpy $ShareChosen 1
+!ifdef USBIP_SETUP
+  ; The game mouse's driver setup, beside the agent: the server's
+  ; administrators can install it later from the web or the viewer
+  ; (agent/src/game_mouse/install.rs checks it by its SHA-256).
+  SetOutPath "$INSTDIR\drivers"
+  File "/oname=usbip-win2-setup.exe" "${USBIP_SETUP}"
+  SetOutPath "$INSTDIR\licenses"
+  File "/oname=usbip-win2-LICENSE.txt" "${USBIP_LICENSE}"
+  SetOutPath "$INSTDIR"
+!endif
   ; Let peers reach the agent directly (WebRTC P2P / WebTransport).
   nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" enable=yes'
 SectionEnd
@@ -347,6 +367,40 @@ Section "Approval helper (accept connections on this screen)" SecHelper
   ; join code (removed with the other shortcuts on uninstall).
   CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\lunaris-approval-helper.exe" "--join"
 SectionEnd
+
+; The game mouse's driver: usbip-win2 (BSD-2-Clause, Vadym Hrynchyshyn,
+; https://github.com/vadimgrn/usbip-win2; Microsoft-signed drivers), a USB/IP
+; client for Windows. The agent serves a USB mouse on the loopback address
+; and plugs it in with it: games with a kernel anti-cheat (Riot Vanguard)
+; drop injected mouse moves but take a USB mouse's. Installed with its own
+; silent setup, kept when it is there already (any version: its owner's), and
+; left on uninstall (it is listed in Apps on its own). Not ticked in a silent
+; install; the agent can install it later on the server's request.
+!ifdef USBIP_SETUP
+!ifndef USBIP_LICENSE
+  !error "USBIP_SETUP needs USBIP_LICENSE (usbip-win2's LICENSE.txt)"
+!endif
+Section "Game mouse driver (usbip-win2)" SecGameMouse
+  SetRegView 64
+  ReadRegStr $0 HKLM "${USBIP_UNINST}" "DisplayVersion"
+  SetRegView 32
+  ${If} $0 != ""
+    DetailPrint "usbip-win2 $0 is installed already"
+  ${Else}
+    ; Its setup, also kept beside the agent (the "Share" section puts it
+    ; there; this one may be ticked alone).
+    SetOutPath "$INSTDIR\drivers"
+    File "/oname=usbip-win2-setup.exe" "${USBIP_SETUP}"
+    SetOutPath "$INSTDIR\licenses"
+    File "/oname=usbip-win2-LICENSE.txt" "${USBIP_LICENSE}"
+    SetOutPath "$INSTDIR"
+    DetailPrint "Installing usbip-win2 (the game mouse's driver)"
+    ; It asks for a restart; the mouse plugs in without one.
+    ExecWait '"$INSTDIR\drivers\usbip-win2-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-' $1
+    DetailPrint "usbip-win2 setup ended with $1"
+  ${EndIf}
+SectionEnd
+!endif
 
 Section "-Service and records"
   ; Record what was installed so the uninstaller removes exactly that.
@@ -469,6 +523,9 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecViewer} "The window of a remote computer, opened from the Lunaris server's web page (lunaris:// links)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecShare} "Share this computer: the agent runs as the Lunaris Agent Windows service and is managed from the server's web page."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "With sharing: a tray program that asks the person at this computer before anyone connects without the password, and shows the chat."
+!ifdef USBIP_SETUP
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecGameMouse} "With sharing: usbip-win2, the driver of the agent's game mouse, for games whose anti-cheat ignores injected mouse moves (League of Legends). Not installed when it is there already."
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; What is ticked at first: the viewer always; sharing and its tray when the
@@ -484,7 +541,17 @@ Function ChooseDefaults
   IfSilent cd_share
     SectionSetFlags ${SecShare} 0
     SectionSetFlags ${SecHelper} 0
+!ifdef USBIP_SETUP
+    SectionSetFlags ${SecGameMouse} 0
+!endif
   cd_share:
+!ifdef USBIP_SETUP
+  ; A silent install (the server's one-line install, the agent's own update)
+  ; adds no driver unasked: the person installs it from here or the
+  ; computer's page.
+  IfSilent 0 +2
+    SectionSetFlags ${SecGameMouse} 0
+!endif
 FunctionEnd
 
 Section "Uninstall"

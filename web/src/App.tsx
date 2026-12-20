@@ -44,7 +44,7 @@ import AgentUpdateDialog from './components/AgentUpdateDialog';
 import ConnectionCheckDialog from './components/ConnectionCheckDialog';
 import { agentAnswersCheck } from './connectionCheck';
 import { agentUpdateState, installKindLabel, type AgentBuild } from './agentUpdate';
-import { gameMouseInfo } from './gameMouse';
+import { gameMouseInfo, installGameMouse } from './gameMouse';
 import { parseInstallFetch, type InstallFetch } from './installCommand';
 import { watchForNewBuild } from './freshPage';
 import { type AppChoice, type OpenWindowChoice } from './hostApps';
@@ -333,6 +333,9 @@ function AddHostShell({ asForm, className, onSubmit, children }: { asForm: boole
 
 function App() {
   const [token, setToken] = useState<string | null>(localStorage.getItem('lunaris_token'));
+  // The computer whose game mouse driver is being installed, and the result.
+  const [gameMouseInstalling, setGameMouseInstalling] = useState<string | null>(null);
+  const [gameMouseNote, setGameMouseNote] = useState<string | null>(null);
   const [username, setUsername] = useState<string | null>(localStorage.getItem('lunaris_username'));
 
   // Auto-launch keys that only the removed sign-in links wrote: drop any
@@ -858,7 +861,23 @@ function App() {
   // What the settings dialog shows about its computer, as the list has it now.
   const settingsHostNow = settingsHost ? hosts.find(h => h.id === settingsHost.id) || settingsHost : null;
   const settingsGameMouse = settingsHostNow && !settingsHostNow.gateway ? gameMouseInfo(settingsHostNow.agent) : null;
-  const settingsHostInfo: { label: string; value: string; note?: string; link?: { href: string; label: string } }[] = settingsHostNow ? [
+  // Installing the game mouse's driver there (administrators): the computer
+  // installing it now, and what came of it.
+  const installHostGameMouse = async (host: Host) => {
+    if (!token || gameMouseInstalling) return;
+    if (!window.confirm(t('Install the game mouse driver (usbip-win2) on %1? It takes about a minute.', host.name))) return;
+    setGameMouseInstalling(host.id);
+    setGameMouseNote(null);
+    const error = await installGameMouse(`${getBackendProtocol().http}//${getBackendHost()}`, token, host.id);
+    setGameMouseInstalling(null);
+    if (error) {
+      setGameMouseNote(t(error));
+      return;
+    }
+    setGameMouseNote(t('Game mouse driver installed.'));
+    setHosts((current) => current.map((h) => (h.id === host.id && h.agent ? { ...h, agent: { ...h.agent, game_mouse: 'usbip' } } : h)));
+  };
+  const settingsHostInfo: { label: string; value: string; note?: string; link?: { href: string; label: string }; action?: { label: string; run: () => void; disabled?: boolean } }[] = settingsHostNow ? [
     { label: t('Name'), value: settingsHostNow.name },
     ...(settingsHostNow.agent_name ? [{ label: t('Name it reports'), value: settingsHostNow.agent_name }] : []),
     { label: t('Status'), value: t(settingsHostNow.status) },
@@ -871,8 +890,13 @@ function App() {
     ...(settingsGameMouse ? [{
       label: t('Game mouse'),
       value: t(settingsGameMouse.value),
-      note: t(settingsGameMouse.note),
+      note: gameMouseNote && settingsGameMouse.install ? gameMouseNote : t(settingsGameMouse.note),
       link: settingsGameMouse.link ? { href: settingsGameMouse.link.href, label: t(settingsGameMouse.link.label) } : undefined,
+      action: settingsGameMouse.install && userRole === 'admin' && settingsHostNow.status !== 'Offline' ? {
+        label: gameMouseInstalling === settingsHostNow.id ? t('Installing…') : t('Install driver'),
+        disabled: gameMouseInstalling !== null,
+        run: () => void installHostGameMouse(settingsHostNow),
+      } : undefined,
     }] : []),
   ] : [];
 

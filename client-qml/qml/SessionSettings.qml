@@ -28,6 +28,7 @@ Popup {
     // and what it said of it: "usbip", "none", "" (main.qml).
     property bool gameMouseOffered: false
     property string gameMouseAvailability: ""
+    property bool gameMouseInstalling: false
 
     signal statsToggled(bool on)
     signal gameMouseToggled(bool on)
@@ -224,10 +225,12 @@ Popup {
                 title: I18n.t("Game mouse")
                 hint: panel.gameMouseAvailability === "none"
                     ? I18n.t("Needs usbip-win2 on the remote computer: install it there and restart its agent.")
+                    : panel.gameMouseAvailability === "installable"
+                    ? I18n.t("Its driver (usbip-win2) is not installed there yet. Lunaris carries it: an administrator of the server can install it from here (Install driver), it takes about a minute.")
                     : I18n.t("A USB mouse the remote computer plugs in, for games with an anti-cheat (League of Legends, Valorant) that ignore the remote mouse. When on, clicking the picture locks the pointer; hold Esc to let it go. Needs usbip-win2 on that Windows computer.")
                 Toggle {
                     objectName: "gameMouseToggle"
-                    enabled: panel.gameMouseAvailability !== "none"
+                    enabled: panel.gameMouseAvailability !== "none" && panel.gameMouseAvailability !== "installable"
                     opacity: enabled ? 1 : 0.5
                     checked: panel.gameMouseOn
                     onToggled: panel.gameMouseToggled(checked)
@@ -238,8 +241,16 @@ Popup {
                 visible: panel.gameMouseOffered
                 title: I18n.t("Status")
                 hint: panel.gameMouseAvailability === "usbip" ? I18n.t("Ready (usbip-win2)")
-                    : panel.gameMouseAvailability === "none" ? I18n.t("Not installed")
+                    : panel.gameMouseAvailability === "none" || panel.gameMouseAvailability === "installable" ? I18n.t("Not installed")
                     : I18n.t("Not known (the server or the agent is older)")
+                SecondaryButton {
+                    objectName: "gameMouseInstall"
+                    visible: panel.gameMouseAvailability === "installable"
+                    enabled: !panel.gameMouseInstalling
+                    text: panel.gameMouseInstalling ? I18n.t("Installing…") : I18n.t("Install driver")
+                    // On: the viewer asks for its driver first (main.qml setGameMouse).
+                    onClicked: panel.gameMouseToggled(true)
+                }
                 SecondaryButton {
                     objectName: "gameMouseDownload"
                     visible: panel.gameMouseAvailability === "none"

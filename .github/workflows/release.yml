@@ -561,7 +561,20 @@ jobs:
           Compress-Archive -Path lunaris-agent-zip/* -DestinationPath lunaris-agent-windows.zip
 
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          makensis /DVERSION=$version scripts/packaging/agent-installer.nsi
+          # usbip-win2 (BSD-2-Clause), the game mouse's driver: an optional
+          # component of the installer (scripts/packaging/agent-installer.nsi).
+          # Pinned: the release the game mouse was tested with, by its SHA-256
+          # (the agent checks the same hash before it runs the setup:
+          # agent/src/game_mouse/install.rs SETUP_SHA256; change both).
+          $usbipVersion = "0.9.8.1"
+          $usbipSetup = "$env:RUNNER_TEMP\USBip-$usbipVersion-x64.exe"
+          $usbipLicense = "$env:RUNNER_TEMP\usbip-win2-LICENSE.txt"
+          Invoke-WebRequest -Uri "https://github.com/vadimgrn/usbip-win2/releases/download/v.$usbipVersion/USBip-$usbipVersion-x64.exe" -OutFile $usbipSetup
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/vadimgrn/usbip-win2/v.$usbipVersion/LICENSE.txt" -OutFile $usbipLicense
+          if ((Get-FileHash $usbipSetup -Algorithm SHA256).Hash -ne "38CAD6D4432B52D5BB9409D9AD03B72FDFFC4ADA4CD3A48FBECA1A2752A8518A") { throw "usbip-win2 setup: unexpected SHA-256" }
+          if ((Get-FileHash $usbipLicense -Algorithm SHA256).Hash -ne "723572B1487231EDCC3A2594DA30961C693DA7A0D7B676CA718FE3391920B8CA") { throw "usbip-win2 LICENSE: unexpected SHA-256" }
+
+          makensis /DVERSION=$version "/DUSBIP_SETUP=$usbipSetup" "/DUSBIP_LICENSE=$usbipLicense" scripts/packaging/agent-installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
         shell: pwsh
 

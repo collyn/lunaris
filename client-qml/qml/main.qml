@@ -86,15 +86,38 @@ ApplicationWindow {
     // `gameMouseActive` is what happens: the choice, on a Windows computer
     // that has the mouse (as the web client, src/gameMouse.ts).
     property bool gameMouseOn: false
-    // "usbip" (ready), "none" (usbip-win2 is not installed there), ""
-    // (not said: an older server and agent; the switch is then offered).
+    // "usbip" (ready), "installable" (its driver is not installed there but
+    // Lunaris carries it: an administrator installs it from here), "none"
+    // (usbip-win2 is not installed there), "" (not said: an older server and
+    // agent; the switch is then offered).
     property string gameMouseAvailability: ""
     readonly property bool gameMouseOffered: window.agentHostOs === "windows"
-    readonly property bool gameMouseReady: gameMouseOffered && gameMouseAvailability !== "none"
+    readonly property bool gameMouseInstallable: gameMouseOffered && gameMouseAvailability === "installable"
+    readonly property bool gameMouseReady: gameMouseOffered && gameMouseAvailability !== "none" && !gameMouseInstallable
     readonly property bool gameMouseActive: gameMouseOn && gameMouseReady
+    // Its driver is being installed there (installGameMouse).
+    property bool gameMouseInstalling: false
     // Why the switch does nothing, for its line in the menus ("" when it works).
-    readonly property string gameMouseWhy: gameMouseOffered && !gameMouseReady ? I18n.t("Needs usbip-win2") : ""
+    readonly property string gameMouseWhy: !gameMouseOffered || gameMouseReady ? ""
+        : gameMouseInstalling ? I18n.t("Installing its driver…")
+        : gameMouseInstallable ? I18n.t("Not installed: click to install its driver")
+        : I18n.t("Needs usbip-win2")
+    // Asks the server to install the game mouse's driver there (only an
+    // administrator's request is done); the mouse is turned on after it.
+    function installGameMouse() {
+        if (window.gameMouseInstalling) return;
+        if (!bridge.installGameMouse()) {
+            window.showToast(I18n.t("The game mouse driver could not be installed."));
+            return;
+        }
+        window.gameMouseInstalling = true;
+        window.showToast(I18n.t("Installing the game mouse driver there: about a minute. The session goes on meanwhile."));
+    }
     function setGameMouse(on) {
+        if (on && window.gameMouseInstallable) {
+            window.installGameMouse();
+            return;
+        }
         if (on && !window.gameMouseReady) {
             // Not a dead switch: it says what is missing.
             window.showToast(I18n.t("Needs usbip-win2 on the remote computer: install it there and restart its agent."));
@@ -654,6 +677,17 @@ ApplicationWindow {
 
         onGameMouseUpdated: (availability) => {
             window.gameMouseAvailability = String(availability)
+        }
+
+        onGameMouseInstallDone: (error) => {
+            window.gameMouseInstalling = false
+            if (error !== "") {
+                window.showToast(I18n.t(error))
+                return
+            }
+            window.gameMouseAvailability = "usbip"
+            window.showToast(I18n.t("Game mouse driver installed."))
+            window.setGameMouse(true)
         }
 
         onHostInfoUpdated: (gpuInfo, hostOs) => {
@@ -1585,6 +1619,7 @@ ApplicationWindow {
         vsyncSwitchable: window.vsyncSwitchable
         gameMouseOffered: window.gameMouseOffered
         gameMouseAvailability: window.gameMouseAvailability
+        gameMouseInstalling: window.gameMouseInstalling
         gameMouseOn: window.gameMouseActive
         onGameMouseToggled: (on) => window.setGameMouse(on)
         onStatsToggled: (on) => window.showStats = on

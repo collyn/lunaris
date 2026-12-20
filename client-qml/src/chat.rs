@@ -118,6 +118,16 @@ pub fn send(text: &str, file: Option<ChatFile>) -> bool {
     })
 }
 
+/// Sends another message about the connected computer (`make` gets its
+/// id) on the session's way to the server. False when no session is
+/// connected.
+pub fn send_about_host(make: impl FnOnce(String) -> SignalingMessage) -> bool {
+    with_state(|s| match s.link.as_ref() {
+        Some((host_id, outbox)) => outbox.send(ClientMessage::Signaling(make(host_id.clone()))).is_ok(),
+        None => false,
+    })
+}
+
 /// A line as the server passed it on.
 pub fn received(id: String, text: String, file: Option<ChatFile>, from: Option<String>, from_host: bool, sent_at: Option<i64>) {
     if id.is_empty() || (text.is_empty() && file.is_none()) {

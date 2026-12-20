@@ -60,10 +60,12 @@ type Props = {
   /** What is known about the computer (name, status, addresses), shown
    *  read-only first under "Remote computer". */
   /** In a session with a Windows computer: its game mouse (src/gameMouse.ts).
-   *  `available`: what its agent said ("usbip", "none", or nothing). */
-  gameMouse?: { available?: string; on: boolean; setOn: (on: boolean) => void };
-  /** Rows of "This computer"; a row may add a line under it and a link. */
-  hostInfo?: { label: string; value: string; note?: string; link?: { href: string; label: string } }[];
+   *  `available`: what its agent said ("usbip", "installable", "none", or
+   *  nothing); `install`: for administrators, installs its driver there. */
+  gameMouse?: { available?: string; on: boolean; setOn: (on: boolean) => void; install?: () => void; installing?: boolean };
+  /** Rows of "This computer"; a row may add a line under it, a link and a
+   *  button (`action`). */
+  hostInfo?: { label: string; value: string; note?: string; link?: { href: string; label: string }; action?: { label: string; run: () => void; disabled?: boolean } }[];
   values: StreamSettingsValues;
   onChange: <K extends keyof StreamSettingsValues>(key: K, value: StreamSettingsValues[K]) => void;
   onCancel: () => void;
@@ -468,6 +470,9 @@ export default function StreamSettingsDialog({
                             {item.link && (
                               <a className="ssd-info-link" href={item.link.href} target="_blank" rel="noopener noreferrer">{item.link.label}</a>
                             )}
+                            {item.action && (
+                              <button type="button" className="btn-secondary ssd-info-action" disabled={item.action.disabled} onClick={item.action.run}>{item.action.label}</button>
+                            )}
                           </dd>
                         </div>
                       ))}
@@ -526,10 +531,19 @@ export default function StreamSettingsDialog({
                       title={t('Game mouse')}
                       hint={gameMouse.available === 'usbip'
                         ? t('A USB mouse the remote computer plugs in, for games with an anti-cheat (League of Legends, Valorant) that ignore the remote mouse. When on, clicking the picture locks the pointer; hold Esc to let it go. Applies right away.')
+                        : gameMouse.available === 'installable'
+                          ? (gameMouse.install
+                            ? t('Its driver (usbip-win2) is not installed there yet. Lunaris carries it: install it from here, it takes about a minute.')
+                            : t('Its driver (usbip-win2) is not installed there yet: an administrator of the server can install it.'))
                         : gameMouse.available === 'none'
                           ? t('Needs usbip-win2 on the remote computer: install it there and restart its agent.')
                           : t('Needs agent 0.7.8 or newer on the remote computer.')}
                     >
+                      {gameMouse.available === 'installable' && gameMouse.install ? (
+                        <button type="button" className="btn-secondary" disabled={gameMouse.installing} onClick={gameMouse.install}>
+                          {gameMouse.installing ? t('Installing…') : t('Install driver')}
+                        </button>
+                      ) : (
                       <select
                         value={gameMouse.on && gameMouse.available === 'usbip' ? 'on' : 'off'}
                         aria-label={t('Game mouse')}
@@ -539,6 +553,7 @@ export default function StreamSettingsDialog({
                         <option value="off">{t('Off')}</option>
                         <option value="on">{t('On')}</option>
                       </select>
+                      )}
                     </Row>
                   )}
                 </div>

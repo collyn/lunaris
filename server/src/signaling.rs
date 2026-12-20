@@ -2097,6 +2097,30 @@ async fn handle_client_signaling(
                 }
             }
         }
+        SignalingMessage::InstallGameMouse { target_id } => {
+            // A setup that runs for a minute: the answer comes when it ends.
+            let state = state.clone();
+            let client_id = client_id.to_string();
+            let conn_id = conn_id.to_string();
+            tokio::spawn(async move {
+                let error = if !is_admin(&state, &client_id).await {
+                    Some("Only an administrator of the server can install the game mouse driver.".to_string())
+                } else {
+                    let username = sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = ?")
+                        .bind(&client_id)
+                        .fetch_optional(&state.db)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| client_id.clone());
+                    match crate::host_settings::install_game_mouse(&state, &target_id, &client_id, &username).await {
+                        Ok(()) => None,
+                        Err(response) => Some(crate::host_settings::error_text(response).await),
+                    }
+                };
+                state.send_to_conn(&conn_id, ServerToClientMessage::Signaling(SignalingMessage::GameMouseInstalled { target_id, error }));
+            });
+        }
         SignalingMessage::GetCapabilities { target_id } => {
             info!("GetCapabilities from client {} for host {} (conn: {})", client_id, target_id, conn_id);
             let agents = state.agents.read().unwrap();
@@ -2264,7 +2288,8 @@ fn addressed_host(sig: &SignalingMessage) -> Option<&str> {
         | SignalingMessage::EndSession { target_id }
         | SignalingMessage::GetAppList { target_id }
         | SignalingMessage::StopActiveStream { target_id }
-        | SignalingMessage::GetCapabilities { target_id } => Some(target_id),
+        | SignalingMessage::GetCapabilities { target_id }
+        | SignalingMessage::InstallGameMouse { target_id } => Some(target_id),
         _ => None,
     }
 }

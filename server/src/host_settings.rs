@@ -103,9 +103,25 @@ fn not_stored(response: impl IntoResponse) -> axum::response::Response {
     response
 }
 
+/// How long installing the game mouse's driver may take (a driver setup).
+#[cfg(not(test))]
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(330);
+#[cfg(test)]
+const INSTALL_TIMEOUT: Duration = Duration::from_millis(300);
+
 /// Asks the agent of `host_id` and waits for its answer; the error is the
 /// response that says why not.
 async fn ask(state: &Arc<SignalingState>, host_id: &str, request: SettingsRequest, requester: &str) -> Result<Answer, axum::response::Response> {
+    ask_within(state, host_id, request, requester, ANSWER_TIMEOUT).await
+}
+
+async fn ask_within(
+    state: &Arc<SignalingState>,
+    host_id: &str,
+    request: SettingsRequest,
+    requester: &str,
+    timeout: Duration,
+) -> Result<Answer, axum::response::Response> {
     let agent = state.agents.read().unwrap().get(host_id).cloned();
     let Some(agent) = agent else {
         return Err(refused(StatusCode::CONFLICT, "offline", OFFLINE));
@@ -120,7 +136,7 @@ async fn ask(state: &Arc<SignalingState>, host_id: &str, request: SettingsReques
     }
     let sent = agent.send(ServerToAgentMessage::Settings { request_id: request_id.clone(), request, requester: Some(requester.to_string()) });
     let answer = match sent {
-        Ok(()) => tokio::time::timeout(ANSWER_TIMEOUT, answer_rx).await,
+        Ok(()) => tokio::time::timeout(timeout, answer_rx).await,
         Err(()) => return Err(refused(StatusCode::CONFLICT, "offline", OFFLINE)),
     };
     let gone = || !state.agents.read().unwrap().contains_key(host_id);
@@ -368,6 +384,57 @@ pub async fn put_apps(
         serde_json::json!({ "applications": names, "done": response.status().is_success() }),
     );
     response
+}
+
+/// Installs the game mouse's driver (usbip-win2) on `host_id` from the
+/// setup beside its agent (agent/src/game_mouse/install.rs), for an
+/// administrator; recorded in the access log. The computer's game mouse is
+/// then ready (`GAME_MOUSE_USBIP`). The error is the response that says why
+/// not (its body: `error`, `code`).
+pub(crate) async fn install_game_mouse(state: &Arc<SignalingState>, host_id: &str, user_id: &str, username: &str) -> Result<(), axum::response::Response> {
+    if state.gateway.is_gateway(host_id) {
+        return Err(refused(StatusCode::CONFLICT, common::SETTINGS_INVALID, "The server gateway has no game mouse."));
+    }
+    let result = ask_within(state, host_id, SettingsRequest::InstallGameMouse, username, INSTALL_TIMEOUT).await;
+    if result.is_ok() {
+        // What the agent says next time it announces itself, now already.
+        if let Err(e) = sqlx::query("UPDATE hosts SET agent_game_mouse = ? WHERE id = ?")
+            .bind(common::GAME_MOUSE_USBIP)
+            .bind(host_id)
+            .execute(&state.db)
+            .await
+        {
+            tracing::warn!("The game mouse of {} could not be saved: {}", host_id, e);
+        }
+    }
+    state.audit.action(
+        user_id,
+        username,
+        crate::audit::kind::HOST_SETTINGS,
+        Some(host_id),
+        serde_json::json!({ "game_mouse_driver": "install", "done": result.is_ok() }),
+    );
+    result.map(|_| ())
+}
+
+/// POST /api/admin/hosts/{id}/game-mouse: installs the game mouse's driver
+/// there; answers `{"game_mouse": "usbip"}` once it is installed (it can
+/// take a minute).
+pub async fn post_game_mouse(admin: crate::auth::AdminUser, Path(host_id): Path<String>, State(state): State<Arc<SignalingState>>) -> axum::response::Response {
+    match install_game_mouse(&state, &host_id, &admin.user_id, &admin.username).await {
+        Ok(()) => Json(serde_json::json!({ "game_mouse": common::GAME_MOUSE_USBIP })).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// The text of an error response made here (for a viewer told over the
+/// signaling connection).
+pub(crate) async fn error_text(response: axum::response::Response) -> String {
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap_or_default();
+    serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "The game mouse driver could not be installed.".to_string())
 }
 
 #[cfg(test)]
@@ -637,5 +704,40 @@ mod tests {
         asking.abort();
         let _ = asking.await;
         assert!(state.host_settings.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn installing_the_game_mouse_driver_marks_the_computer_ready() {
+        let state = state().await;
+        sqlx::query("INSERT INTO hosts (id, name, status, agent_game_mouse) VALUES ('h1', 'Gaming PC', 'Online', 'installable')")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let to_agent = connect(&state, "h1");
+        let agent = agent_answers(&state, to_agent, "h1", |_| (None, None, None));
+        let (status, json, _) = body(post_game_mouse(admin(), Path("h1".into()), State(state.clone())).await).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["game_mouse"], "usbip");
+        let (request, _) = agent.await.unwrap();
+        assert_eq!(request, SettingsRequest::InstallGameMouse);
+        let saved: Option<String> = sqlx::query_scalar("SELECT agent_game_mouse FROM hosts WHERE id = 'h1'").fetch_one(&state.db).await.unwrap();
+        assert_eq!(saved.as_deref(), Some("usbip"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_install_says_why_and_changes_nothing() {
+        let state = state().await;
+        sqlx::query("INSERT INTO hosts (id, name, status, agent_game_mouse) VALUES ('h1', 'Gaming PC', 'Online', 'installable')")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let to_agent = connect(&state, "h1");
+        let agent = agent_answers(&state, to_agent, "h1", |_| (None, None, Some((common::SETTINGS_NOT_ALLOWED, "not here"))));
+        let response = install_game_mouse(&state, "h1", "admin", "admin").await.unwrap_err();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error_text(response).await, "not here");
+        agent.await.unwrap();
+        let saved: Option<String> = sqlx::query_scalar("SELECT agent_game_mouse FROM hosts WHERE id = 'h1'").fetch_one(&state.db).await.unwrap();
+        assert_eq!(saved.as_deref(), Some("installable"));
     }
 }

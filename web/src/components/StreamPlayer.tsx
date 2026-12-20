@@ -13,7 +13,7 @@ import { TouchGestures, type GestureActions, type TouchPoint } from '../touchGes
 import { accessRefusal } from '../accessRequest';
 import { PictureReader, PointerInPictureDrag, looksForPointerInPicture, SentPositions, buildTemplates, matchRegion, searchGroups, type Template } from '../pointerInPicture';
 import { relativeMovePacket, takeRelativeStep } from '../relativePointer';
-import { gameMousePacket, readGameMouseOn, saveGameMouseOn } from '../gameMouse';
+import { gameMouseInstallable, gameMousePacket, installGameMouse, readGameMouseOn, saveGameMouseOn } from '../gameMouse';
 import { CONNECT_TIMEOUT_MS, DISCONNECTED_GRACE_MS, HOST_GONE_MESSAGE, MAX_RECONNECTS, STABLE_AFTER_MS, reconnectDelay, signalingCloseLosesSession } from '../reconnect';
 import { RESTART_POLL_MS, hostOnline, restartStep, type RestartWait, type RestartWhat } from '../restartWait';
 import { SimpleToolbar } from './SimpleToolbar';
@@ -178,7 +178,8 @@ interface StreamPlayerProps {
   sourceId?: string;
   /** false: that source's connector has no files, so none are offered. */
   sourceFiles?: boolean;
-  /** A Windows computer's game mouse, as its agent said ("usbip", "none");
+  /** A Windows computer's game mouse, as its agent said ("usbip",
+   *  "installable", "none");
    *  undefined: not a Windows computer (src/gameMouse.ts). */
   gameMouse?: string;
   /** The computer is a Windows one (the game mouse setting is shown). */
@@ -256,7 +257,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   appId,
   sourceId,
   sourceFiles,
-  gameMouse,
+  gameMouse: gameMouseSaid,
   windowsHost,
   guest,
   isAdmin,
@@ -3427,6 +3428,30 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // The game mouse (src/gameMouse.ts): the viewer's choice for this
   // computer, sent to its agent when the stream starts and when it changes.
   const [gameMouseOn, setGameMouseOnState] = useState<boolean>(() => readGameMouseOn(hostId));
+  // Its driver, installed from this page (until the host list says so).
+  const [gameMouseInstalled, setGameMouseInstalled] = useState(false);
+  const [gameMouseInstalling, setGameMouseInstalling] = useState(false);
+  const gameMouse = gameMouseInstalled ? 'usbip' : gameMouseSaid;
+  /** Installs the game mouse's driver there (administrators), then turns it
+   *  on and locks the pointer. */
+  const askInstallGameMouse = async () => {
+    if (gameMouseInstalling) return;
+    if (!window.confirm(t('Install the game mouse driver (usbip-win2) on %1? It takes about a minute; the session goes on meanwhile.', hostName))) return;
+    setGameMouseInstalling(true);
+    addLog('Installing the game mouse driver on the computer');
+    const error = await installGameMouse(`${getBackendProtocol().http}//${getBackendHost()}`, token, hostId);
+    setGameMouseInstalling(false);
+    if (error) {
+      addLog(`Game mouse driver: ${error}`);
+      setRestartNote(t(error));
+      return;
+    }
+    addLog('Game mouse driver installed');
+    setGameMouseInstalled(true);
+    saveGameMouseOn(hostId, true);
+    setGameMouseOnState(true);
+    setRestartNote(t('Game mouse driver installed. Game mouse on: click the picture to lock the pointer.'));
+  };
   const gameMouseActive = gameMouseOn && gameMouse === 'usbip' && !sourceId;
   const gameMouseActiveRef = useRef(gameMouseActive);
   useEffect(() => { gameMouseActiveRef.current = gameMouseActive; }, [gameMouseActive]);
@@ -4696,7 +4721,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }}
           encoders={availableEncoders}
           viewer={viewerSettings}
-          gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn } : undefined}
+          gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn, install: isAdmin ? () => void askInstallGameMouse() : undefined, installing: gameMouseInstalling } : undefined}
           />
         )}
 
@@ -4844,6 +4869,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         <div className="share-drop-hint">{fileTransfer ? t('Drop to send to the remote computer (Downloads/Lunaris)') : t('File transfer is turned off in Settings')}</div>
       )}
       {shareToast && <div className="share-toast" role="status">{shareToast}</div>}
+      {restartNote && !shareToast && <div className="share-toast" role="status">{restartNote}</div>}
       {fileManager && (
         <FileManager
           hostId={hostId}
@@ -4894,7 +4920,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }}
           encoders={availableEncoders}
           viewer={viewerSettings}
-          gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn } : undefined}
+          gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn, install: isAdmin ? () => void askInstallGameMouse() : undefined, installing: gameMouseInstalling } : undefined}
         />
       )}
 
@@ -5010,12 +5036,17 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             localCursor={{ on: !hideLocalCursor, toggle: () => { const v = !hideLocalCursor; setHideLocalCursor(v); localStorage.setItem('lunaris_stream_hide_cursor', String(v)); } }}
             gameMouse={windowsHost && !sourceId ? {
               on: gameMouseActive,
-              available: gameMouse === 'usbip',
-              why: gameMouse === 'usbip' ? undefined : gameMouse === 'none' ? t('Needs usbip-win2') : t('Needs a newer agent'),
+              // Not there yet: an administrator installs its driver from here.
+              available: gameMouse === 'usbip' || (gameMouseInstallable(gameMouse) && !!isAdmin && !gameMouseInstalling),
+              why: gameMouse === 'usbip' ? undefined
+                : gameMouseInstalling ? t('Installing its driver…')
+                : gameMouseInstallable(gameMouse) ? (isAdmin ? t('Not installed: click to install its driver') : t('Not installed: an administrator can install it'))
+                : gameMouse === 'none' ? t('Needs usbip-win2') : t('Needs a newer agent'),
               // The game mouse moves only a locked pointer: turning it on
               // is for playing, so the pointer is locked at once (as in
               // the desktop app).
               toggle: () => {
+                if (gameMouseInstallable(gameMouse) && isAdmin) { void askInstallGameMouse(); return; }
                 const on = !gameMouseOn;
                 setGameMouseOn(on);
                 if (on && gameMouse === 'usbip' && !isPointerLocked) togglePointerLock();

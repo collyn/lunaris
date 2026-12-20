@@ -636,6 +636,11 @@ pub enum SettingsRequest {
     },
     /// The applications offered, all of them (they replace the list).
     SetApps { apps: Vec<AppConfigEntry> },
+    /// Install the game mouse's driver (usbip-win2) from the setup the
+    /// Windows installer put beside the agent; answered once it is
+    /// installed, without settings (`GAME_MOUSE_INSTALLABLE`). Allowed while
+    /// the server may update the agent there.
+    InstallGameMouse,
 }
 
 /// An application a computer offers on its own (each of its windows a
@@ -900,6 +905,19 @@ pub enum SignalingMessage {
     StopActiveStreamResponse {
         target_id: String,
         success: bool,
+        error: Option<String>,
+    },
+    /// From a viewer: install the game mouse's driver on `target_id`
+    /// (administrators; `SettingsRequest::InstallGameMouse`). Answered with
+    /// `GameMouseInstalled`.
+    InstallGameMouse {
+        target_id: String,
+    },
+    /// To that viewer: done (`error` None; the game mouse is then
+    /// `GAME_MOUSE_USBIP`) or why not.
+    GameMouseInstalled {
+        target_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     // Host Capabilities Query
@@ -1182,6 +1200,9 @@ pub const UPDATE_FAILED: &str = "failed";
 pub const GAME_MOUSE_USBIP: &str = "usbip";
 /// usbip-win2 is not installed: injected input only.
 pub const GAME_MOUSE_NONE: &str = "none";
+/// usbip-win2 is not installed, but the agent carries its setup and its
+/// server's administrators may install it (`SettingsRequest::InstallGameMouse`).
+pub const GAME_MOUSE_INSTALLABLE: &str = "installable";
 
 /// The .deb package (apt): `agent.sh --update` updates it.
 pub const INSTALL_DEB: &str = "deb";
