@@ -49,7 +49,7 @@ ApplicationWindow {
     property int packetsLost: 0
     property int queueLagEvents: 0
     property int maxQueueLag: 0
-    property string connectionType: "P2P (Direct)"
+    property string connectionType: "Direct"
     property string activeEncoderName: "Unknown"
     property string activeDisplayId: ""
     property string activeDisplayName: ""
@@ -1314,7 +1314,10 @@ ApplicationWindow {
 
         readonly property color good: "#4ade80"
         readonly property color warn: "#fb923c"
-        readonly property bool direct: window.connectionType === "P2P (Direct)"
+        // As the web client: LAN, Tailscale (green), the internet (yellow),
+        // a relay (orange).
+        readonly property color netColor: /^(LAN|Tailscale|Direct)$/.test(window.connectionType) ? good
+            : window.connectionType.indexOf("Relay") === 0 ? warn : "#facc15"
         // Rows: [label, value, colour ("" = normal), shown]
         // Ping: to the agent and back, plus from the agent to the computer
         // it shows and back when it shows another (the bridge adds them).
@@ -1325,7 +1328,7 @@ ApplicationWindow {
             ["Codec", window.activeCodec.toUpperCase(), "", true],
             [I18n.t("Encode"), window.encodeStatText(window.activeEncoderName, window.activeEncoderHw, window.agentGpuInfo), "", true],
             [I18n.t("Decode"), window.decodeStatText(window.activeDecodeBackend, window.decodeLatencyMs), "", true],
-            [I18n.t("Network"), statsOverlay.direct ? I18n.t("Direct") : window.connectionType, statsOverlay.direct ? statsOverlay.good : statsOverlay.warn, true],
+            [I18n.t("Network"), window.connectionType === "Direct" ? I18n.t("Direct") : window.connectionType, statsOverlay.netColor, true],
             [I18n.t("Packets lost"), String(window.packetsLost), statsOverlay.warn, window.packetsLost > 0],
             [I18n.t("Late frames"), String(window.queueLagEvents), statsOverlay.warn, window.queueLagEvents > 0],
             [I18n.t("Drawn by"), window.activePresentBackend, statsOverlay.warn, window.activePresentBackend.indexOf("CPU") !== -1],

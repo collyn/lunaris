@@ -1151,7 +1151,7 @@ impl qobject::StreamBridge {
             packets_lost: 0,
             queue_lag_events: 0,
             max_queue_lag: 0,
-            connection_type: "P2P (Direct)".to_string(),
+            connection_type: "Direct".to_string(),
         });
         // Load active config, if None, initialize from APP_ARGS
         let mut active_config_lock = ACTIVE_CONFIG.lock().unwrap();
@@ -2067,7 +2067,7 @@ use webrtc::peer_connection::{
     configure_rtcp_reports, configure_twcc_receiver_only, MediaEngine, PeerConnection,
     PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
     RTCIceConnectionState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
-    RTCSessionDescription, Registry, RTCIceCandidateType, RTCStatsReportEntry, StatsSelector,
+    RTCSessionDescription, Registry, StatsSelector,
 };
 use wtransport::{ClientConfig, Endpoint};
 
@@ -2392,7 +2392,7 @@ async fn connect_webtransport_input(
     // The selected candidate pair (0.17: `get_selected_candidate_pair`) is the
     // nominated pair of the stats report in 0.21.
     let stats = pc.get_stats(std::time::Instant::now(), StatsSelector::None).await;
-    let selected = stats.candidate_pairs().find(|pair| pair.nominated);
+    let selected = crate::connection_path::selected_pair(&stats);
     if let Some(pair) = selected {
         if let Some(RTCStatsReportEntry::RemoteCandidate(remote)) = stats.get(&pair.remote_candidate_id) {
             if remote.candidate_type != RTCIceCandidateType::Relay {
@@ -3693,7 +3693,7 @@ async fn handle_remote_track(
                                 packets_lost,
                                 queue_lag_events,
                                 max_queue_lag,
-                                connection_type: "P2P (Direct)".to_string(),
+                                connection_type: "Direct".to_string(),
                             });
                         }
                         
@@ -4661,45 +4661,12 @@ async fn run_webrtc_client_task(
                                         .get_stats(std::time::Instant::now(), StatsSelector::None)
                                         .await;
 
-                                    let mut conn_type = "P2P (Direct)".to_string();
-                                    let mut dynamic_ping = 0.0;
-                                    let mut selected_pair = None;
-
-                                    for pair_stats in stats.candidate_pairs() {
-                                        if pair_stats.nominated {
-                                            selected_pair = Some(pair_stats);
-                                            break;
-                                        }
-                                    }
-
-                                    if let Some(pair_stats) = selected_pair {
-                                        dynamic_ping = pair_stats.current_round_trip_time * 1000.0;
-
-                                        let local_cand = stats.get(&pair_stats.local_candidate_id);
-                                        let remote_cand = stats.get(&pair_stats.remote_candidate_id);
-
-                                        let is_local_relay = if let Some(
-                                            RTCStatsReportEntry::LocalCandidate(cand_stats),
-                                        ) = local_cand
-                                        {
-                                            cand_stats.candidate_type == RTCIceCandidateType::Relay
-                                        } else {
-                                            false
-                                        };
-
-                                        let is_remote_relay = if let Some(
-                                            RTCStatsReportEntry::RemoteCandidate(cand_stats),
-                                        ) = remote_cand
-                                        {
-                                            cand_stats.candidate_type == RTCIceCandidateType::Relay
-                                        } else {
-                                            false
-                                        };
-
-                                        if is_local_relay || is_remote_relay {
-                                            conn_type = "TURN Relay".to_string();
-                                        }
-                                    }
+                                    // The pair in use and how it travels, named as the
+                                    // web client names it (connection_path.rs).
+                                    let conn_type = crate::connection_path::connection_label(&stats)
+                                        .unwrap_or_else(|| "Direct".to_string());
+                                    let dynamic_ping = crate::connection_path::selected_pair(&stats)
+                                        .map_or(0.0, |pair| pair.current_round_trip_time * 1000.0);
 
                                     if let Some(ref mut s) = *STREAM_STATS.lock().unwrap() {
                                         // To the agent and back, plus from the agent to the

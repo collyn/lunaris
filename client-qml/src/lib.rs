@@ -22,6 +22,7 @@ pub mod session_info;
 pub mod share;
 pub mod stream_memory;
 pub mod app_icon;
+pub mod connection_path;
 pub mod single_instance;
 
 use bridge::{AppArgs, PendingDashboardEvent, APP_ARGS};
