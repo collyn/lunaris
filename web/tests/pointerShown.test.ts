@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  hostCursorImageNow,
   hostPointerInPicture,
   saysPointerAlwaysInPicture,
   showsHostCursor,
@@ -158,4 +159,20 @@ test('a late host_cursor message is stale; a new session is not', async () => {
   assert.equal(isStaleCursorSeq(10, 10), true);
   assert.equal(isStaleCursorSeq(50_000, 1), false);
   assert.equal(isStaleCursorSeq(10, undefined), false);
+});
+
+test('the drawn host cursor takes the last picture received when it has none of its own', () => {
+  const pic = { name: 'arrow picture' };
+  const newer = { name: 'beam picture' };
+  // A message with a picture: that one.
+  assert.equal(hostCursorImageNow(newer, null, 'ibeam', pic), newer);
+  // None drawn yet (it came while the page predicted the pointer): the last one.
+  assert.equal(hostCursorImageNow(null, null, 'arrow', pic), pic);
+  assert.equal(hostCursorImageNow(null, { native: false, kind: 'arrow' }, 'arrow', pic), pic);
+  // Another shape drawn: the last one received.
+  assert.equal(hostCursorImageNow(null, { native: true, kind: 'ibeam' }, 'arrow', pic), pic);
+  // The right one drawn already: nothing to do (no decoding at every move).
+  assert.equal(hostCursorImageNow(null, { native: true, kind: 'arrow' }, 'arrow', pic), null);
+  // Nothing received yet: nothing.
+  assert.equal(hostCursorImageNow(null, null, 'arrow', null), null);
 });

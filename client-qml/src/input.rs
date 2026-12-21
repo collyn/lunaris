@@ -417,6 +417,21 @@ fn stream_size(asked: (u32, u32)) -> (u32, u32) {
     if said.0 > 0 && said.1 > 0 { said } else { asked }
 }
 
+/// The stream's size, when the decoder has said it.
+pub fn known_stream_size() -> Option<(u32, u32)> {
+    let (w, h) = stream_size((0, 0));
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Packet type 0: u8 0, i16 dx, i16 dy, u32 move number (big-endian), 9 bytes.
+pub fn relative_move_packet(dx: i16, dy: i16, seq: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; 9];
+    buf[1..3].copy_from_slice(&dx.to_be_bytes());
+    buf[3..5].copy_from_slice(&dy.to_be_bytes());
+    buf[5..9].copy_from_slice(&seq.to_be_bytes());
+    buf
+}
+
 fn move_area(window_width: i32, window_height: i32) -> (f64, f64) {
     let packed = PICTURE_AREA.load(std::sync::atomic::Ordering::Relaxed);
     if packed == 0 {
@@ -470,11 +485,10 @@ pub fn handle_mouse_move(
             return;
         }
 
-        let mut buf = vec![0u8; 5];
-        buf[0] = 0; // Type 0: Relative Mouse Move (without timestamp)
-        buf[1..3].copy_from_slice(&scaled_rx.to_be_bytes());
-        buf[3..5].copy_from_slice(&scaled_ry.to_be_bytes());
-        let _ = senders.mouse_rel.send(Bytes::from(buf));
+        // Numbered: the host says which moves its pointer's position
+        // includes (locked_pointer.rs).
+        let seq = crate::locked_pointer::send(scaled_rx as i32, scaled_ry as i32);
+        let _ = senders.mouse_rel.send(Bytes::from(relative_move_packet(scaled_rx, scaled_ry, seq)));
     }
 }
 

@@ -15,6 +15,7 @@ pub mod gamepad;
 pub mod luma_tap;
 pub mod pointer_in_picture;
 pub mod input;
+pub mod locked_pointer;
 pub mod protocol;
 pub mod secure_fs;
 pub mod server_cert;

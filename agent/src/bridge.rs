@@ -1384,6 +1384,9 @@ pub async fn setup_bridge_session(
     // yet, so it is dropped).
     let no_local_input = from_connector || view_only || std::env::var_os(crate::connector::media::TEST_NO_LOCAL_INPUT_ENV).is_some();
     let local_injector = if no_local_input { None } else { lunaris_media::input::InputInjector::new() };
+    // The viewer's relative moves applied here, for its cursor messages.
+    let move_acks = Arc::new(MoveAcks::default());
+    let move_acks_for_media = move_acks.clone();
     if let Some(injector) = local_injector {
         // Absolute moves land on the screen this viewer watches (the id its
         // capture starts with, as media_hub keys it), not on whichever
@@ -1414,6 +1417,7 @@ pub async fn setup_bridge_session(
         // The keys the viewer holds, let go when its input ends (below).
         let held_keys = std::sync::Arc::new(HeldKeys::default());
         let held_keys_clone = held_keys.clone();
+        let move_acks_clone = move_acks.clone();
 
         // Spawn a DEDICATED OS THREAD for mouse inputs — tokio::spawn can
         // starve the mouse task when the pipeline is CPU-heavy (e.g. encoding
@@ -1429,7 +1433,7 @@ pub async fn setup_bridge_session(
             .spawn(move || {
                 info!("InputInjector: started mouse input processing thread");
                 while let Some(first_packet) = input_rx.blocking_recv() {
-                    process_mouse_input_batch(first_packet, &mut input_rx, &injector, &held_keys);
+                    process_mouse_input_batch(first_packet, &mut input_rx, &injector, &held_keys, &move_acks);
                     injector.flush();
                 }
                 // Keys may come this way too (WebTransport input).
@@ -1446,7 +1450,7 @@ pub async fn setup_bridge_session(
             .spawn(move || {
                 info!("InputInjector: started keyboard input processing thread");
                 while let Some((packet, last_timestamp)) = key_input_rx.blocking_recv() {
-                    handle_inbound_packet(packet, &injector_clone, &last_timestamp, &held_keys_clone);
+                    handle_inbound_packet(packet, &injector_clone, &last_timestamp, &held_keys_clone, &move_acks_clone);
                 }
                 // The viewer is gone (closed, lost its connection): the
                 // releases of what it held will not come.
@@ -1473,6 +1477,7 @@ pub async fn setup_bridge_session(
     let cursor_channel_for_media = cursor_channel_for_cursor.clone();
     let general_channel_for_media = general_channel_for_cursor.clone();
     let latest_host_cursor_for_media = latest_host_cursor_payload.clone();
+    let move_acks_for_cursor = move_acks_for_media;
     let active_display_id_for_media = display_id.clone();
     let mut keyframe_after_ingress_drop = KeyframeRequester::new(pipeline_cmd_tx_shared.clone());
     let media_event_task = tokio::spawn(async move {
@@ -1620,8 +1625,9 @@ pub async fn setup_bridge_session(
                     let in_picture = crate::connector::media::pointer_in_picture();
                     cursor_seq += 1;
                     let watched = cfg!(target_os = "windows");
-                    let realtime_payload = with_seq(host_cursor_message(&cursor, image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched);
-                    let cached_payload = with_seq(host_cursor_message(&cursor, latest_cursor_image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched);
+                    let acked = move_acks_for_cursor.acked(Instant::now());
+                    let realtime_payload = with_input_seq(with_seq(host_cursor_message(&cursor, image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched), acked);
+                    let cached_payload = with_input_seq(with_seq(host_cursor_message(&cursor, latest_cursor_image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched), acked);
                     *latest_host_cursor_for_media.lock().await = Some(cached_payload.clone());
 
                     if image.is_some()
@@ -2559,6 +2565,7 @@ fn process_mouse_input_batch(
     input_rx: &mut mpsc::UnboundedReceiver<InputQueueItem>,
     injector: &lunaris_media::input::InputInjector,
     held_keys: &HeldKeys,
+    move_acks: &MoveAcks,
 ) {
     let mut pending = Some(first);
     while let Ok(next) = input_rx.try_recv() {
@@ -2566,7 +2573,7 @@ fn process_mouse_input_batch(
             match coalesce_mouse_input(current, next) {
                 Ok(coalesced) => pending = Some(coalesced),
                 Err((current, next)) => {
-                    handle_inbound_packet(current.0, injector, &current.1, held_keys);
+                    handle_inbound_packet(current.0, injector, &current.1, held_keys, move_acks);
                     pending = Some(next);
                 }
             }
@@ -2576,7 +2583,7 @@ fn process_mouse_input_batch(
     }
 
     if let Some((packet, last_timestamp)) = pending {
-        handle_inbound_packet(packet, injector, &last_timestamp, held_keys);
+        handle_inbound_packet(packet, injector, &last_timestamp, held_keys, move_acks);
     }
 }
 
@@ -2763,6 +2770,7 @@ fn handle_inbound_packet(
     injector: &lunaris_media::input::InputInjector,
     last_timestamp: &std::sync::atomic::AtomicU32,
     held_keys: &HeldKeys,
+    move_acks: &MoveAcks,
 ) {
     match packet {
         // A window of the session: the one named (when the session shows
@@ -2817,7 +2825,7 @@ fn handle_inbound_packet(
             }
         }
         InboundPacket::MouseMove {
-            delta_x, delta_y, ..
+            delta_x, delta_y, timestamp,
         } => {
             // In the stream's pixels: as many of the screen's when the
             // stream is smaller than what is captured.
@@ -2831,6 +2839,10 @@ fn handle_inbound_packet(
             let through_game_mouse = crate::game_mouse::relative_move(delta_x, delta_y);
             if !through_game_mouse {
                 injector.move_mouse_relative(delta_x, delta_y);
+            }
+            // Its number (packet type 0's u32; 0: a viewer that numbers none).
+            if timestamp != 0 {
+                move_acks.applied(timestamp, Instant::now());
             }
         }
         InboundPacket::MouseButton { action, button } => {
@@ -3093,6 +3105,47 @@ fn yuv444_encodable(encoders: &[lunaris_media::EncoderInfo]) -> bool {
 /// `window_drag_watched`: this host says in `in_window_move_size` also when
 /// an app drags its own window (window_drag.rs); viewers then do not look for
 /// the pointer in the picture on every drag.
+/// How long after a relative move the pointer read is taken to include it:
+/// `SendInput` moves it at once, the game mouse when Windows next polls the
+/// USB mouse (under a millisecond, a few at most).
+const MOVE_SETTLE: Duration = Duration::from_millis(2);
+
+/// The viewer's relative moves applied (the numbers of packet type 0, with
+/// when), for the `input_seq` of its cursor messages: a viewer that predicts
+/// where its locked pointer is adds to the host's position the moves the
+/// host had not applied yet (web/src/lockedPointer.ts, client-qml
+/// locked_pointer.rs).
+#[derive(Default)]
+pub struct MoveAcks(std::sync::Mutex<std::collections::VecDeque<(u32, Instant)>>);
+
+impl MoveAcks {
+    fn applied(&self, seq: u32, at: Instant) {
+        let Ok(mut moves) = self.0.lock() else { return };
+        if moves.len() >= 64 {
+            moves.pop_front();
+        }
+        moves.push_back((seq, at));
+    }
+
+    /// The last move applied at least `MOVE_SETTLE` before `now`.
+    fn acked(&self, now: Instant) -> Option<u32> {
+        let moves = self.0.lock().ok()?;
+        moves.iter().rev().find(|(_, at)| now.saturating_duration_since(*at) >= MOVE_SETTLE).map(|(seq, _)| *seq)
+    }
+}
+
+/// `input_seq`: the viewer's last relative move the position includes.
+fn with_input_seq(message: String, acked: Option<u32>) -> String {
+    let Some(acked) = acked else { return message };
+    match serde_json::from_str::<serde_json::Value>(&message) {
+        Ok(serde_json::Value::Object(mut fields)) => {
+            fields.insert("input_seq".into(), acked.into());
+            serde_json::Value::Object(fields).to_string()
+        }
+        _ => message,
+    }
+}
+
 fn with_seq(message: String, seq: u64, window_drag_watched: bool) -> String {
     match serde_json::from_str::<serde_json::Value>(&message) {
         Ok(serde_json::Value::Object(mut fields)) => {

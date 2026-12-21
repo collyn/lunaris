@@ -114,3 +114,21 @@ export const streamCursorCss = (view: PointerView): string => {
  *  (counting from 1 again), not a late message. */
 export const isStaleCursorSeq = (last: number | null, seq: unknown): boolean =>
   typeof seq === 'number' && last !== null && seq <= last && last - seq < 1000;
+
+/** The picture to give the drawn host cursor now: the one this message
+ *  brought, else the last one received when the drawn cursor has none of
+ *  its own yet or one of another shape. A picture comes only when the
+ *  host's cursor changes, and one that came while the page predicted the
+ *  pointer went to the page's own cursor only: with the game mouse (only
+ *  the host cursor is drawn) it was then hidden until the next change of
+ *  shape (2026-12-22). */
+export const hostCursorImageNow = <I>(
+  image: I | null,
+  drawn: { native: boolean; kind: string } | null,
+  kind: string,
+  lastReceived: I | null,
+): I | null => {
+  if (image) return image;
+  if (!drawn || !drawn.native || drawn.kind !== kind) return lastReceived;
+  return null;
+};

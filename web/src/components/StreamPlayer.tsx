@@ -21,8 +21,9 @@ import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type Q
 import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh } from '../streamPrefs';
 import { answerForAgent, fitH264Offer, h264Profiles, refusesVideo } from '../h264Offer';
-import { canFullscreen, exitFullscreen, exitPointerLock, requestFullscreen } from '../pageLocks';
-import { hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
+import { canFullscreen, exitFullscreen, exitPointerLock, lockPointer, requestFullscreen } from '../pageLocks';
+import { LockedPointer } from '../lockedPointer';
+import { hostCursorImageNow, hostPointerInPicture, isStaleCursorSeq, saysPointerAlwaysInPicture, showsHostCursor, showsOwnCursor, streamCursorCss, type PointerView } from '../pointerShown';
 import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, encodeStatText, pingStatText, shownPingMs, sourceLatencyMs } from '../streamStats';
 import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, comboStrokes, escapeCanBeKept, keyboardLockFor, readSystemKeys, secureAddress, tapsUnderMeta, vkOfCode } from '../keyboard';
 import type { SignalingSocket } from '../idChannel';
@@ -360,6 +361,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const mouseAccumulatorYRef = useRef<number>(0);
   const latestAbsoluteMousePosRef = useRef<{ clientX: number, clientY: number } | null>(null);
   const mouseSeqRef = useRef<number>(0);
+  /** Where the locked pointer is drawn: the host's, moved on by the steps
+   *  it has not applied yet (lockedPointer.ts). */
+  const lockedPointerRef = useRef(new LockedPointer());
   const mouseFlushTimeoutRef = useRef<any | null>(null);
   // Cache video bounding rect — getBoundingClientRect() forces layout reflow.
   // Updated on resize/fullscreen only, not every mousemove.
@@ -489,6 +493,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // For handlers made before the host said its system.
   const agentHostOsRef = useRef<string>('unknown');
   agentHostOsRef.current = agentHostOs;
+  const statusRef = useRef(status);
+  useLayoutEffect(() => { statusRef.current = status; }, [status]);
   const onHostOsRef = useRef(onHostOs);
   onHostOsRef.current = onHostOs;
   useEffect(() => {
@@ -920,6 +926,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
   }, [showSettingsModal, activeResolution, activeFps, activeBitrate, activeCodec, mouseQueueLimit, activeInputProtocol, useCanvasRenderer, activeEncoder, activeDisplay, activeChroma]);
   const [hideLocalCursor, setHideLocalCursor] = useState<boolean>(() => localStorage.getItem('lunaris_stream_hide_cursor') !== 'false');
+  const hideLocalCursorRef = useRef(hideLocalCursor);
+  useLayoutEffect(() => { hideLocalCursorRef.current = hideLocalCursor; }, [hideLocalCursor]);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isHeaderVisible, setIsHeaderVisible] = useState<boolean>(true);
   const [isHeaderPinned, setIsHeaderPinned] = useState<boolean>(() => localStorage.getItem('lunaris_header_pinned') === 'true');
@@ -1520,12 +1528,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             accDxRef.current = step.restX;
             accDyRef.current = step.restY;
             if (step.dx !== 0 || step.dy !== 0) {
+              // Numbered from 1: the host takes 0 for a step without a number.
+              if ((mouseSeqRef.current >>> 0) === 0) mouseSeqRef.current = 1;
               const seq = (mouseSeqRef.current++) >>> 0;
               mouseReliableChannel.send(relativeMovePacket(step.dx, step.dy, seq));
-              // The cursor drawn here is not moved by a guess: the host's
-              // pointer acceleration (and a game ignoring a move) make where
-              // it lands differ. It follows where the host says its pointer
-              // is (host_cursor, below).
+              // The cursor drawn here moves with the hand at once, and goes
+              // where the host's pointer is as soon as the host has applied
+              // the step (lockedPointer.ts, host_cursor below).
+              lockedPointerRef.current.sent(seq, step.dx, step.dy);
+              updateHostCursorDOMRef.current();
             }
           }
         }
@@ -2703,6 +2714,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         return;
       }
       if (typeof message.seq === 'number') hostCursorSeqRef.current = message.seq;
+      lockedPointerRef.current.host(x, y, message.input_seq);
 
       // A host that cannot know whether its pointer is in its picture: the
       // picture is looked at while the left button is held (pointerInPicture.ts).
@@ -3484,15 +3496,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       if (!document.fullscreenElement && containerRef.current) {
         requestFullscreen(containerRef.current).catch(() => {});
       }
-      if (typeof videoRef.current.requestPointerLock !== 'function') return;
-      const promise = (videoRef.current as any).requestPointerLock({
-        unadjustedMovement: true,
-      });
-      if (promise && (promise as any).catch) {
-        (promise as any).catch(() => {
-          videoRef.current?.requestPointerLock();
-        });
-      }
+      // Asked for once, in this click (pageLocks.ts lockPointer).
+      lockPointer(videoRef.current as any, navigator.userAgent);
     }
   };
 
@@ -3662,10 +3667,13 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
   };
 
-  // What decides which pointers are shown (pointerShown.ts), as it is now.
+  // What decides which pointers are shown (pointerShown.ts), as it is now:
+  // from refs, as the data channel's handlers are those of the render that
+  // opened it (with the state of then: the host's system still "unknown",
+  // so a Windows window drag drew a second pointer with the game mouse).
   const pointerView = (over: Partial<PointerView> = {}): PointerView => ({
-    streaming: status === 'Streaming',
-    hostOs: agentHostOs,
+    streaming: statusRef.current === 'Streaming',
+    hostOs: agentHostOsRef.current,
     alwaysInPicture: pointerAlwaysInPictureRef.current,
     buttonHeld: hostCursorMouseDownRef.current,
     inWindowMoveSize: hostCursorPosRef.current.inWindowMoveSize,
@@ -3673,7 +3681,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     hostCursorVisible: hostCursorPosRef.current.visible,
     hardwareMouse: isHardwareMouseActiveRef.current,
     trackpad: touchModeRef.current === 'trackpad',
-    hideLocalCursor,
+    hideLocalCursor: hideLocalCursorRef.current,
     pointerLocked: isPointerLockedRef.current,
     hostCssCursor: hostCssCursorRef.current,
     hasNativeCursorImage: hasNativeCursorImageRef.current,
@@ -3724,9 +3732,20 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
 
     // A locked pointer moves by relative steps: the cursor drawn here is
-    // where the host says its pointer is (no guess, see the send above).
+    // where the host says its pointer is, moved on by the steps sent that
+    // the host had not applied yet (lockedPointer.ts).
+    let drawX = x;
+    let drawY = y;
+    if (document.pointerLockElement) {
+      const [streamW, streamH] = shownSize(getActiveVideoElement(), videoRef.current);
+      const drawn = lockedPointerRef.current.position(streamW, streamH);
+      if (drawn) {
+        drawX = drawn.x;
+        drawY = drawn.y;
+      }
+    }
     if (document.pointerLockElement && visible) {
-      localCursorPosRef.current = { x, y };
+      localCursorPosRef.current = { x: drawX, y: drawY };
       updateVirtualCursorDOMRef.current();
     }
 
@@ -3735,7 +3754,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       return;
     }
 
-    applyNativeCursorImage(imageEl, hostCursorImageMetricsRef, cursorKind, image);
+    applyNativeCursorImage(imageEl, hostCursorImageMetricsRef, cursorKind,
+      hostCursorImageNow(image, hostCursorImageMetricsRef.current, cursorKind, hostCursorImagePayloadRef.current));
     let cursorMetrics = hostCursorImageMetricsRef.current;
 
     if (cursorMetrics?.native && cursorMetrics.kind !== cursorKind && image) {
@@ -3790,8 +3810,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       offsetY = box.y;
     }
 
-    const xNorm = Math.max(0, Math.min(1, x / vidWidth));
-    const yNorm = Math.max(0, Math.min(1, y / vidHeight));
+    const xNorm = Math.max(0, Math.min(1, drawX / vidWidth));
+    const yNorm = Math.max(0, Math.min(1, drawY / vidHeight));
     const clientX = xNorm * actualVidWidth + offsetX + rect.left;
     const clientY = yNorm * actualVidHeight + offsetY + rect.top;
 

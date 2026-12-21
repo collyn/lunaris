@@ -798,8 +798,10 @@ pub mod qobject {
             sources_json: QString,
         );
 
+        /// Where the locked pointer is drawn, in the stream's pixels
+        /// (locked_pointer.rs).
         #[qsignal]
-        fn local_cursor_delta(self: Pin<&mut StreamBridge>, rx: i32, ry: i32);
+        fn locked_cursor_moved(self: Pin<&mut StreamBridge>, x: i32, y: i32);
 
         #[qsignal]
         fn settings_loaded(
@@ -1308,10 +1310,6 @@ impl qobject::StreamBridge {
         ry: i32,
         pointer_locked: bool,
     ) {
-        if pointer_locked && (rx != 0 || ry != 0) {
-            self.as_mut().local_cursor_delta(rx, ry);
-        }
-
         // Use try_lock to avoid blocking the main/QML thread when the
         // WebRTC send path holds the lock.  Dropping a mouse-move packet
         // is preferable to a frame of cursor lag.
@@ -1338,6 +1336,13 @@ impl qobject::StreamBridge {
                 if !pointer_locked {
                     super::pointer_in_picture::note_position(x, y, width, height);
                 }
+            }
+        }
+        // The locked pointer is drawn moved on by the move at once
+        // (locked_pointer.rs).
+        if pointer_locked && (rx != 0 || ry != 0) {
+            if let Some((px, py)) = super::locked_pointer::position(super::input::known_stream_size()) {
+                self.as_mut().locked_cursor_moved(px, py);
             }
         }
     }
@@ -1642,6 +1647,9 @@ impl qobject::StreamBridge {
                 kind_qstring.clone(),
                 cursor.in_window_move_size,
             );
+            if let Some((px, py)) = super::locked_pointer::position(super::input::known_stream_size()) {
+                self.as_mut().locked_cursor_moved(px, py);
+            }
             if !cursor.image_data_url.is_empty() {
                 self.as_mut().host_cursor_image_updated(
                     cxx_qt_lib::QString::from(&cursor.image_kind),
@@ -2313,6 +2321,10 @@ fn handle_host_cursor_message(data: &[u8]) {
         value.get("window_drag_watched").and_then(|v| v.as_bool()).unwrap_or(false),
     );
 
+    // The moves its position includes (locked_pointer.rs).
+    let input_seq = value.get("input_seq").and_then(|v| v.as_u64()).map(|seq| seq as u32);
+    super::locked_pointer::host(x.round() as i32, y.round() as i32, input_seq);
+
     let mut cursor = PendingHostCursor {
         x: x.round() as i32,
         y: y.round() as i32,
@@ -2735,6 +2747,7 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                             DataChannelEvent::OnClose => {
                                 // The next session counts its messages from 1.
                                 LAST_HOST_CURSOR_SEQ.store(0, std::sync::atomic::Ordering::Relaxed);
+                                super::locked_pointer::reset();
                                 *PENDING_HOST_CURSOR.lock().unwrap() = Some(PendingHostCursor {
                                     x: 0,
                                     y: 0,
@@ -4298,16 +4311,22 @@ async fn run_webrtc_client_task(
             let mut accumulated_dx: i16 = 0;
             let mut accumulated_dy: i16 = 0;
             let mut has_motion = false;
+            // The number of the last move merged (locked_pointer.rs).
+            let mut motion_seq: u32 = 0;
 
             // Process a packet and return it if it's not a relative motion event
             let process_packet = |buf: bytes::Bytes,
                                   acc_dx: &mut i16,
                                   acc_dy: &mut i16,
-                                  has_mot: &mut bool|
+                                  has_mot: &mut bool,
+                                  seq: &mut u32|
              -> Option<bytes::Bytes> {
                 if buf[0] == 0 {
                     *acc_dx = acc_dx.wrapping_add(i16::from_be_bytes([buf[1], buf[2]]));
                     *acc_dy = acc_dy.wrapping_add(i16::from_be_bytes([buf[3], buf[4]]));
+                    if buf.len() >= 9 {
+                        *seq = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]);
+                    }
                     *has_mot = true;
                     None
                 } else {
@@ -4320,6 +4339,7 @@ async fn run_webrtc_client_task(
                 &mut accumulated_dx,
                 &mut accumulated_dy,
                 &mut has_motion,
+                &mut motion_seq,
             );
 
             // Drain any pending relative mouse packets in queue to aggregate them
@@ -4331,6 +4351,7 @@ async fn run_webrtc_client_task(
                             &mut accumulated_dx,
                             &mut accumulated_dy,
                             &mut has_motion,
+                            &mut motion_seq,
                         );
                     }
                     Err(_) => break,
@@ -4338,10 +4359,7 @@ async fn run_webrtc_client_task(
             }
 
             if has_motion && (accumulated_dx != 0 || accumulated_dy != 0) {
-                let mut motion_buf = vec![0u8; 5];
-                motion_buf[0] = 0;
-                motion_buf[1..3].copy_from_slice(&accumulated_dx.to_be_bytes());
-                motion_buf[3..5].copy_from_slice(&accumulated_dy.to_be_bytes());
+                let motion_buf = super::input::relative_move_packet(accumulated_dx, accumulated_dy, motion_seq);
                 send_relative_packet(
                     &motion_buf,
                     &mr_c,

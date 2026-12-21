@@ -313,25 +313,6 @@ ApplicationWindow {
         bridge.sendMouseMove(targetX, targetY, videoContainer.width, videoContainer.height, 0, 0, false);
     }
 
-    function updateLocalCursorDelta(dx, dy) {
-        if (!window.isStreamMode || videoContainer.width <= 0 || videoContainer.height <= 0) return;
-        if (!window.localCursorInitialized) {
-            window.localCursorX = window.hostCursorVisible ? window.hostCursorX : Math.round(window.streamWidth / 2);
-            window.localCursorY = window.hostCursorVisible ? window.hostCursorY : Math.round(window.streamHeight / 2);
-            window.localCursorVisualX = (window.localCursorX / Math.max(1, window.streamWidth)) * videoContainer.width;
-            window.localCursorVisualY = (window.localCursorY / Math.max(1, window.streamHeight)) * videoContainer.height;
-            window.localCursorInitialized = true;
-        }
-
-        var scaledDx = (dx / Math.max(1, videoContainer.width)) * window.streamWidth;
-        var scaledDy = (dy / Math.max(1, videoContainer.height)) * window.streamHeight;
-        window.localCursorVisualX = Math.max(0, Math.min(videoContainer.width, window.localCursorVisualX + dx));
-        window.localCursorVisualY = Math.max(0, Math.min(videoContainer.height, window.localCursorVisualY + dy));
-        window.localCursorX = Math.round(Math.max(0, Math.min(window.streamWidth, window.localCursorX + scaledDx)));
-        window.localCursorY = Math.round(Math.max(0, Math.min(window.streamHeight, window.localCursorY + scaledDy)));
-        window.localCursorVisible = true;
-    }
-
     // The host draws its own pointer into the picture: for the whole
     // session (pointerAlwaysInPicture), or while a button is held because
     // the host says so (a Windows host while a window is moved) or the
@@ -348,11 +329,9 @@ ApplicationWindow {
             || (window.hostCursorMouseDown && (hostSaysInPicture || window.pointerFoundInPicture));
     }
 
-    // The game mouse moves the host's pointer (with its own acceleration):
-    // while the pointer is locked the cursor is drawn where the host says,
-    // not predicted; a game that hides the system's cursor draws its own
-    // into the picture, and the host says its cursor is hidden (as the web,
-    // src/pointerShown.ts).
+    // The game mouse moves the host's pointer: a game that hides the
+    // system's cursor draws its own into the picture, and the host says its
+    // cursor is hidden (as the web, src/pointerShown.ts).
     function gameMouseLocked() {
         return window.gameMouseActive && window.isPointerLocked;
     }
@@ -642,7 +621,7 @@ ApplicationWindow {
             window.hostCursorInWindowMoveSize = inWindowMoveSize
             if (!visible) {
                 window.localCursorVisible = false
-            } else if (window.gameMouseLocked() || !window.localCursorInitialized) {
+            } else if (!window.isPointerLocked && !window.localCursorInitialized) {
                 window.localCursorX = x
                 window.localCursorY = y
                 window.localCursorVisualX = (x / Math.max(1, window.streamWidth)) * videoContainer.width
@@ -705,9 +684,16 @@ ApplicationWindow {
             window.activeDisplayName = displayName || ""
         }
 
-        onLocalCursorDelta: (rx, ry) => {
-            if (window.gameMouseLocked()) return
-            window.updateLocalCursorDelta(rx, ry)
+        // The locked pointer: where the host's is, moved on by the moves
+        // it has not applied yet (src/locked_pointer.rs).
+        onLockedCursorMoved: (x, y) => {
+            if (!window.isPointerLocked || !window.hostCursorVisible) return
+            window.localCursorX = x
+            window.localCursorY = y
+            window.localCursorVisualX = (x / Math.max(1, window.streamWidth)) * videoContainer.width
+            window.localCursorVisualY = (y / Math.max(1, window.streamHeight)) * videoContainer.height
+            window.localCursorVisible = true
+            window.localCursorInitialized = true
         }
 
         onSettingsLoaded: (res, fps, codec, bitrate, queueLimit, hostName, disableCuda, inputProtocol, renderBackend) => {
@@ -809,14 +795,14 @@ ApplicationWindow {
         }
     }
 
-    // What the host says of its pointer. With the game mouse the cursor is
-    // drawn where the host says and nowhere else: its positions (250 a
+    // What the host says of its pointer. With the pointer locked the cursor
+    // is put back where the host's is with each of its positions (250 a
     // second from a Windows host) are taken at that rate, by the system's
     // clock. A `Timer` fires on the scene graph's animation ticks only, and
     // the cursor then stood still on one frame in six and moved in uneven
     // steps (2026-12-07).
     PreciseTimer {
-        interval: window.gameMouseLocked() ? 4 : 16
+        interval: window.isPointerLocked ? 4 : 16
         running: window.isStreamMode
         onTriggered: bridge.pollCursor()
     }
