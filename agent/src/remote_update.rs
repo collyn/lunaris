@@ -22,7 +22,8 @@
 //! else.
 //!
 //! Where: Windows, installed by the installer (Program Files, the service:
-//! the agent runs as SYSTEM and can run the silent installer). The Linux
+//! the agent runs as SYSTEM and can run the silent installer). macOS:
+//! Lunaris.app, which is its user's, as the agent is (mac_update.rs). The Linux
 //! agent runs without root (a user service, or the `lunaris-agent` system
 //! account) and cannot install a package: there the update command is run
 //! on the computer, as before.
@@ -54,12 +55,14 @@ fn refuse(code: &'static str, text: impl Into<String>) -> Refusal {
 /// here: the Windows service, or a Linux .deb with the package's root update
 /// service (update_helper.rs).
 pub fn can_install(install: &str) -> bool {
-    can_install_with(install, crate::update_helper::available())
+    let mac_app = cfg!(target_os = "macos") && crate::mac_update::own_app().is_some_and(|app| crate::mac_update::replaceable(&app));
+    can_install_with(install, crate::update_helper::available(), mac_app)
 }
 
-fn can_install_with(install: &str, linux_helper: bool) -> bool {
+fn can_install_with(install: &str, linux_helper: bool, mac_app: bool) -> bool {
     (cfg!(windows) && install == common::INSTALL_WINDOWS)
         || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && install == common::INSTALL_DEB && linux_helper)
+        || (cfg!(target_os = "macos") && install == common::INSTALL_MACOS && mac_app)
 }
 
 /// What `AgentBuild.remote_update` says: this computer allows it and this
@@ -326,8 +329,25 @@ fn update(wanted: &str, trusted: bool, config_path: &str, who: &str) -> Result<S
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err(refuse(common::UPDATE_BUSY, "An update is already being installed on this computer."));
     }
+    // macOS: the app is replaced here, then launchd starts the new one.
+    #[cfg(target_os = "macos")]
+    {
+        let result = update_mac_app(&version, who);
+        if result.is_err() {
+            BUSY.store(false, Ordering::SeqCst);
+            return result;
+        }
+        // After the answer is on its way: this program ends.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            crate::mac_update::restart_from_new_app();
+            BUSY.store(false, Ordering::SeqCst);
+        });
+        return result;
+    }
     // Linux: the package's root service installs it (update_helper.rs); the
     // answer goes once it has checked the release and starts installing.
+    #[allow(unreachable_code)]
     if !cfg!(windows) {
         let result = crate::update_helper::request(&version)
             .and_then(|id| {
@@ -366,6 +386,28 @@ fn update(wanted: &str, trusted: bool, config_path: &str, who: &str) -> Result<S
         }
     });
     Ok(version)
+}
+
+/// Downloads release `version`'s zip for this Mac, checks it and puts its
+/// app in place of this one (mac_update.rs).
+#[cfg(target_os = "macos")]
+fn update_mac_app(version: &str, who: &str) -> Result<String, Refusal> {
+    let failed = |what: String| refuse(common::UPDATE_FAILED, what);
+    let app = crate::mac_update::own_app().ok_or_else(|| failed("This agent does not run from Lunaris.app.".into()))?;
+    let name = crate::mac_update::release_zip(version);
+    // $TMPDIR: a folder of this user's own.
+    let dir = std::env::temp_dir().join("lunaris-agent-update");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{} could not be made ({e}).", dir.display())))?;
+    info!("Update to {} asked for by {} on the server: downloading from {}", version, who, release_url(version, &name));
+    let result = (|| {
+        let https = Https::new().map_err(|e| failed(format!("The download could not be set up ({e}).")))?;
+        let zip = fetch_verified(updater::verify::RELEASE_SIGNING_PUBLIC_KEY_B64, version, &name, &https, &dir)?;
+        info!("Release {}: signature and checksum of {} are right: replacing {}", version, name, app.display());
+        crate::mac_update::install(&zip, &app).map_err(|e| failed(format!("{e}: nothing is installed.")))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result.map(|()| version.to_string())
 }
 
 /// At start: what an earlier update left (its downloaded installer, its
@@ -546,11 +588,13 @@ mod tests {
 
     #[test]
     fn the_windows_service_and_a_deb_with_its_update_service_update_themselves() {
-        assert_eq!(can_install_with(common::INSTALL_WINDOWS, false), cfg!(windows));
-        assert_eq!(can_install_with(common::INSTALL_DEB, true), cfg!(all(target_os = "linux", target_arch = "x86_64")));
-        assert!(!can_install_with(common::INSTALL_DEB, false));
+        assert_eq!(can_install_with(common::INSTALL_WINDOWS, false, false), cfg!(windows));
+        assert_eq!(can_install_with(common::INSTALL_DEB, true, false), cfg!(all(target_os = "linux", target_arch = "x86_64")));
+        assert!(!can_install_with(common::INSTALL_DEB, false, false));
+        assert_eq!(can_install_with(common::INSTALL_MACOS, false, true), cfg!(target_os = "macos"));
+        assert!(!can_install_with(common::INSTALL_MACOS, false, false));
         for kind in [common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
-            assert!(!can_install_with(kind, true), "{kind}");
+            assert!(!can_install_with(kind, true, true), "{kind}");
         }
         assert_eq!(release_url("0.9.0", NAME), "https://github.com/collyn/lunaris/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
         assert_eq!(update_dir(r"/var/lib/x/agent_config.json"), Path::new("/var/lib/x/update"));

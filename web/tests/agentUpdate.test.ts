@@ -45,6 +45,8 @@ test('each kind of install is updated its own way', () => {
   assert.ok('howTo' in how('package') && 'howTo' in how('manual') && 'howTo' in how('something-new'));
   assert.equal(installKindLabel('deb'), '.deb package');
   assert.equal(installKindLabel('what'), 'By hand');
+  assert.equal(installKindLabel('macos'), 'macOS app');
+  assert.ok('howTo' in agentUpdateHow({ version: '0.11.0', os: 'macos', install: 'macos' }, 'https://s'));
 });
 
 test('"Update now" is offered only to an older agent that says it can, while online', async () => {

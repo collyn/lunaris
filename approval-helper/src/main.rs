@@ -151,6 +151,34 @@ fn adopt_login_start() {
     }
 }
 
+/// macOS: Lunaris opened after "Stop sharing this Mac" (qt_app.cpp, which
+/// took the agent's LaunchAgent out of launchd until the next login): the
+/// agent is started again. Nothing when this Mac was never added (no
+/// LaunchAgent) or the agent's job is there.
+#[cfg(target_os = "macos")]
+fn share_again() {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
+    let plist = home.join("Library/LaunchAgents/com.lunaris.agent.plist");
+    if !plist.exists() {
+        return;
+    }
+    // This user's (the LaunchAgent is theirs: written by their agent).
+    let Ok(meta) = std::fs::metadata(&home) else { return };
+    let domain = format!("gui/{}", std::os::unix::fs::MetadataExt::uid(&meta));
+    let loaded = std::process::Command::new("/bin/launchctl")
+        .args(["print", &format!("{domain}/com.lunaris.agent")])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if loaded {
+        return;
+    }
+    match std::process::Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&plist).output() {
+        Ok(o) if o.status.success() => tracing::info!("The agent was stopped: started again"),
+        Ok(o) => tracing::warn!("launchctl bootstrap com.lunaris.agent: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => tracing::warn!("launchctl: {}", e),
+    }
+}
+
 /// The viewer's bundle id (scripts/packaging/macos/ClientInfo.plist.in).
 #[cfg(target_os = "macos")]
 const VIEWER_ID: &str = "dev.lunaris.viewer";
@@ -228,6 +256,7 @@ fn main() -> std::process::ExitCode {
     {
         register_viewer();
         adopt_login_start();
+        share_again();
     }
     if !join && !approval_channel::agent_may_listen() {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");

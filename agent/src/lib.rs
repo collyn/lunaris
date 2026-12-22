@@ -39,6 +39,7 @@ mod media_hub;
 mod gnome_dock;
 #[cfg(target_os = "macos")]
 mod mac_apps;
+mod mac_update;
 mod mac_permissions;
 mod input;
 pub mod lunadesk;

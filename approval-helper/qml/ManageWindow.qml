@@ -161,7 +161,7 @@ Window {
     property bool checking: false
     property string installed: ""          // the version just installed here
     readonly property bool newer: update.newer === true && update.latest !== installed
-    readonly property bool canUpdate: newer && (update.how === "deb" || update.how === "windows")
+    readonly property bool canUpdate: newer && (update.how === "deb" || update.how === "windows" || update.how === "macos")
     function readUpdate() {
         var text = agentBridge.updateInfo();
         if (text !== "") { try { update = JSON.parse(text); checking = false } catch (e) {} }

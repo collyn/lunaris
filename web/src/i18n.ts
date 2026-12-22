@@ -1117,6 +1117,8 @@ const vi: Record<string, string> = {
   'AppImage': 'AppImage',
   'Windows installer': 'Bộ cài Windows',
   'System package': 'Gói hệ thống',
+  'macOS app': 'Ứng dụng macOS',
+  'Update it from the Lunaris icon on that Mac\'s menu bar (Manage Lunaris Agent), or replace Lunaris in its Applications with the new one after Stop sharing this Mac.': 'Cập nhật từ biểu tượng Lunaris trên thanh menu của máy Mac đó (Quản lý Lunaris Agent), hoặc chọn Dừng chia sẻ máy này rồi thay Lunaris trong Applications bằng bản mới.',
   'By hand': 'Thủ công',
   'Agent': 'Agent',
   'Game mouse': 'Chuột cho game',

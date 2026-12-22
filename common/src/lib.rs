@@ -1210,6 +1210,9 @@ pub const INSTALL_DEB: &str = "deb";
 pub const INSTALL_APPIMAGE: &str = "appimage";
 /// The Windows installer (Program Files, the service): `agent.ps1 -Update`.
 pub const INSTALL_WINDOWS: &str = "windows";
+/// Lunaris.app, put in Applications by this Mac's user: the agent replaces
+/// it with a release's (agent/src/mac_update.rs).
+pub const INSTALL_MACOS: &str = "macos";
 /// Another package manager (e.g. Arch): updated with it.
 pub const INSTALL_PACKAGE: &str = "package";
 /// Run from wherever it was put (an AppImage elsewhere, a build): updated by hand.

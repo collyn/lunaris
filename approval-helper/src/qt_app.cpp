@@ -56,6 +56,9 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#ifdef Q_OS_MACOS
+#include <unistd.h>
+#endif
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -856,6 +859,20 @@ void show_manage_window() {
     g_manage_wanted.store(true);
 }
 
+#ifdef Q_OS_MACOS
+// launchd's job `label` of this user ("gui/<uid>/<label>").
+static QString launchd_job(const char *label) {
+    return QStringLiteral("gui/%1/%2").arg(getuid()).arg(QLatin1String(label));
+}
+
+// Whether launchd has the job (the LaunchAgent is loaded).
+static bool launchd_has(const char *label) {
+    QProcess print;
+    print.start(QStringLiteral("/bin/launchctl"), {QStringLiteral("print"), launchd_job(label)});
+    return print.waitForFinished(5000) && print.exitStatus() == QProcess::NormalExit && print.exitCode() == 0;
+}
+#endif
+
 void create_tray() {
     if (g_tray || !g_app)
         return;
@@ -887,6 +904,32 @@ void create_tray() {
     QAction *chat = menu->addAction(text("Chat with the people watching this computer", "Trò chuyện với người đang xem máy này"));
     QAction *open = menu->addAction(text("Open the Lunaris web page", "Mở trang web Lunaris"));
     QAction *restart = menu->addAction(text("Restart the agent", "Khởi động lại agent"));
+#ifdef Q_OS_MACOS
+    // "Exit" closes this icon only: the agent is kept running by launchd and
+    // the Mac stayed shared, with nothing on the menu bar to say so (and
+    // Finder could not replace the app to update it, 2026-12-22). This stops
+    // it until Lunaris is opened again or the next login.
+    QAction *stop = menu->addAction(text("Stop sharing this Mac", "Dừng chia sẻ máy này"));
+    QObject::connect(stop, &QAction::triggered, [] {
+        QMessageBox ask(QMessageBox::Question, QStringLiteral("Lunaris"),
+                        text("Stop sharing this Mac? Anyone connected is disconnected, and nobody can connect until you open Lunaris again or log in again.",
+                             "Dừng chia sẻ máy này? Người đang kết nối sẽ bị ngắt, và không ai kết nối được cho tới khi bạn mở lại Lunaris hoặc đăng nhập lại."),
+                        QMessageBox::Yes | QMessageBox::Cancel);
+        ask.setDefaultButton(QMessageBox::Cancel);
+        if (ask.exec() != QMessageBox::Yes)
+            return;
+        QProcess bootout;
+        bootout.start(QStringLiteral("/bin/launchctl"), {QStringLiteral("bootout"), launchd_job("com.lunaris.agent")});
+        bootout.waitForFinished(15000);
+        if (launchd_has("com.lunaris.agent")) {
+            QMessageBox::warning(nullptr, QStringLiteral("Lunaris"),
+                                 text("The agent could not be stopped: %1", "Không dừng được agent: %1")
+                                     .arg(QString::fromUtf8(bootout.readAllStandardError()).trimmed()));
+            return;
+        }
+        QApplication::quit();
+    });
+#endif
     menu->addSeparator();
     QAction *quit = menu->addAction(text("Exit", "Thoát"));
 
@@ -1151,11 +1194,21 @@ void manage_update_seen() {
         g_update_state.clear();
 }
 
+
 // After an update: this helper is the old program still. The new one is
 // started in its place (the tray icon comes back with it).
 void manage_relaunch() {
     if (g_lock && g_primary)
         g_lock->unlock();
+#ifdef Q_OS_MACOS
+    // Started by launchd at login: launchd starts it again from the new
+    // app (and keeps it as its job).
+    if (launchd_has("com.lunaris.approval-helper")) {
+        QProcess::startDetached(QStringLiteral("/bin/launchctl"),
+                                {QStringLiteral("kickstart"), QStringLiteral("-k"), launchd_job("com.lunaris.approval-helper")});
+        return;
+    }
+#endif
     QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
     QApplication::quit();
 }

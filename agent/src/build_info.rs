@@ -63,7 +63,13 @@ fn install_kind() -> &'static str {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// Lunaris.app (mac_update.rs); a build run from elsewhere is by hand.
+#[cfg(target_os = "macos")]
+fn install_kind() -> &'static str {
+    if crate::mac_update::own_app().is_some() { common::INSTALL_MACOS } else { common::INSTALL_MANUAL }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn install_kind() -> &'static str {
     common::INSTALL_MANUAL
 }

@@ -14,18 +14,19 @@
 //!   (through `pkexec`, which asks for the password on the desktop, when
 //!   this is not root);
 //! * the Windows installer: run silently by a scheduled task as SYSTEM
-//!   (from an elevated prompt; the tray asks for one).
+//!   (from an elevated prompt; the tray asks for one);
+//! * the macOS app: Lunaris.app replaced by the release's (mac_update.rs),
+//!   then the agent started again by launchd (the tray starts itself again).
 //!
-//! Installed another way (an AppImage, another package manager, the macOS
-//! app, a build), the agent says so and names the releases page: nothing is
-//! installed by it.
+//! Installed another way (an AppImage, another package manager, a build),
+//! the agent says so and names the releases page: nothing is installed by it.
 
 use std::path::Path;
 
 use crate::remote_update::{fetch_verified, Https};
 
-/// How this agent would install a release by itself: "deb", "windows", or
-/// "page" (it cannot: the releases page is where to get it).
+/// How this agent would install a release by itself: "deb", "windows",
+/// "macos", or "page" (it cannot: the releases page is where to get it).
 pub fn how() -> &'static str {
     how_for(&crate::build_info::current_install(), cfg!(target_arch = "x86_64"))
 }
@@ -34,6 +35,7 @@ fn how_for(install: &str, x86_64: bool) -> &'static str {
     match install {
         common::INSTALL_DEB if x86_64 => "deb",
         common::INSTALL_WINDOWS => "windows",
+        common::INSTALL_MACOS => "macos",
         _ => "page",
     }
 }
@@ -49,6 +51,7 @@ fn file_for(how: &str, version: &str) -> Option<String> {
     match how {
         "deb" => Some(format!("lunaris-agent_{version}_amd64.deb")),
         "windows" => Some(crate::remote_update::WINDOWS_INSTALLER.to_string()),
+        "macos" => Some(crate::mac_update::release_zip(version)),
         _ => None,
     }
 }
@@ -209,7 +212,22 @@ fn run_installer(_how: &str, file: &Path) -> Result<(), String> {
     crate::remote_update::run_installer_task(file)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// The app replaced, then the agent started again from it by launchd (the
+/// tray that asked starts itself again once this has answered).
+#[cfg(target_os = "macos")]
+fn run_installer(how: &str, file: &Path) -> Result<(), String> {
+    if how != "macos" {
+        return Err("not on this system".into());
+    }
+    let app = crate::mac_update::own_app().ok_or("this agent does not run from Lunaris.app")?;
+    crate::mac_update::install(file, &app)?;
+    if let Err(e) = crate::mac_update::kickstart(crate::mac_update::AGENT_JOB) {
+        eprintln!("warning: the agent was not restarted ({e}): the new version runs at the next login");
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn run_installer(_how: &str, _file: &Path) -> Result<(), String> {
     Err("not on this system".into())
 }
@@ -224,6 +242,8 @@ mod tests {
         // No .deb of another architecture is released.
         assert_eq!(how_for(common::INSTALL_DEB, false), "page");
         assert_eq!(how_for(common::INSTALL_WINDOWS, true), "windows");
+        assert_eq!(how_for(common::INSTALL_MACOS, false), "macos");
+        assert!(file_for("macos", "0.11.2").is_some_and(|f| f.starts_with("Lunaris-0.11.2-macos-") && f.ends_with(".zip")));
         for other in [common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL] {
             assert_eq!(how_for(other, true), "page");
         }

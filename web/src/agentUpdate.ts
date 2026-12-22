@@ -83,6 +83,9 @@ export const agentUpdateHow = (
 ): AgentUpdateHow => {
   const os: InstallOs | null = build.install === 'windows' ? 'windows' : build.install === 'deb' || build.install === 'appimage' ? 'linux' : null;
   if (os) return { command: updateCommand(os, origin, opts), shell: os === 'linux' ? 'root' : 'admin-powershell' };
+  if (build.install === 'macos') {
+    return { howTo: 'Update it from the Lunaris icon on that Mac\'s menu bar (Manage Lunaris Agent), or replace Lunaris in its Applications with the new one after Stop sharing this Mac.' };
+  }
   if (build.install === 'package') {
     return { howTo: 'This agent was installed with the system\'s package manager: update the lunaris-agent package with it.' };
   }
@@ -95,4 +98,5 @@ export const installKindLabel = (install: string): string => ({
   appimage: 'AppImage',
   windows: 'Windows installer',
   package: 'System package',
+  macos: 'macOS app',
 } as Record<string, string>)[install] ?? 'By hand';

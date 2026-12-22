@@ -240,7 +240,7 @@ fn checked_build(build: common::AgentBuild) -> Option<common::AgentBuild> {
         && build.version.len() <= 32
         && build.version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
     let os_ok = matches!(build.os.as_str(), "linux" | "windows" | "macos");
-    let install_ok = [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_WINDOWS, common::INSTALL_PACKAGE, common::INSTALL_MANUAL]
+    let install_ok = [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_WINDOWS, common::INSTALL_MACOS, common::INSTALL_PACKAGE, common::INSTALL_MANUAL]
         .contains(&build.install.as_str());
     // Only the values this server knows (shown on the computer's page).
     let game_mouse = build
@@ -693,6 +693,22 @@ async fn apply_removals(state: Arc<SignalingState>, agent_id: String, removals: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_install_kinds_are_kept_and_others_are_by_hand() {
+        let build = |install: &str| common::AgentBuild {
+            version: "0.11.2".into(),
+            os: "macos".into(),
+            install: install.into(),
+            game_mouse: None,
+            remote_update: Some(true),
+            remote_restart: None,
+            guests: None,
+        };
+        assert_eq!(super::checked_build(build("macos")).unwrap().install, "macos");
+        assert_eq!(super::checked_build(build("windows")).unwrap().install, "windows");
+        assert_eq!(super::checked_build(build("<script>")).unwrap().install, "manual");
+    }
+
     use super::*;
     use common::{AgentMessage, ConnectorFieldMsg};
 
