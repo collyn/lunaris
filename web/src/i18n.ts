@@ -171,7 +171,6 @@ const vi: Record<string, string> = {
   'Words': 'Dòng chữ',
   'Shown in the middle of each covered screen. Empty: "This computer is being used remotely."': 'Hiện ở giữa mỗi màn hình bị che. Để trống: "Máy tính này đang được điều khiển từ xa."',
   'This computer is being used remotely.': 'Máy tính này đang được điều khiển từ xa.',
-  'Picture': 'Ảnh',
   'Fills each covered screen. A PNG or JPEG; it is made smaller here when needed.': 'Phủ kín mỗi màn hình bị che. Ảnh PNG hoặc JPEG; tự thu nhỏ khi cần.',
   'A picture is set': 'Đã có ảnh',
   'Choose…': 'Chọn…',
