@@ -11,6 +11,7 @@ import { readSystemKeys } from '../keyboard';
 import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
 import type { AppWindowPrefs } from '../streamPrefs';
+import { isVirtualScreen, listedScreenId, monitorsOff, virtualScreenId } from '../virtualScreen';
 
 /** The settings the dialog edits (same names as the stored settings). */
 export type StreamSettingsValues = {
@@ -348,15 +349,25 @@ export default function StreamSettingsDialog({
                 <h3 className="ssd-section">{t('Remote screen')}</h3>
                 <div className="ssd-card">
                   <Row title={t('Screen')} hint={t('Which screen of the remote computer to show.')}>
-                    <select value={values.display} onChange={(e) => onChange('display', e.target.value)}>
+                    <select value={listedScreenId(values.display)} onChange={(e) => onChange('display', e.target.value)}>
                       <option value="default">{t('Default')}</option>
                       {(displays || []).map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
                       {/* Chosen before, not listed now (the computer has not answered yet). */}
-                      {values.display !== 'default' && !(displays || []).some(d => d.id === values.display) && (
-                        <option value={values.display}>{values.display}</option>
+                      {values.display !== 'default' && !(displays || []).some(d => d.id === listedScreenId(values.display)) && (
+                        <option value={listedScreenId(values.display)}>{isVirtualScreen(values.display) ? t('Virtual screen') : values.display}</option>
                       )}
                     </select>
                   </Row>
+                  {isVirtualScreen(values.display) && (
+                    <>
+                      <p className="ssd-row-hint" style={{ margin: '0 0 0.5rem' }}>
+                        {t("A screen made for this stream, no monitor needed: its size and rate are the stream's (Video, Resolution; Native: 1920x1080). It goes away when the stream ends.")}
+                      </p>
+                      <Row title={t("Turn the computer's monitors off")} hint={t('While the virtual screen is shown, windows open on it and the monitors there stay dark. They come back when the stream ends.')}>
+                        <Switch label={t("Turn the computer's monitors off")} checked={monitorsOff(values.display)} onChange={(v) => onChange('display', virtualScreenId(v))} />
+                      </Row>
+                    </>
+                  )}
                 </div>
 
                 <h3 className="ssd-section">{t('Picture on screen')}</h3>

@@ -151,6 +151,12 @@ protox = "0.10"
 # Virtual game controllers (uinput), same crate as lunaris-media.
 evdev = "0.13"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# virtual_display/macos.rs: CoreGraphics' CGVirtualDisplay (private classes,
+# messaged by selector).
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # Virtual game controllers through the ViGEmBus driver.
 # The notification feature: games' rumble on the virtual controller.
@@ -190,6 +196,12 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     # apps.rs: the processes an application started (their parents).
     "Win32_System_Diagnostics_ToolHelp",
+    # virtual_display/windows.rs: the Virtual Display Driver's device, its
+    # catalog's signer, the display layout and the driver's registry key.
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
+    "Win32_Security_Cryptography",
+    "Win32_System_Registry",
 ] }
 # app_icons.rs: icons as PNG for the web page.
 png = "0.18"

@@ -252,6 +252,10 @@ pub struct BridgeSession {
     /// last viewer.
     _media: Option<crate::media_hub::Membership>,
     _live: LiveSession,
+    /// The virtual screen this session shows (screen id `virtual`): it goes
+    /// off a few seconds after its last session ends. Last, so it outlives
+    /// the pipeline that captures it.
+    _virtual_display: Option<crate::virtual_display::Lease>,
 }
 
 /// Sessions that exist now (several viewers at once).
@@ -480,6 +484,22 @@ pub async fn setup_bridge_session(
         )
     } else {
         (input_tx, key_input_tx)
+    };
+
+    // The virtual screen (screen id `virtual`): made at the stream's size
+    // and rate, then shown like any display. Not for a source (another
+    // computer's picture). A screen that cannot be made ends the session
+    // with why; this computer's own screen is not shown instead.
+    let virtual_display = match crate::virtual_display::wanted(display_id.as_deref()) {
+        Some(alone) if source.is_none() => {
+            let mode = crate::virtual_display::Mode::for_stream(width, height, fps);
+            Some(crate::virtual_display::acquire(mode, alone).await.map_err(|e| anyhow::anyhow!(e))?)
+        }
+        _ => None,
+    };
+    let display_id = match &virtual_display {
+        Some(lease) => Some(lease.display_id().to_string()),
+        None => display_id,
     };
 
     // No size asked (the viewer's "Native"): the size of the display shown,
@@ -2139,6 +2159,7 @@ pub async fn setup_bridge_session(
         spawned_tasks,
         _media: media_membership,
         _live: LiveSession::new(),
+        _virtual_display: virtual_display,
     }))
 }
 

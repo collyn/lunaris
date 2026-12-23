@@ -1,0 +1,565 @@
+//! The virtual screen on Windows: the Virtual Display Driver (VirtualDrivers,
+//! MIT; an IddCx user-mode driver, its catalog signed by SignPath
+//! Foundation), from `drivers\vdd` beside the agent.
+//!
+//! - `install` (the installer runs `lunaris-agent virtual-display install`
+//!   elevated): makes its root device `Root\MttVDD`, installs the driver on
+//!   it and disables it. The catalog's signer is trusted only while the
+//!   driver is installed (Windows would ask "install this device
+//!   software?" otherwise, and a silent install cannot answer): it is
+//!   removed from Trusted Publishers again unless it was there before.
+//! - `turn_on`: writes the driver's settings with the stream's mode, enables
+//!   the device, waits for its display and sets the mode on it.
+//! - `turn_off`: disables the device and lets Windows lay the monitors out as
+//!   it last saw them (the layout without the virtual screen is never
+//!   saved over).
+
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use windows::core::PCWSTR;
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::Display::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::Cryptography::*;
+use windows::Win32::System::Registry::*;
+
+use super::Mode;
+
+/// The driver's hardware id (its INF's).
+const HARDWARE_ID: &str = "Root\\MttVDD";
+/// Its device's description (the INF's DeviceName), which is also the
+/// adapter's name in EnumDisplayDevices.
+const DEVICE_STRING: &str = "Virtual Display Driver";
+/// Where the driver reads the folder of its settings.
+const DRIVER_KEY: &str = "SOFTWARE\\MikeTheTech\\VirtualDisplayDriver";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn from_wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// The driver's files beside the agent (`drivers\vdd`, the installer's).
+fn driver_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.join("drivers").join("vdd");
+    dir.join("MttVDD.inf").is_file().then_some(dir)
+}
+
+/// The folder of the driver's settings: %ProgramData%\Lunaris\vdd.
+fn config_dir() -> PathBuf {
+    let program_data = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+    PathBuf::from(program_data).join("Lunaris").join("vdd")
+}
+
+/// Written while the agent has the screen on: an agent that stops without
+/// turning it off finds it at its next start.
+fn on_marker() -> PathBuf {
+    config_dir().join("on")
+}
+
+/// The driver's device: its device info set (owned) and instance id.
+struct Device {
+    set: HDEVINFO,
+    data: SP_DEVINFO_DATA,
+    instance_id: String,
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetupDiDestroyDeviceInfoList(self.set);
+        }
+    }
+}
+
+fn hardware_ids(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Vec<String> {
+    let mut buf = vec![0u8; 2048];
+    let mut kind = 0u32;
+    let ok = unsafe { SetupDiGetDeviceRegistryPropertyW(set, data, SPDRP_HARDWAREID, Some(&mut kind), Some(&mut buf), None) };
+    if ok.is_err() {
+        return Vec::new();
+    }
+    let words: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    words.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
+/// The driver's device, when it was made (present or disabled).
+fn find_device() -> Option<Device> {
+    unsafe {
+        let set = SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_DISPLAY), PCWSTR::null(), None, SETUP_DI_GET_CLASS_DEVS_FLAGS(0)).ok()?;
+        let mut index = 0;
+        loop {
+            let mut data = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, index, &mut data).is_err() {
+                let _ = SetupDiDestroyDeviceInfoList(set);
+                return None;
+            }
+            index += 1;
+            if hardware_ids(set, &data).iter().any(|id| id.eq_ignore_ascii_case(HARDWARE_ID)) {
+                let mut id = vec![0u16; 512];
+                let instance_id = match SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id), None) {
+                    Ok(()) => from_wide(&id),
+                    Err(_) => continue,
+                };
+                return Some(Device { set, data, instance_id });
+            }
+        }
+    }
+}
+
+/// Whether the driver's device was made (the installer did it).
+pub fn installed() -> bool {
+    find_device().is_some()
+}
+
+fn devnode(device: &Device) -> Result<u32, String> {
+    let id = wide(&device.instance_id);
+    let mut node = 0u32;
+    let r = unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) };
+    if r != CR_SUCCESS {
+        return Err(format!("the virtual screen's device was not found (CONFIGRET {})", r.0));
+    }
+    Ok(node)
+}
+
+/// Whether the device runs (enabled and started).
+fn running(node: u32) -> bool {
+    let mut status = CM_DEVNODE_STATUS_FLAGS(0);
+    let mut problem = CM_PROB(0);
+    let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) };
+    r == CR_SUCCESS && status.0 & DN_STARTED.0 != 0 && problem != CM_PROB_DISABLED
+}
+
+fn enable(node: u32, on: bool) -> Result<(), String> {
+    let r = unsafe { if on { CM_Enable_DevNode(node, 0) } else { CM_Disable_DevNode(node, CM_DISABLE_PERSIST) } };
+    if r != CR_SUCCESS {
+        return Err(format!("the virtual screen's device could not be {} (CONFIGRET {})", if on { "enabled" } else { "disabled" }, r.0));
+    }
+    Ok(())
+}
+
+/// Points the driver at its settings' folder.
+fn set_driver_path() -> Result<(), String> {
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // The driver runs as LOCAL SERVICE (S-1-5-19), which may not read
+    // %ProgramData%\Lunaris (SYSTEM and administrators only): without this
+    // it starts without its settings and Windows never gets a monitor.
+    let granted = std::process::Command::new("icacls")
+        .arg(&dir)
+        .args(["/grant", "*S-1-5-19:(OI)(CI)RX", "/Q"])
+        .stdout(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status();
+    if !granted.is_ok_and(|s| s.success()) {
+        return Err(format!("the driver could not be let read {}", dir.display()));
+    }
+    let key_name = wide(DRIVER_KEY);
+    let mut key = HKEY::default();
+    unsafe {
+        let r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(key_name.as_ptr()), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut key, None);
+        if r != ERROR_SUCCESS {
+            return Err(format!("the driver's registry key could not be written ({})", r.0));
+        }
+        let value: Vec<u8> = wide(&dir.to_string_lossy()).iter().flat_map(|c| c.to_le_bytes()).collect();
+        let name = wide("VDDPATH");
+        let r = RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&value));
+        let _ = RegCloseKey(key);
+        if r != ERROR_SUCCESS {
+            return Err(format!("the driver's folder could not be set ({})", r.0));
+        }
+    }
+    Ok(())
+}
+
+fn write_settings(mode: Mode) -> Result<(), String> {
+    set_driver_path()?;
+    let path = config_dir().join("vdd_settings.xml");
+    std::fs::write(&path, super::settings_xml::render(mode, main_adapter().as_deref())).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The adapter of the main monitor (its name as DXGI gives it).
+fn main_adapter() -> Option<String> {
+    let mut i = 0;
+    loop {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool() {
+            return None;
+        }
+        i += 1;
+        let name = from_wide(&dd.DeviceString);
+        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE).0 != 0 && name != DEVICE_STRING && !name.is_empty() {
+            return Some(name);
+        }
+    }
+}
+
+/// The catalog's signer, trusted while the driver is installed. Returns the
+/// certificate added (to remove again), None when it was trusted already.
+struct TrustedSigner {
+    store: HCERTSTORE,
+    added: *const CERT_CONTEXT,
+}
+
+impl Drop for TrustedSigner {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.added.is_null() {
+                // Deleting frees the context.
+                let _ = CertDeleteCertificateFromStore(self.added);
+            }
+            let _ = CertCloseStore(Some(self.store), 0);
+        }
+    }
+}
+
+fn trust_signer(catalog: &std::path::Path) -> Result<TrustedSigner, String> {
+    let path = wide(&catalog.to_string_lossy());
+    let encoding = CERT_QUERY_ENCODING_TYPE(X509_ASN_ENCODING.0 | PKCS_7_ASN_ENCODING.0);
+    unsafe {
+        let mut cat_store = HCERTSTORE::default();
+        let mut msg: *mut core::ffi::c_void = std::ptr::null_mut();
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            path.as_ptr() as *const _,
+            // A catalog is a signed PKCS #7 (asked as "any content", it is
+            // taken for a CTL, which comes without the message).
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            None,
+            None,
+            None,
+            Some(&mut cat_store),
+            Some(&mut msg),
+            None,
+        )
+        .map_err(|e| format!("the driver's catalog could not be read: {e}"))?;
+        if msg.is_null() || cat_store.is_invalid() {
+            return Err("the driver's catalog is not a signed message".into());
+        }
+        // The signer: its issuer and serial number.
+        let mut size = 0u32;
+        CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, None, &mut size).map_err(|e| format!("the catalog has no signer: {e}"))?;
+        let mut info = vec![0u8; size as usize];
+        CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, Some(info.as_mut_ptr() as *mut _), &mut size).map_err(|e| format!("the catalog has no signer: {e}"))?;
+        let signer = CertGetSubjectCertificateFromStore(cat_store, encoding, info.as_ptr() as *const CERT_INFO);
+        let _ = CryptMsgClose(Some(msg));
+        if signer.is_null() {
+            let _ = CertCloseStore(Some(cat_store), 0);
+            return Err("the catalog's signer certificate is not in it".into());
+        }
+        let store_name = wide("TrustedPublisher");
+        let store = CertOpenStore(
+            CERT_STORE_PROV_SYSTEM_W,
+            CERT_QUERY_ENCODING_TYPE(0),
+            None,
+            CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT),
+            Some(store_name.as_ptr() as *const _),
+        )
+        .map_err(|e| format!("Trusted Publishers could not be opened: {e}"))?;
+        let present = CertFindCertificateInStore(store, encoding, 0, CERT_FIND_EXISTING, Some(signer as *const _), None);
+        let mut added: *mut CERT_CONTEXT = std::ptr::null_mut();
+        let result = if !present.is_null() {
+            let _ = CertFreeCertificateContext(Some(present));
+            Ok(())
+        } else {
+            CertAddCertificateContextToStore(Some(store), signer, CERT_STORE_ADD_NEW, Some(&mut added))
+                .map_err(|e| format!("the driver's signer could not be trusted: {e}"))
+        };
+        let _ = CertFreeCertificateContext(Some(signer));
+        let _ = CertCloseStore(Some(cat_store), 0);
+        result.map(|()| TrustedSigner { store, added })
+    }
+}
+
+/// `lunaris-agent virtual-display install`: the device, its driver, off.
+pub fn install() -> Result<(), String> {
+    let dir = driver_dir().ok_or("the driver's files are not beside the agent (drivers\\vdd)")?;
+    let inf = dir.join("MttVDD.inf");
+    write_settings(Mode { width: 1920, height: 1080, fps: 60 })?;
+    eprintln!("Trusting the driver's signer for the install...");
+    let _trust = trust_signer(&dir.join("MttVDD.cat"))?;
+    if find_device().is_none() {
+        eprintln!("Making the virtual screen's device...");
+        unsafe {
+            let set = SetupDiCreateDeviceInfoList(Some(&GUID_DEVCLASS_DISPLAY), None).map_err(|e| format!("SetupDiCreateDeviceInfoList: {e}"))?;
+            let mut data = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            let class_name = wide("Display");
+            let made = SetupDiCreateDeviceInfoW(set, PCWSTR(class_name.as_ptr()), &GUID_DEVCLASS_DISPLAY, PCWSTR::null(), None, DICD_GENERATE_ID, Some(&mut data))
+                .and_then(|()| {
+                    // REG_MULTI_SZ: the id, then an empty string.
+                    let mut ids = wide(HARDWARE_ID);
+                    ids.push(0);
+                    let bytes: Vec<u8> = ids.iter().flat_map(|c| c.to_le_bytes()).collect();
+                    SetupDiSetDeviceRegistryPropertyW(set, &mut data, SPDRP_HARDWAREID, Some(&bytes))
+                })
+                .and_then(|()| SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&data)));
+            let _ = SetupDiDestroyDeviceInfoList(set);
+            made.map_err(|e| format!("the virtual screen's device could not be made: {e}"))?;
+        }
+    }
+    let inf_w = wide(&inf.to_string_lossy());
+    let hwid = wide(HARDWARE_ID);
+    let mut reboot = windows::core::BOOL(0);
+    eprintln!("Installing the driver...");
+    unsafe {
+        UpdateDriverForPlugAndPlayDevicesW(None, PCWSTR(hwid.as_ptr()), PCWSTR(inf_w.as_ptr()), INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE, Some(&mut reboot))
+            .map_err(|e| format!("the driver could not be installed: {e}"))?;
+    }
+    // Off until a stream shows it.
+    let device = find_device().ok_or("the virtual screen's device is gone")?;
+    let node = devnode(&device)?;
+    if running(node) {
+        enable(node, false)?;
+    }
+    let _ = std::fs::remove_file(on_marker());
+    println!("The virtual screen is installed (off until a stream shows it).");
+    Ok(())
+}
+
+/// `lunaris-agent virtual-display uninstall`: the device and its driver go.
+pub fn uninstall() -> Result<(), String> {
+    if let Some(device) = find_device() {
+        unsafe {
+            DiUninstallDevice(HWND::default(), device.set, &device.data, 0, None).map_err(|e| format!("the virtual screen's device could not be removed: {e}"))?;
+        }
+    }
+    if let Some(dir) = driver_dir() {
+        let inf = wide(&dir.join("MttVDD.inf").to_string_lossy());
+        unsafe {
+            if let Err(e) = DiUninstallDriverW(None, PCWSTR(inf.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), None) {
+                log::warn!("[virtual display] the driver package stays: {e}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(config_dir());
+    Ok(())
+}
+
+/// The driver's display: its GDI name (`\\.\DISPLAYn`) and whether it is
+/// on the desktop.
+fn virtual_display() -> Option<(String, bool)> {
+    let mut i = 0;
+    loop {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool() {
+            return None;
+        }
+        i += 1;
+        if from_wide(&dd.DeviceString) == DEVICE_STRING {
+            // A monitor on it: an adapter without one is not there yet.
+            let mut monitor = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            if !unsafe { EnumDisplayDevicesW(PCWSTR(dd.DeviceName.as_ptr()), 0, &mut monitor, 0) }.as_bool() {
+                continue;
+            }
+            return Some((from_wide(&dd.DeviceName), (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 != 0));
+        }
+    }
+}
+
+/// The GDI name of the driver's display on the desktop.
+fn virtual_display_name() -> Option<String> {
+    virtual_display().filter(|(_, on_desktop)| *on_desktop).map(|(name, _)| name)
+}
+
+/// Puts the driver's display on the desktop, right of the others, at `mode`
+/// (Windows does not always extend the desktop to a new monitor itself).
+fn attach(name: &str, mode: Mode) -> Result<(), String> {
+    // The right edge of the desktop.
+    let mut right = 0i32;
+    let mut i = 0;
+    loop {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool() {
+            break;
+        }
+        i += 1;
+        if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 == 0 {
+            continue;
+        }
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if unsafe { EnumDisplaySettingsW(PCWSTR(dd.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
+            let x = unsafe { dm.Anonymous1.Anonymous2.dmPosition.x };
+            right = right.max(x + dm.dmPelsWidth as i32);
+        }
+    }
+    let name_w = wide(name);
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    dm.dmPelsWidth = mode.width;
+    dm.dmPelsHeight = mode.height;
+    dm.Anonymous1.Anonymous2.dmPosition = POINTL { x: right, y: 0 };
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_POSITION;
+    let r = unsafe { ChangeDisplaySettingsExW(PCWSTR(name_w.as_ptr()), Some(&dm), None, CDS_UPDATEREGISTRY | CDS_NORESET, None) };
+    if r != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!("the virtual screen could not join the desktop ({})", r.0));
+    }
+    let r = unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
+    if r != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!("the desktop could not be extended to the virtual screen ({})", r.0));
+    }
+    Ok(())
+}
+
+fn set_mode(name: &str, mode: Mode) -> Result<(), String> {
+    let name_w = wide(name);
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    dm.dmPelsWidth = mode.width;
+    dm.dmPelsHeight = mode.height;
+    dm.dmDisplayFrequency = mode.fps;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    let r = unsafe { ChangeDisplaySettingsExW(PCWSTR(name_w.as_ptr()), Some(&dm), None, CDS_TYPE(0), None) };
+    if r != DISP_CHANGE_SUCCESSFUL {
+        // Without the rate (a rate the driver rounded).
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        let r = unsafe { ChangeDisplaySettingsExW(PCWSTR(name_w.as_ptr()), Some(&dm), None, CDS_TYPE(0), None) };
+        if r != DISP_CHANGE_SUCCESSFUL {
+            return Err(format!("the virtual screen could not be set to {}x{} ({})", mode.width, mode.height, r.0));
+        }
+    }
+    Ok(())
+}
+
+/// Turns the screen on at `mode`; its GDI name.
+pub fn turn_on(mode: Mode) -> Result<String, String> {
+    let device = find_device().ok_or("The virtual screen is not installed on this computer.")?;
+    let node = devnode(&device)?;
+    write_settings(mode)?;
+    if running(node) {
+        // On already (left on, or by hand): again, so it reads the mode.
+        enable(node, false)?;
+    }
+    let _ = std::fs::write(on_marker(), b"on");
+    enable(node, true)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut attached_once = false;
+    let name = loop {
+        match virtual_display() {
+            Some((name, true)) => break name,
+            Some((name, false)) if !attached_once => {
+                attached_once = true;
+                if let Err(e) = attach(&name, mode) {
+                    log::warn!("[virtual display] {e}");
+                }
+            }
+            _ => {}
+        }
+        if Instant::now() > deadline {
+            let _ = enable(node, false);
+            let _ = std::fs::remove_file(on_marker());
+            return Err(match virtual_display() {
+                Some((name, false)) => format!("The virtual screen ({name}) is there, but Windows did not put it on the desktop."),
+                _ => "The virtual screen's driver started, but Windows shows no display for it.".into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if let Err(e) = set_mode(&name, mode) {
+        // Shown at the mode it came with; the stream scales it.
+        log::warn!("[virtual display] {e}");
+    }
+    Ok(name)
+}
+
+/// Turns it off; Windows lays the monitors out as it last saved them.
+pub fn turn_off() {
+    if let Some(device) = find_device() {
+        if let Ok(node) = devnode(&device) {
+            if running(node) {
+                if let Err(e) = enable(node, false) {
+                    log::warn!("[virtual display] {e}");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(on_marker());
+    // The monitors as saved (the layout with them off never is).
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+    if r != 0 {
+        log::debug!("[virtual display] SetDisplayConfig(database) = {r}");
+    }
+}
+
+pub fn restore_at_start() {
+    if on_marker().exists() {
+        log::info!("[virtual display] left on by the agent before; turning it off");
+        turn_off();
+    }
+}
+
+/// The GDI name of a path's source.
+fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    name.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    name.header.adapterId = path.sourceInfo.adapterId;
+    name.header.id = path.sourceInfo.id;
+    let r = unsafe { DisplayConfigGetDeviceInfo(&mut name.header) };
+    (r == 0).then(|| from_wide(&name.viewGdiDeviceName))
+}
+
+/// `off`: only the virtual screen stays on the desktop (at 0,0: the main
+/// one), not saved, so turning the virtual screen off brings the monitors
+/// back as they were. `!off`: the saved layout again.
+pub fn monitors_off(off: bool) -> Result<(), String> {
+    if !off {
+        let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+        return if r == 0 { Ok(()) } else { Err(format!("SetDisplayConfig = {r}")) };
+    }
+    let name = virtual_display_name().ok_or("the virtual screen is not on")?;
+    let mut paths_n = 0u32;
+    let mut modes_n = 0u32;
+    unsafe {
+        let r = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, &mut modes_n);
+        if r != ERROR_SUCCESS {
+            return Err(format!("GetDisplayConfigBufferSizes = {}", r.0));
+        }
+    }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths_n as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes_n as usize];
+    unsafe {
+        let r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, paths.as_mut_ptr(), &mut modes_n, modes.as_mut_ptr(), None);
+        if r != ERROR_SUCCESS {
+            return Err(format!("QueryDisplayConfig = {}", r.0));
+        }
+    }
+    paths.truncate(paths_n as usize);
+    modes.truncate(modes_n as usize);
+    let mut path = paths
+        .iter()
+        .find(|p| source_name(p).is_some_and(|n| n.eq_ignore_ascii_case(&name)))
+        .copied()
+        .ok_or("the virtual screen has no display path")?;
+    if paths.len() == 1 {
+        return Ok(());
+    }
+    // Its own modes only, renumbered.
+    const INVALID: u32 = 0xffff_ffff;
+    let mut kept = Vec::new();
+    unsafe {
+        let source_idx = path.sourceInfo.Anonymous.modeInfoIdx;
+        if source_idx != INVALID {
+            let mut m = modes[source_idx as usize];
+            m.Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+            kept.push(m);
+            path.sourceInfo.Anonymous.modeInfoIdx = 0;
+        }
+        let target_idx = path.targetInfo.Anonymous.modeInfoIdx;
+        if target_idx != INVALID {
+            kept.push(modes[target_idx as usize]);
+            path.targetInfo.Anonymous.modeInfoIdx = kept.len() as u32 - 1;
+        }
+    }
+    let r = unsafe { SetDisplayConfig(Some(&[path]), Some(&kept), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) };
+    if r != 0 {
+        return Err(format!("SetDisplayConfig = {r}"));
+    }
+    Ok(())
+}
+

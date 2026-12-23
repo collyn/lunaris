@@ -32,6 +32,11 @@
 ; with it (agent/src/game_mouse/). Its setup also goes beside a sharing
 ; agent (drivers\), so the server's administrators can install it later
 ; from the web or the viewer.
+;
+; With /DVDD_DIR=<folder of the Virtual Display Driver's files: MttVDD.inf,
+; MttVDD.cat, MttVDD.dll> and /DVDD_LICENSE (CI fetches them, pinned), the
+; component "Virtual screen" installs that driver, turned off: a viewer
+; shows it at the stream's size (agent/src/virtual_display/).
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -402,6 +407,30 @@ Section "Game mouse driver (usbip-win2)" SecGameMouse
 SectionEnd
 !endif
 
+; The virtual screen: the Virtual Display Driver (MIT, VirtualDrivers,
+; https://github.com/VirtualDrivers/Virtual-Display-Driver; an IddCx
+; user-mode driver signed through SignPath). Installed with sharing, its
+; device off: the agent turns it on while a viewer shows the screen
+; "Virtual screen" (any size, no monitor needed) and off after.
+!ifdef VDD_DIR
+!ifndef VDD_LICENSE
+  !error "VDD_DIR needs VDD_LICENSE (the Virtual Display Driver's LICENSE)"
+!endif
+Section "Virtual screen (Virtual Display Driver)" SecVirtualDisplay
+  SetOutPath "$INSTDIR\drivers\vdd"
+  File "${VDD_DIR}\MttVDD.inf"
+  File "${VDD_DIR}\MttVDD.cat"
+  File "${VDD_DIR}\MttVDD.dll"
+  SetOutPath "$INSTDIR\licenses"
+  File "/oname=Virtual-Display-Driver-LICENSE.txt" "${VDD_LICENSE}"
+  SetOutPath "$INSTDIR"
+  DetailPrint "Installing the virtual screen (turned off until a viewer shows it)"
+  nsExec::ExecToLog '"$INSTDIR\${EXE}" virtual-display install'
+  Pop $1
+  DetailPrint "Virtual screen install ended with $1"
+SectionEnd
+!endif
+
 Section "-Service and records"
   ; Record what was installed so the uninstaller removes exactly that.
   FileOpen $LogFile "$INSTDIR\install.log" w
@@ -424,6 +453,9 @@ Section "-Service and records"
     StrCmp $ServiceExisted 1 0 svc_done
       DetailPrint "This computer is no longer shared: removing the Lunaris Agent service"
       nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
+  ; The virtual screen's device and driver (nothing when it was not installed).
+  IfFileExists "$INSTDIR\drivers\vdd\MttVDD.inf" 0 +2
+    nsExec::ExecToLog '"$INSTDIR\${EXE}" virtual-display uninstall'
       Pop $0
     Goto svc_done
   share_on:
@@ -526,6 +558,9 @@ SectionEnd
 !ifdef USBIP_SETUP
   !insertmacro MUI_DESCRIPTION_TEXT ${SecGameMouse} "With sharing: usbip-win2, the driver of the agent's game mouse, for games whose anti-cheat ignores injected mouse moves (League of Legends). Not installed when it is there already."
 !endif
+!ifdef VDD_DIR
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecVirtualDisplay} "With sharing: a virtual screen that viewers can show at any size, with no monitor. Installed turned off; on only while a viewer shows it."
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; What is ticked at first: the viewer always; sharing and its tray when the
@@ -543,6 +578,9 @@ Function ChooseDefaults
     SectionSetFlags ${SecHelper} 0
 !ifdef USBIP_SETUP
     SectionSetFlags ${SecGameMouse} 0
+!endif
+!ifdef VDD_DIR
+    SectionSetFlags ${SecVirtualDisplay} 0
 !endif
   cd_share:
 !ifdef USBIP_SETUP

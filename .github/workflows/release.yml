@@ -574,7 +574,20 @@ jobs:
           if ((Get-FileHash $usbipSetup -Algorithm SHA256).Hash -ne "38CAD6D4432B52D5BB9409D9AD03B72FDFFC4ADA4CD3A48FBECA1A2752A8518A") { throw "usbip-win2 setup: unexpected SHA-256" }
           if ((Get-FileHash $usbipLicense -Algorithm SHA256).Hash -ne "723572B1487231EDCC3A2594DA30961C693DA7A0D7B676CA718FE3391920B8CA") { throw "usbip-win2 LICENSE: unexpected SHA-256" }
 
-          makensis /DVERSION=$version "/DUSBIP_SETUP=$usbipSetup" "/DUSBIP_LICENSE=$usbipLicense" scripts/packaging/agent-installer.nsi
+          # The Virtual Display Driver (MIT), the virtual screen's driver: a
+          # component of the installer, turned off once installed
+          # (agent/src/virtual_display/windows.rs). Pinned by SHA-256.
+          $vddVersion = "26.12.3"
+          $vddZip = "$env:RUNNER_TEMP\VirtualDisplayDriver-$vddVersion-x64.zip"
+          $vddDir = "$env:RUNNER_TEMP\vdd"
+          $vddLicense = "$env:RUNNER_TEMP\Virtual-Display-Driver-LICENSE.txt"
+          Invoke-WebRequest -Uri "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/$vddVersion/VirtualDisplayDriver-x64.Driver.Only.zip" -OutFile $vddZip
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/VirtualDrivers/Virtual-Display-Driver/$vddVersion/LICENSE" -OutFile $vddLicense
+          if ((Get-FileHash $vddZip -Algorithm SHA256).Hash -ne "9238068C6288E05445381E7BFB111D71E1A554D44F5F9293D5156D181C83C066") { throw "Virtual Display Driver: unexpected SHA-256" }
+          if ((Get-FileHash $vddLicense -Algorithm SHA256).Hash -ne "C2285C867DDC9B88F43B4F8FA2C77A9EEC66207166C1217B37353A2CCD62AC03") { throw "Virtual Display Driver LICENSE: unexpected SHA-256" }
+          Expand-Archive -Path $vddZip -DestinationPath $vddDir -Force
+
+          makensis /DVERSION=$version "/DUSBIP_SETUP=$usbipSetup" "/DUSBIP_LICENSE=$usbipLicense" "/DVDD_DIR=$vddDir" "/DVDD_LICENSE=$vddLicense" scripts/packaging/agent-installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
         shell: pwsh
 

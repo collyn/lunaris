@@ -118,6 +118,8 @@ dependencies = [
  "native-tls",
  "num-derive 0.5.1",
  "num-traits",
+ "objc2",
+ "objc2-foundation",
  "once_cell",
  "png",
  "prost",

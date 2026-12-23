@@ -58,6 +58,7 @@ mod status;
 mod stream_priority;
 mod video;
 mod viewers;
+mod virtual_display;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;
@@ -312,6 +313,14 @@ enum Command {
         #[command(subcommand)]
         action: id_access::IdCommand,
     },
+    /// The virtual screen (Windows, macOS): `install`/`uninstall` (Windows,
+    /// elevated; the installer runs them), `status`, `on [WxH@Hz]` to try it
+    /// by hand (Enter turns it off), `off`
+    #[command(name = "virtual-display")]
+    VirtualDisplay {
+        action: String,
+        size: Option<String>,
+    },
 }
 
 /// `--probe-encoders`: open each codec's encoder for real and report it.
@@ -479,6 +488,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         }
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),
         Some(Command::Id { action }) => return id_access::cli(&config_path, action),
+        Some(Command::VirtualDisplay { action, size }) => return virtual_display::run_cli(action, size.as_deref()).await.map_err(Into::into),
         None => {}
     }
 
@@ -1009,6 +1019,8 @@ pub async fn run_agent(
     CONNECTED_TO_SERVER.store(false, std::sync::atomic::Ordering::SeqCst);
     // A GNOME dock left hidden by an agent that stopped mid-stream.
     crate::gnome_dock::restore_left_hidden();
+    // A virtual screen left on by an agent that stopped mid-stream.
+    std::thread::spawn(crate::virtual_display::restore_at_start);
     // macOS: the privacy permissions the person here gives once; asking
     // lists this program (as it is signed) in System Settings.
     #[cfg(target_os = "macos")]
@@ -2910,6 +2922,10 @@ async fn run_session_logic(
                             info!("[GetCapabilities] Discovered {} display(s)", display_list.len());
                             for d in &display_list {
                                 info!("  Display: {} ({}) {}x{} @{}Hz primary={}", d.id, d.name, d.width, d.height, d.refresh_rate, d.is_primary);
+                                // The virtual screen while on is listed as itself (below).
+                                if crate::virtual_display::shown_id().as_deref() == Some(d.id.as_str()) {
+                                    continue;
+                                }
                                 displays.push(common::DisplayInfoMsg {
                                     id: d.id.clone(),
                                     name: d.name.clone(),
@@ -2921,6 +2937,18 @@ async fn run_session_logic(
                             }
                         }
                         Err(e) => error!("Failed to list displays: {:?}", e),
+                    }
+                    // The virtual screen, where it can be made: a screen of its
+                    // own in the viewer's list (no size: the stream's).
+                    if own_screen && crate::virtual_display::available() {
+                        displays.push(common::DisplayInfoMsg {
+                            id: crate::virtual_display::VIRTUAL_ID.to_string(),
+                            name: "Virtual screen".to_string(),
+                            width: 0,
+                            height: 0,
+                            refresh_rate: 0.0,
+                            is_primary: false,
+                        });
                     }
 
                     // 3. Query encoders (fast, non-blocking)

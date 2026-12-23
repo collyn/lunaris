@@ -28,6 +28,7 @@ import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, e
 import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, comboStrokes, escapeCanBeKept, keyboardLockFor, readSystemKeys, secureAddress, tapsUnderMeta, vkOfCode } from '../keyboard';
 import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
+import { listedScreenId, namedScreens, screenLabel } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
 /** The keys bar above the phone keyboard, in order. The first eleven are the
@@ -1830,7 +1831,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             addLog(`Received capabilities: ${payload.displays?.length || 0} displays, ${payload.encoders?.length || 0} encoders`);
             // While a source is shown the display list is the source's own
             // (it comes on the general channel as "source_displays").
-            if (payload.displays && !activeSource) setAvailableDisplays(payload.displays);
+            if (payload.displays && !activeSource) setAvailableDisplays(namedScreens(payload.displays, t));
             if (payload.encoders) setAvailableEncoders(payload.encoders);
             if (payload.gpu_info) setAgentGpuInfo(payload.gpu_info);
             if (payload.host_os) setAgentHostOs(String(payload.host_os).toLowerCase());
@@ -2029,7 +2030,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         if (msg.data?.type === 'CapabilitiesResponse' && msg.data?.payload) {
           const payload = msg.data.payload;
           // A source's displays are its own (sent in its session), not the host's.
-          if (payload.displays && !sourceId) setAvailableDisplays(payload.displays);
+          if (payload.displays && !sourceId) setAvailableDisplays(namedScreens(payload.displays, t));
           if (payload.encoders) setAvailableEncoders(payload.encoders);
           if (payload.gpu_info) setAgentGpuInfo(payload.gpu_info);
         }
@@ -4730,7 +4731,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             footerNote={t('Applies to this session and is kept for this computer.')}
             displays={availableDisplays.map(d => ({
               id: d.id,
-              label: `${d.name} (${d.width}x${d.height} @ ${Math.round(d.refresh_rate)}Hz)${d.is_primary ? ' ★' : ''}`,
+              label: screenLabel(d, t),
             }))}
             unsupportedCodecs={(['h264', 'h265', 'av1'] as const).filter(c => !supportedCodecs[c])}
           codecLabels={{
@@ -4929,7 +4930,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           footerNote={t('Applies to this session and is kept for this computer.')}
           displays={availableDisplays.map(d => ({
             id: d.id,
-            label: `${d.name} (${d.width}x${d.height} @ ${Math.round(d.refresh_rate)}Hz)${d.is_primary ? ' ★' : ''}`,
+            label: screenLabel(d, t),
           }))}
           unsupportedCodecs={(['h264', 'h265', 'av1'] as const).filter(c => !supportedCodecs[c])}
           codecLabels={{
@@ -4992,7 +4993,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               if (combo) for (const [vk, isDown] of comboStrokes(combo.keys)) sendRawKeyEvent(vk, isDown, 0);
             }}
             displays={availableDisplays}
-            activeDisplay={activeDisplay}
+            activeDisplay={listedScreenId(activeDisplay)}
             onDisplay={(id) => updateSetting('display', id)}
             quality={currentQuality()}
             onQuality={applyQuality}
