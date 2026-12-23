@@ -491,9 +491,9 @@ pub async fn setup_bridge_session(
     // computer's picture). A screen that cannot be made ends the session
     // with why; this computer's own screen is not shown instead.
     let virtual_display = match crate::virtual_display::wanted(display_id.as_deref()) {
-        Some(alone) if source.is_none() => {
+        Some(others) if source.is_none() => {
             let mode = crate::virtual_display::Mode::for_stream(width, height, fps);
-            Some(crate::virtual_display::acquire(mode, alone).await.map_err(|e| anyhow::anyhow!(e))?)
+            Some(crate::virtual_display::acquire(mode, others).await.map_err(|e| anyhow::anyhow!(e))?)
         }
         _ => None,
     };

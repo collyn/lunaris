@@ -5477,6 +5477,10 @@ select option:disabled { color: var(--text-subtle); }
   line-height: 1.5;
   color: var(--text-muted);
 }
+.csd-cover-text { width: 100%; min-height: 4.5em; resize: vertical; }
+.csd-cover-picture { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.csd-cover-preview { width: 160px; height: 90px; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--border); }
+.csd-cover-state { font-size: 0.9rem; color: var(--text-muted); }
 .csd-password { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; min-width: 0; }
 .csd-password-value {
   min-width: 0;

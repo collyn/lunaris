@@ -1,11 +1,16 @@
 // The host's virtual screen (agent/src/virtual_display): a screen made for
 // the stream at its size and rate, no monitor needed. The agent lists it
 // among the displays as `virtual` (no size); a viewer asks for it by that
-// id, or by `virtual:alone` to also turn the host's own monitors off while
-// it is shown.
+// id, by `virtual:alone` to also turn the host's own monitors off while it
+// is shown, or by `virtual:cover` to cover them with the administrator's
+// picture and words instead.
 
 export const VIRTUAL_SCREEN = 'virtual';
 export const VIRTUAL_SCREEN_ALONE = 'virtual:alone';
+export const VIRTUAL_SCREEN_COVER = 'virtual:cover';
+
+/** What becomes of the host's own monitors while the virtual screen is shown. */
+export type OtherMonitors = 'keep' | 'off' | 'cover';
 
 export interface ScreenInfo {
   id: string;
@@ -18,7 +23,7 @@ export interface ScreenInfo {
 
 /** Whether a screen id is the virtual screen (either way). */
 export function isVirtualScreen(id: string | null | undefined): boolean {
-  return id === VIRTUAL_SCREEN || id === VIRTUAL_SCREEN_ALONE;
+  return id === VIRTUAL_SCREEN || id === VIRTUAL_SCREEN_ALONE || id === VIRTUAL_SCREEN_COVER;
 }
 
 /** The id of the list's entry for a chosen screen id. */
@@ -26,14 +31,18 @@ export function listedScreenId(id: string): string {
   return isVirtualScreen(id) ? VIRTUAL_SCREEN : id;
 }
 
-/** Whether the host's monitors go off with the chosen screen. */
-export function monitorsOff(id: string): boolean {
-  return id === VIRTUAL_SCREEN_ALONE;
+/** What becomes of the host's monitors with the chosen screen. */
+export function otherMonitors(id: string): OtherMonitors {
+  if (id === VIRTUAL_SCREEN_ALONE) return 'off';
+  if (id === VIRTUAL_SCREEN_COVER) return 'cover';
+  return 'keep';
 }
 
-/** The virtual screen's id with the host's monitors on or off. */
-export function virtualScreenId(off: boolean): string {
-  return off ? VIRTUAL_SCREEN_ALONE : VIRTUAL_SCREEN;
+/** The virtual screen's id with the host's monitors as asked. */
+export function virtualScreenId(others: OtherMonitors): string {
+  if (others === 'off') return VIRTUAL_SCREEN_ALONE;
+  if (others === 'cover') return VIRTUAL_SCREEN_COVER;
+  return VIRTUAL_SCREEN;
 }
 
 /** A screen's line in the lists: its name and mode, or for the virtual

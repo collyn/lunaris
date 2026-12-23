@@ -170,6 +170,48 @@ pub struct AgentInfo {
     /// such question (and would end the channel on one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub id_access: bool,
+    /// The agent may ask the helper to cover this computer's screens
+    /// ([`Cover`]): a helper that can says so with [`COVER_READY_LINE`].
+    /// Older agents leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cover: bool,
+}
+
+/// This computer's screens covered while a viewer works on a virtual one
+/// (the people here see a picture and a few words, not what is done): a
+/// window over every screen but those in `keep`. `on` false takes the
+/// covers down.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cover {
+    #[serde(default)]
+    pub on: bool,
+    /// The words shown, as the administrator set them (lines apart with
+    /// `\n`); empty: the helper's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// A picture file the helper may read (PNG or JPEG), shown filling the
+    /// screen; none: a plain background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The screens not covered, by name (Windows: `\\.\DISPLAY3`), or by
+    /// place as `@x,y` (their top left corner on the desktop): the one the
+    /// viewer sees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
+}
+
+/// The helper covers screens when asked: the agent says so from now on.
+pub const COVER_READY_LINE: &str = "@lunaris-cover-ready";
+const COVER_PREFIX: &str = "@lunaris-cover ";
+
+/// The line of the cover, agent to helper (without the newline).
+pub fn cover_line(cover: &Cover) -> String {
+    format!("{COVER_PREFIX}{}", serde_json::to_string(cover).unwrap_or_default())
+}
+
+/// The cover in a line of [`cover_line`]; None for anything else.
+pub fn parse_cover_line(line: &str) -> Option<Cover> {
+    serde_json::from_str(line.trim().strip_prefix(COVER_PREFIX)?).ok()
 }
 
 /// The agent's ID access (remote by ID and password through Lunadesk), as
@@ -392,6 +434,9 @@ pub enum HelperRequest {
     /// Asks for the ID state ([`IdState`]), with the password or not; only
     /// to an agent whose [`AgentInfo::id_access`] is set.
     IdAsk { password: bool },
+    /// This helper covers screens when asked ([`COVER_READY_LINE`]); only
+    /// to an agent whose [`AgentInfo::cover`] is set.
+    CoverReady,
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -419,6 +464,14 @@ pub trait Answerer: Send + Sync + 'static {
     }
     /// The helper of `viewers_attach`'s `token` went away.
     fn viewers_detach(&self, _token: u64) {}
+    /// A helper covers screens from now on: the cover as it is now, then
+    /// every change, goes to `sink` (which must not block). Returns what
+    /// [`Answerer::cover_detach`] takes.
+    fn cover_attach(&self, _sink: Box<dyn Fn(Cover) + Send + Sync>) -> u64 {
+        0
+    }
+    /// The helper of `cover_attach`'s `token` went away.
+    fn cover_detach(&self, _token: u64) {}
     /// The person here disconnects the session of connection `id`.
     fn disconnect(&self, _id: &str) {}
     /// The ID access state, with the password when `password`; None when
@@ -523,6 +576,8 @@ where
     let (viewers_tx, mut viewers_rx) = mpsc::unbounded_channel::<Viewers>();
     let viewers_token = std::sync::Mutex::new(None::<u64>);
     let (id_tx, mut id_rx) = mpsc::unbounded_channel::<IdState>();
+    let (cover_tx, mut cover_rx) = mpsc::unbounded_channel::<Cover>();
+    let cover_token = std::sync::Mutex::new(None::<u64>);
     let mut reader = BufReader::new(reader);
     let read = async {
         loop {
@@ -559,6 +614,16 @@ where
                 }
                 continue;
             }
+            if line.trim() == COVER_READY_LINE {
+                let mut token = cover_token.lock().unwrap_or_else(|e| e.into_inner());
+                if token.is_none() {
+                    let tx = cover_tx.clone();
+                    *token = Some(answerer.cover_attach(Box::new(move |cover| {
+                        let _ = tx.send(cover);
+                    })));
+                }
+                continue;
+            }
             if line.trim() == VIEWERS_READY_LINE {
                 let mut token = viewers_token.lock().unwrap_or_else(|e| e.into_inner());
                 if token.is_none() {
@@ -586,6 +651,7 @@ where
                 Some(entry) = chat_rx.recv() => chat_line(&entry),
                 Some(viewers) = viewers_rx.recv() => viewers_line(&viewers),
                 Some(state) = id_rx.recv() => id_line(&state),
+                Some(cover) = cover_rx.recv() => cover_line(&cover),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -603,6 +669,9 @@ where
     }
     if let Some(token) = viewers_token.lock().unwrap_or_else(|e| e.into_inner()).take() {
         answerer.viewers_detach(token);
+    }
+    if let Some(token) = cover_token.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        answerer.cover_detach(token);
     }
     result
 }
@@ -623,6 +692,7 @@ pub async fn run_answerer<R, W>(
     on_chat: impl Fn(ChatEntry),
     on_viewers: impl Fn(Viewers),
     on_id: impl Fn(IdState),
+    on_cover: impl Fn(Cover),
     requests: &mut mpsc::UnboundedReceiver<HelperRequest>,
 ) -> io::Result<()>
 where
@@ -659,6 +729,10 @@ where
                 on_id(state);
                 continue;
             }
+            if let Some(cover) = parse_cover_line(&line) {
+                on_cover(cover);
+                continue;
+            }
             match parse_event_line(&line) {
                 Some(event) => on_event(event),
                 None => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question")),
@@ -675,6 +749,7 @@ where
                 HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
                 HelperRequest::Disconnect(id) => disconnect_line(&id),
                 HelperRequest::IdAsk { password } => id_ask_line(password).to_string(),
+                HelperRequest::CoverReady => COVER_READY_LINE.to_string(),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1391,7 +1466,7 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false }
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
@@ -1439,7 +1514,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1516,6 +1591,7 @@ mod tests {
                 move |entry| c.lock().unwrap().push(entry),
                 move |who| v.lock().unwrap().push(who),
                 move |state| d.lock().unwrap().push(state),
+                |_| {},
                 &mut arx,
             )
             .await
@@ -1534,7 +1610,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.
@@ -1655,6 +1731,11 @@ mod tests {
         assert_eq!(parse_disconnect_line(RESTART_LINE), None);
         assert_eq!(parse_viewers_line(&viewers_line(&viewers)), Some(viewers));
         assert_eq!(parse_viewers_line("@lunaris-viewers {}"), Some(Viewers::default()));
+
+        let cover = Cover { on: true, text: "In use\nBack at 5".into(), image: Some(r"C:\c.png".into()), keep: vec![r"\\.\DISPLAY3".into()] };
+        assert_eq!(parse_cover_line(&cover_line(&cover)), Some(cover));
+        assert_eq!(cover_line(&Cover::default()), r#"@lunaris-cover {"on":false}"#);
+        assert_eq!(parse_cover_line("@lunaris-viewers {}"), None);
         assert_eq!(parse_viewers_line("@lunaris-chat {}"), None);
     }
 
@@ -1692,13 +1773,13 @@ mod tests {
     async fn helper_side_turned_away() {
         for (sent, kind) in [(&b""[..], io::ErrorKind::NotConnected), (&b"hello\n"[..], io::ErrorKind::InvalidData)] {
             let (_atx, mut arx) = mpsc::unbounded_channel();
-            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
+            let r = run_answerer(sent, tokio::io::sink(), || panic!("ready"), |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
             assert_eq!(r.unwrap_err().kind(), kind);
         }
         // An agent that is ready, then sends something else.
         let (_atx, mut arx) = mpsc::unbounded_channel();
         let sent = format!("{READY_LINE}\nnonsense\n");
-        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
+        let r = run_answerer(sent.as_bytes(), tokio::io::sink(), || {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, |_| {}, &mut arx).await;
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 

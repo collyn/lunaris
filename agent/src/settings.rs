@@ -109,6 +109,32 @@ pub fn view(config: &AgentConfig, channel: &Channel) -> AgentSettingsMsg {
         version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         linked_by_address: channel.link,
+        cover_text: config.cover_text.clone(),
+        cover_image: crate::cover::image_path().is_some(),
+    }
+}
+
+/// A request as logged: a cover picture as its size, not its bytes.
+fn described(request: &SettingsRequest) -> String {
+    match request {
+        SettingsRequest::Change { change } if change.cover_image.is_some() => {
+            let mut change = change.clone();
+            change.cover_image = change.cover_image.map(|i| format!("<{} characters>", i.len()));
+            format!("{:?}", SettingsRequest::Change { change })
+        }
+        _ => format!("{request:?}"),
+    }
+}
+
+/// Whether a change is only of the covers' words and picture (read when the
+/// screens are covered): the services go on without starting again.
+fn only_cover(request: &SettingsRequest) -> bool {
+    match request {
+        SettingsRequest::Change { change } => {
+            let rest = AgentSettingsChange { cover_text: None, cover_image: None, ..change.clone() };
+            rest == AgentSettingsChange::default()
+        }
+        _ => false,
     }
 }
 
@@ -167,6 +193,15 @@ pub fn apply_change(config: &mut AgentConfig, change: &AgentSettingsChange, chan
     if let Some(mode) = &change.wayland_capture {
         config.wayland_capture = mode.clone();
     }
+    if let Some(text) = &change.cover_text {
+        config.cover_text = text.trim().to_string();
+    }
+    // Checked above (settings_change_error); a file of its own.
+    if let Some(image) = &change.cover_image {
+        let image = if image.is_empty() { None } else { common::cover_image_of(image).ok() };
+        crate::cover::set_image(image.as_ref().map(|(bytes, ext)| (bytes.as_slice(), *ext)))
+            .map_err(|e| invalid(&format!("The picture could not be kept: {e}")))?;
+    }
     // Direct and RustDesk clients log in with the access password.
     if config.direct_enabled || config.rustdesk_port.is_some() {
         crate::pairing::ensure_direct_password(config);
@@ -209,8 +244,8 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
     // them, `allowed`). Before the file is even read.
     if channel.link && !channel.trusted {
         info!(
-            "Settings: {:?} asked for by {} through {}: refused (that server did not prove the access password)",
-            request,
+            "Settings: {} asked for by {} through {}: refused (that server did not prove the access password)",
+            described(request),
             requester.unwrap_or("someone"),
             channel.via
         );
@@ -274,15 +309,19 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
         SettingsRequest::Apps { .. } | SettingsRequest::SetApps { .. } | SettingsRequest::InstallGameMouse => unreachable!("answered above"),
     };
     if let Err(refusal) = changed {
-        info!("Settings: {:?} asked for by {} through {}: refused ({})", request, who, channel.via, refusal.1);
+        info!("Settings: {} asked for by {} through {}: refused ({})", described(request), who, channel.via, refusal.1);
         return answer(None, None, Some(refusal));
     }
     if let Err(e) = crate::pairing::save_config(&config, path) {
         warn!("Settings: {} could not be saved: {}", path, e);
         return answer(None, None, Some((common::SETTINGS_FAILED, "That computer's settings could not be saved".into())));
     }
-    info!("Settings: {:?} made by {} through {}; local services start again with it", request, who, channel.via);
-    saved_changes().send_modify(|count| *count += 1);
+    if only_cover(request) {
+        info!("Settings: {} made by {} through {}", described(request), who, channel.via);
+    } else {
+        info!("Settings: {} made by {} through {}; local services start again with it", described(request), who, channel.via);
+        saved_changes().send_modify(|count| *count += 1);
+    }
     answer(Some(view(&config, channel)), None, None)
 }
 

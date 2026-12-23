@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, IdState, Question, Viewer, Viewers};
+use approval_channel::{AgentInfo, ChatEntry, Cover, ChatSend, Event, HelperRequest, IdState, Question, Viewer, Viewers};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The questions waiting for an answer, oldest first.
@@ -33,6 +33,24 @@ static PEOPLE: Mutex<Option<Vec<Viewer>>> = Mutex::new(None);
 /// ([`id_json`]) and not kept.
 static ID: Mutex<Option<IdState>> = Mutex::new(None);
 
+/// The covers of this computer's screens the agent asked for (none: down),
+/// and how many times that changed (the tray redraws on a change).
+static COVER: Mutex<(u64, Option<Cover>)> = Mutex::new((0, None));
+
+/// The agent asks for the screens to be covered, or not any more.
+pub fn on_cover(cover: Cover) {
+    let mut c = COVER.lock().unwrap_or_else(|e| e.into_inner());
+    c.0 += 1;
+    c.1 = Some(cover).filter(|c| c.on);
+}
+
+/// The covers as JSON (`approval_channel::Cover`) with the count of
+/// changes; no JSON while they are down.
+pub fn cover_json() -> (u64, Option<String>) {
+    let c = COVER.lock().unwrap_or_else(|e| e.into_inner());
+    (c.0, c.1.as_ref().and_then(|cover| serde_json::to_string(cover).ok()))
+}
+
 /// The agent said what the tray offers. One that passes on the chat, or
 /// says who is connected, is told that this helper shows it.
 pub fn on_info(info: AgentInfo) {
@@ -42,6 +60,9 @@ pub fn on_info(info: AgentInfo) {
         }
         if info.viewers {
             let _ = remote.send(HelperRequest::ViewersReady);
+        }
+        if info.cover {
+            let _ = remote.send(HelperRequest::CoverReady);
         }
     }
     *INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
@@ -207,6 +228,8 @@ pub fn set_remote(remote: Option<UnboundedSender<HelperRequest>>) {
         *VIEWERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *PEOPLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // The agent that asked for the covers is gone: they come down.
+        on_cover(Cover::default());
     }
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = remote;
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -238,7 +261,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());
         // The tray: the agent's web page, and its Restart.
-        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None, id_access: false });
+        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false });
         assert_eq!(web_url().as_deref(), Some("https://srv:8090/"));
         // An agent from before the chat: nothing is said of it, nothing sent.
         assert!(!chat_available());
@@ -247,7 +270,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Restart));
         // An agent with the chat is told this helper shows it; its lines
         // wait for the window, and what the person writes goes back.
-        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None, id_access: false });
+        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None, id_access: false, cover: false });
         assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
         // ... and that it shows who is connected.
         assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));

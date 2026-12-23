@@ -21,20 +21,29 @@ export type ComputerSettings = {
   version: string;
   os: string;
   linked_by_address?: boolean;
+  /** The words on covered screens (agent/src/cover.rs); empty: the tray's own. */
+  cover_text?: string;
+  /** Whether a picture is set for them. */
+  cover_image?: boolean;
 };
 
 /** The fields that can be changed (common::AgentSettingsChange). */
 const CHANGEABLE = [
   'direct_enabled', 'direct_port', 'approve_mode', 'server_sessions', 'allow_clipboard', 'allow_file_transfer',
-  'file_access', 'rustdesk_enabled', 'rustdesk_port', 'rustdesk_file_transfer', 'wayland_capture',
+  'file_access', 'rustdesk_enabled', 'rustdesk_port', 'rustdesk_file_transfer', 'wayland_capture', 'cover_text',
 ] as const;
+
+/** The most characters of the words on covered screens (common::MAX_COVER_TEXT_CHARS). */
+export const MAX_COVER_TEXT = 500;
 type Changeable = typeof CHANGEABLE[number];
 
 /** What differs between the settings loaded and the draft: the body of the PUT. */
 export const settingsChanges = (loaded: ComputerSettings, draft: ComputerSettings): Partial<ComputerSettings> => {
   const out: Partial<ComputerSettings> = {};
   for (const key of CHANGEABLE) {
-    if (draft[key] !== loaded[key]) (out as Record<Changeable, unknown>)[key] = draft[key];
+    if (draft[key] !== loaded[key] && !(key === 'cover_text' && (draft[key] ?? '') === (loaded[key] ?? ''))) {
+      (out as Record<Changeable, unknown>)[key] = draft[key];
+    }
   }
   return out;
 };

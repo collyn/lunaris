@@ -529,6 +529,13 @@ pub struct AgentSettingsMsg {
     /// is then not changed from there (that would cut the server off).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linked_by_address: bool,
+    /// The words on this computer's covered screens (a viewer on its
+    /// virtual screen asked them covered); empty: the helper's own.
+    #[serde(default)]
+    pub cover_text: String,
+    /// Whether a picture is set for the covered screens.
+    #[serde(default)]
+    pub cover_image: bool,
 }
 
 /// What to change of a computer's settings; a field left out keeps its
@@ -559,6 +566,47 @@ pub struct AgentSettingsChange {
     pub rustdesk_file_transfer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wayland_capture: Option<String>,
+    /// The words on covered screens ([`MAX_COVER_TEXT_CHARS`]; lines apart
+    /// with `\n`); empty: the helper's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_text: Option<String>,
+    /// The picture of covered screens: a PNG or JPEG file in base64 (at
+    /// most [`MAX_COVER_IMAGE_BYTES`]); empty: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_image: Option<String>,
+}
+
+/// The most characters of the words on covered screens.
+pub const MAX_COVER_TEXT_CHARS: usize = 500;
+/// The largest picture for covered screens (the web page makes it smaller).
+pub const MAX_COVER_IMAGE_BYTES: usize = 1536 * 1024;
+
+/// The picture of a [`AgentSettingsChange::cover_image`]: its bytes and
+/// file extension ("png" or "jpg"); Err with words for the person.
+pub fn cover_image_of(base64_text: &str) -> Result<(Vec<u8>, &'static str), String> {
+    use base64::Engine as _;
+    if base64_text.len() > MAX_COVER_IMAGE_BYTES / 3 * 4 + 8 {
+        return Err("The picture is too large (1.5 MB at most)".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_text.trim())
+        .map_err(|_| "The picture is not in base64".to_string())?;
+    if bytes.len() > MAX_COVER_IMAGE_BYTES {
+        return Err("The picture is too large (1.5 MB at most)".into());
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok((bytes, "png"))
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Ok((bytes, "jpg"))
+    } else {
+        Err("Use a PNG or JPEG picture".into())
+    }
+}
+
+/// Whether words fit covered screens: not too many, no control characters
+/// but line ends.
+pub fn valid_cover_text(text: &str) -> bool {
+    text.chars().count() <= MAX_COVER_TEXT_CHARS && !text.chars().any(|c| c.is_control() && c != '\n')
 }
 
 pub const APPROVE_MODES: [&str; 3] = ["password", "click", "password-click"];
@@ -607,6 +655,14 @@ pub fn settings_change_error(change: &AgentSettingsChange, current_direct_port: 
     }
     if !one_of(&change.file_access, &FILE_ACCESS_CHOICES) {
         return Some("File access is \"home\" or \"full\"".into());
+    }
+    if change.cover_text.as_deref().is_some_and(|t| !valid_cover_text(t)) {
+        return Some(format!("The words on covered screens: at most {MAX_COVER_TEXT_CHARS} characters, no control characters"));
+    }
+    if let Some(image) = change.cover_image.as_deref().filter(|i| !i.is_empty()) {
+        if let Err(e) = cover_image_of(image) {
+            return Some(e);
+        }
     }
     None
 }
@@ -1410,6 +1466,23 @@ pub enum ServerToClientMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_takes_png_or_jpeg_and_short_words() {
+        use base64::Engine as _;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        assert_eq!(cover_image_of(&b64(b"\x89PNG\r\n\x1a\nrest")).unwrap().1, "png");
+        assert_eq!(cover_image_of(&b64(&[0xff, 0xd8, 0xff, 0xe0, 1])).unwrap().1, "jpg");
+        assert!(cover_image_of(&b64(b"GIF89a")).is_err());
+        assert!(cover_image_of("not base64!").is_err());
+        assert!(cover_image_of(&b64(&vec![0xff; MAX_COVER_IMAGE_BYTES + 1])).is_err());
+        assert!(valid_cover_text("In use\nBack at 5"));
+        assert!(!valid_cover_text("bell\u{7}"));
+        assert!(!valid_cover_text(&"x".repeat(MAX_COVER_TEXT_CHARS + 1)));
+        let change = |text: &str, image: &str| AgentSettingsChange { cover_text: Some(text.into()), cover_image: Some(image.into()), ..Default::default() };
+        assert_eq!(settings_change_error(&change("ok", ""), 0), None);
+        assert!(settings_change_error(&change("ok", "AAAA"), 0).is_some());
+    }
 
     #[test]
     fn macs_and_magic_packets() {

@@ -407,6 +407,16 @@ fn attach(name: &str, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the display `name` is on the desktop (its top left corner, in
+/// pixels): Qt places a screen there too, whatever its scale.
+pub fn position(name: &str) -> Option<(i32, i32)> {
+    let name_w = wide(name);
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe { EnumDisplaySettingsW(PCWSTR(name_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) }
+        .as_bool()
+        .then(|| unsafe { (dm.Anonymous1.Anonymous2.dmPosition.x, dm.Anonymous1.Anonymous2.dmPosition.y) })
+}
+
 fn set_mode(name: &str, mode: Mode) -> Result<(), String> {
     let name_w = wide(name);
     let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };

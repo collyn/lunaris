@@ -268,7 +268,14 @@ impl approval_channel::Answerer for HelperQuestions {
             viewers: true,
             joined: Some(JOINED.load(std::sync::atomic::Ordering::SeqCst)),
             id_access: true,
+            cover: true,
         }
+    }
+    fn cover_attach(&self, sink: Box<dyn Fn(approval_channel::Cover) + Send + Sync>) -> u64 {
+        crate::cover::attach(sink)
+    }
+    fn cover_detach(&self, token: u64) {
+        crate::cover::detach(token)
     }
     fn chat_attach(&self, sink: Box<dyn Fn(approval_channel::ChatEntry) + Send + Sync>) -> u64 {
         crate::chat::attach(sink)

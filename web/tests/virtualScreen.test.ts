@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isVirtualScreen, listedScreenId, monitorsOff, virtualScreenId, screenLabel, namedScreens } from '../src/virtualScreen.ts';
+import { isVirtualScreen, listedScreenId, otherMonitors, virtualScreenId, screenLabel, namedScreens } from '../src/virtualScreen.ts';
 
 const t = (s: string) => (s === 'Virtual screen' ? 'Màn hình ảo' : s);
 
@@ -9,10 +9,14 @@ test('the virtual screen is asked for by its id, with or without the monitors', 
   assert.equal(isVirtualScreen('virtual:alone'), true);
   assert.equal(isVirtualScreen('0'), false);
   assert.equal(isVirtualScreen('default'), false);
-  assert.equal(virtualScreenId(true), 'virtual:alone');
-  assert.equal(virtualScreenId(false), 'virtual');
-  assert.equal(monitorsOff('virtual:alone'), true);
-  assert.equal(monitorsOff('virtual'), false);
+  assert.equal(isVirtualScreen('virtual:cover'), true);
+  assert.equal(virtualScreenId('off'), 'virtual:alone');
+  assert.equal(virtualScreenId('cover'), 'virtual:cover');
+  assert.equal(virtualScreenId('keep'), 'virtual');
+  assert.equal(otherMonitors('virtual:alone'), 'off');
+  assert.equal(otherMonitors('virtual:cover'), 'cover');
+  assert.equal(otherMonitors('virtual'), 'keep');
+  assert.equal(listedScreenId('virtual:cover'), 'virtual');
 });
 
 test('both ways of asking pick the one entry of the list', () => {

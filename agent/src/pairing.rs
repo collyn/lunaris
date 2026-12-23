@@ -137,6 +137,11 @@ pub struct AgentConfig {
     /// never used). Anything else counts as "auto" (`wayland_capture_preference`).
     #[serde(default = "default_wayland_capture")]
     pub wayland_capture: String,
+    /// The words on this computer's screens while they are covered (a
+    /// viewer works on its virtual screen and asked them covered; cover.rs).
+    /// Set by the server's administrators; empty: the tray's own words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover_text: String,
     /// Not read any more: until 0.9.5 the server's administrators could
     /// change this computer's settings (settings.rs) only while this was on.
     /// A computer added to a server is managed from it now. Kept in the file

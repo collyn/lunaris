@@ -60,6 +60,7 @@ mod video;
 mod viewers;
 mod virtual_display;
 mod host_audio;
+mod cover;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;

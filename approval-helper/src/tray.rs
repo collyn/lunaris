@@ -95,6 +95,23 @@ pub extern "C" fn lunaris_helper_id_state() -> *mut std::os::raw::c_char {
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
 }
 
+/// How many times the covers of the screens changed (qt_app.cpp redraws
+/// them on a change).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_cover_version() -> u64 {
+    crate::pending::cover_json().0
+}
+
+/// The covers of the screens as JSON (`approval_channel::Cover`), a string
+/// to give back to [`lunaris_helper_string_free`]; null while they are down.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_cover() -> *mut std::os::raw::c_char {
+    crate::pending::cover_json()
+        .1
+        .and_then(|json| std::ffi::CString::new(json).ok())
+        .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
 /// Someone is connected through ID access (Lunadesk) now: the
 /// bar at the top of the screen says so (qt_app.cpp).
 #[no_mangle]

@@ -6,6 +6,9 @@
 //! and messaged by selector; a macOS without them has no virtual screen
 //! (`available` is false and viewers do not list it).
 
+/// The screen's name (what a cover keeps uncovered: Qt names a Mac screen
+/// by it).
+pub const NAME: &str = "Lunaris virtual screen";
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -85,7 +88,7 @@ pub fn turn_on(mode: Mode) -> Result<String, String> {
         } else if responds(&descriptor, sel!(setQueue:)) {
             let _: () = msg_send![&*descriptor, setQueue: queue];
         }
-        let name = NSString::from_str("Lunaris virtual screen");
+        let name = NSString::from_str(NAME);
         let _: () = msg_send![&*descriptor, setName: &*name];
         let _: () = msg_send![&*descriptor, setMaxPixelsWide: mode.width.max(3840)];
         let _: () = msg_send![&*descriptor, setMaxPixelsHigh: mode.height.max(2160)];

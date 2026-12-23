@@ -179,9 +179,12 @@ pub async fn get_settings(admin: crate::auth::AdminUser, Path(host_id): Path<Str
     }
 }
 
+/// The largest settings change: a cover picture in base64 and the rest.
+pub const MAX_SETTINGS_BODY: usize = common::MAX_COVER_IMAGE_BYTES / 3 * 4 + 64 * 1024;
+
 /// The fields a change may have (`AgentSettingsChange`); anything else is
 /// refused, `remote_changes` above all.
-const CHANGE_FIELDS: [&str; 11] = [
+const CHANGE_FIELDS: [&str; 13] = [
     "direct_enabled",
     "direct_port",
     "approve_mode",
@@ -193,6 +196,8 @@ const CHANGE_FIELDS: [&str; 11] = [
     "rustdesk_port",
     "rustdesk_file_transfer",
     "wayland_capture",
+    "cover_text",
+    "cover_image",
 ];
 
 /// The change in a request's body, checked; or the response that says why

@@ -50,6 +50,8 @@
 #include <QScreen>
 #include <QMouseEvent>
 #include <QWidget>
+#include <QPointer>
+#include <cstdint>
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
@@ -85,6 +87,8 @@ bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
 void lunaris_helper_id_ask(bool password);
 char *lunaris_helper_id_state();
+std::uint64_t lunaris_helper_cover_version();
+char *lunaris_helper_cover();
 }
 
 namespace {
@@ -642,6 +646,110 @@ private:
 
 // Shows the bar while an ID session is open (`on`), for the first one the
 // agent lists; hides it otherwise.
+// ---- The covers of this computer's screens (agent/src/cover.rs) ----
+// While a viewer works on the virtual screen and asked for the others to be
+// covered: a window over each screen but the virtual one, with the picture
+// and the words the administrator set. Not to be closed from here (the
+// people here are not to see what is done); it goes when the agent says,
+// or when the agent goes away.
+class CoverWindow : public QWidget {
+public:
+    CoverWindow(QScreen *screen, const QImage &image, const QString &words)
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool), m_image(image), m_words(words) {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setWindowTitle(QStringLiteral("Lunaris"));
+        setScreen(screen);
+        setGeometry(screen->geometry());
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.fillRect(rect(), QColor(0x10, 0x14, 0x1c));
+        if (!m_image.isNull()) {
+            // Filling the screen, cut at the sides that do not fit.
+            const QSize size = m_image.size().scaled(this->size(), Qt::KeepAspectRatioByExpanding);
+            const QRect target(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
+            p.drawImage(target, m_image);
+        }
+        if (m_words.isEmpty())
+            return;
+        QFont font = p.font();
+        font.setPixelSize(std::max(18, height() / 24));
+        font.setWeight(QFont::DemiBold);
+        p.setFont(font);
+        const int margin = width() / 10;
+        const QRect area(margin, 0, width() - 2 * margin, height());
+        QRect box = p.boundingRect(area, Qt::AlignCenter | Qt::TextWordWrap, m_words);
+        const int pad = font.pixelSize();
+        box.adjust(-pad, -pad / 2, pad, pad / 2);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, m_image.isNull() ? 0 : 150));
+        p.drawRoundedRect(box, pad / 2, pad / 2);
+        p.setPen(Qt::white);
+        p.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, m_words);
+    }
+
+private:
+    QImage m_image;
+    QString m_words;
+};
+
+QList<QPointer<CoverWindow>> g_covers;
+QJsonObject g_cover_shown;
+
+void covers_down() {
+    for (auto &w : g_covers)
+        if (w)
+            w->close();
+    g_covers.clear();
+}
+
+// Puts the covers up as `cover` says (agent's approval_channel::Cover), on
+// the screens there are now.
+void covers_up(const QJsonObject &cover) {
+    covers_down();
+    QSet<QString> keep;
+    for (const auto &name : cover.value(QStringLiteral("keep")).toArray())
+        keep.insert(name.toString());
+    QString words = cover.value(QStringLiteral("text")).toString().trimmed();
+    if (words.isEmpty())
+        words = text("This computer is being used remotely.", "Máy tính này đang được điều khiển từ xa.");
+    QImage image;
+    const QString path = cover.value(QStringLiteral("image")).toString();
+    if (!path.isEmpty())
+        image.load(path);
+    for (QScreen *screen : QGuiApplication::screens()) {
+        const QPoint at = screen->geometry().topLeft();
+        if (keep.contains(screen->name()) || keep.contains(QStringLiteral("@%1,%2").arg(at.x()).arg(at.y())))
+            continue;
+        auto *w = new CoverWindow(screen, image, words);
+        w->showFullScreen();
+        g_covers.append(w);
+    }
+}
+
+void covers_poll() {
+    static std::uint64_t seen = 0;
+    const std::uint64_t version = lunaris_helper_cover_version();
+    if (version == seen)
+        return;
+    seen = version;
+    char *json = lunaris_helper_cover();
+    if (!json) {
+        g_cover_shown = QJsonObject();
+        covers_down();
+        return;
+    }
+    g_cover_shown = QJsonDocument::fromJson(QByteArray(json)).object();
+    lunaris_helper_string_free(json);
+    covers_up(g_cover_shown);
+}
+
 void show_id_bar(bool on) {
     static IdBar *bar = nullptr;
     if (QGuiApplication::platformName() == QLatin1String("wayland"))
@@ -1049,6 +1157,18 @@ void create_tray() {
     auto *chat_timer = new QTimer(g_tray);
     QObject::connect(chat_timer, &QTimer::timeout, [] { chat_poll(); });
     chat_timer->start(300);
+
+    // The covers of the screens, as the agent asks; again on the screens
+    // there are when one comes or goes.
+    auto *cover_timer = new QTimer(g_tray);
+    QObject::connect(cover_timer, &QTimer::timeout, [] { covers_poll(); });
+    cover_timer->start(250);
+    auto again = [] {
+        if (!g_cover_shown.isEmpty())
+            QTimer::singleShot(500, [] { covers_up(g_cover_shown); });
+    };
+    QObject::connect(g_app, &QGuiApplication::screenAdded, again);
+    QObject::connect(g_app, &QGuiApplication::screenRemoved, again);
 }
 
 void tray_show_message(const QString &title, const QString &message, int timeout_ms) {

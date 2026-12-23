@@ -12,7 +12,7 @@ import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type Connecti
 import GamepadTester from './GamepadTester';
 import type { AppWindowPrefs } from '../streamPrefs';
 import { readHostMute, saveHostMute } from '../hostMute';
-import { isVirtualScreen, listedScreenId, monitorsOff, virtualScreenId } from '../virtualScreen';
+import { isVirtualScreen, listedScreenId, otherMonitors, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** The settings the dialog edits (same names as the stored settings). */
 export type StreamSettingsValues = {
@@ -371,8 +371,12 @@ export default function StreamSettingsDialog({
                       <p className="ssd-row-hint" style={{ margin: '0 0 0.5rem' }}>
                         {t("A screen made for this stream, no monitor needed: its size and rate are the stream's (Video, Resolution; Native: 1920x1080). It goes away when the stream ends.")}
                       </p>
-                      <Row title={t("Turn the computer's monitors off")} hint={t('While the virtual screen is shown, windows open on it and the monitors there stay dark. They come back when the stream ends.')}>
-                        <Switch label={t("Turn the computer's monitors off")} checked={monitorsOff(values.display)} onChange={(v) => onChange('display', virtualScreenId(v))} />
+                      <Row title={t("The computer's monitors")} hint={t('While the virtual screen is shown. Off: windows open on it and the monitors stay dark. Covered: they show the picture and words the administrator set (Computer settings), so nobody there sees what you do. Both come back when the stream ends.')}>
+                        <select value={otherMonitors(values.display)} onChange={(e) => onChange('display', virtualScreenId(e.target.value as OtherMonitors))} aria-label={t("The computer's monitors")}>
+                          <option value="keep">{t('As they are')}</option>
+                          <option value="off">{t('Off')}</option>
+                          <option value="cover">{t('Covered')}</option>
+                        </select>
                       </Row>
                     </>
                   )}

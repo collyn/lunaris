@@ -454,7 +454,10 @@ pub(crate) async fn run_server(
         .route("/api/admin/server/lunadesk/require-mfa", post(lunadesk::set_require_mfa))
         .route(
             "/api/admin/hosts/{id}/settings",
-            get(host_settings::get_settings).put(host_settings::put_settings),
+            // A cover picture (base64) can be larger than the 2 MB default.
+            get(host_settings::get_settings)
+                .put(host_settings::put_settings)
+                .layer(axum::extract::DefaultBodyLimit::max(host_settings::MAX_SETTINGS_BODY)),
         )
         .route("/api/admin/hosts/{id}/settings/password", post(host_settings::password))
         // Applications offered on their own (host_settings.rs).

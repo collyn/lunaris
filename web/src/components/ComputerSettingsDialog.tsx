@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
-import { accessPasswordOk, portProblem, settingsChanges, type ComputerSettings } from '../computerSettings';
+import { accessPasswordOk, MAX_COVER_TEXT, portProblem, settingsChanges, type ComputerSettings } from '../computerSettings';
+import { coverImageOf } from '../coverImage';
 import HostAppsPanel from './HostAppsPanel';
 
 /**
@@ -16,12 +17,13 @@ import HostAppsPanel from './HostAppsPanel';
 
 const TOO_OLD = "That computer did not answer: its Lunaris agent is probably too old for this. Update it first.";
 
-type Category = 'security' | 'network' | 'capture' | 'apps';
+type Category = 'security' | 'network' | 'capture' | 'cover' | 'apps';
 
 const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'security', label: 'Security', icon: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></> },
   { key: 'network', label: 'Network', icon: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></> },
   { key: 'capture', label: 'Capture', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></> },
+  { key: 'cover', label: 'Covered screens', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M3 13l5-4 4 3 3-2 6 4M8 20h8" /></> },
   { key: 'apps', label: 'Applications', icon: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M17.5 14v7M14 17.5h7" /></> },
 ];
 
@@ -68,6 +70,10 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
   const busy = settingsBusy || appsBusy;
   const [password, setPassword] = useState<string | null>(null);
   const [customPassword, setCustomPassword] = useState('');
+  // A new picture for covered screens: undefined unchanged, '' taken away,
+  // else base64 (with its preview).
+  const [coverImage, setCoverImage] = useState<string | undefined>(undefined);
+  const [coverPreview, setCoverPreview] = useState('');
 
   const url = `${apiBase()}/api/admin/hosts/${encodeURIComponent(hostId)}/settings`;
 
@@ -81,7 +87,7 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
     return t(fallback);
   };
 
-  const take = (settings: ComputerSettings) => { setLoaded(settings); setDraft(settings); };
+  const take = (settings: ComputerSettings) => { setLoaded(settings); setDraft(settings); setCoverImage(undefined); setCoverPreview(''); };
 
   const load = useCallback(async () => {
     setLoadError('');
@@ -109,12 +115,14 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
     setDraft(d => (d ? { ...d, [key]: value } : d));
     setNotice('');
   };
-  const changes = loaded && draft ? settingsChanges(loaded, draft) : {};
+  const changes: Record<string, unknown> = loaded && draft ? settingsChanges(loaded, draft) : {};
+  if (coverImage !== undefined) changes.cover_image = coverImage;
   const dirty = Object.keys(changes).length > 0;
   const portError = (port: number) => (portProblem(port) ? t('Use a port from 1024 to 65535') : '');
   const draftError = draft
     ? (portError(draft.direct_port) || portError(draft.rustdesk_port)
-      || (draft.rustdesk_enabled && draft.rustdesk_port === draft.direct_port ? t('That port is the one for direct connections') : ''))
+      || (draft.rustdesk_enabled && draft.rustdesk_port === draft.direct_port ? t('That port is the one for direct connections') : '')
+      || ((draft.cover_text ?? '').length > MAX_COVER_TEXT ? t('The words are too long') : ''))
     : '';
 
   const save = async () => {
@@ -161,6 +169,19 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
       setBusy(false);
     }
   };
+
+  const pickCover = async (file: File | undefined) => {
+    if (!file) return;
+    setError(''); setNotice('');
+    try {
+      const { base64, preview } = await coverImageOf(file);
+      setCoverImage(base64);
+      setCoverPreview(preview);
+    } catch (e) {
+      setError(t(e instanceof Error && e.message === 'too large' ? 'The picture is too large' : 'That file is not a picture'));
+    }
+  };
+  const hasCoverImage = coverImage === undefined ? !!loaded?.cover_image : coverImage !== '';
 
   const current = CATEGORIES.find(c => c.key === category)!;
   const customOk = accessPasswordOk(customPassword);
@@ -316,6 +337,40 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
                   </Row>
                   <Row title={t('RustDesk file manager')} hint={t('RustDesk clients may also use their file manager here, when file transfer is allowed.')}>
                     <Switch label={t('RustDesk file manager')} checked={draft.rustdesk_file_transfer} disabled={!editable || !draft.rustdesk_enabled} onChange={(v) => set('rustdesk_file_transfer', v)} />
+                  </Row>
+                </div>
+              </>
+            )}
+
+            {draft && loaded && category === 'cover' && (
+              <>
+                <p className="csd-note">{t("When a viewer works on this computer's virtual screen and asks for the other screens to be covered (Display, The computer's monitors: Covered), they show this picture and these words, so the people there do not see what is done. Saving does not end sessions.")}</p>
+                <h3 className="ssd-section">{t('Covered screens')}</h3>
+                <div className="ssd-card">
+                  <Row title={t('Words')} hint={t('Shown in the middle of each covered screen. Empty: "This computer is being used remotely."')}>
+                    <textarea
+                      className="csd-input csd-cover-text"
+                      rows={3}
+                      maxLength={MAX_COVER_TEXT}
+                      value={draft.cover_text ?? ''}
+                      disabled={!editable}
+                      placeholder={t('This computer is being used remotely.')}
+                      onChange={(e) => set('cover_text', e.target.value)}
+                      aria-label={t('Words')}
+                    />
+                  </Row>
+                  <Row title={t('Picture')} hint={t('Fills each covered screen. A PNG or JPEG; it is made smaller here when needed.')}>
+                    <div className="csd-cover-picture">
+                      {coverPreview && <img src={coverPreview} alt="" className="csd-cover-preview" />}
+                      {!coverPreview && <span className="csd-cover-state">{hasCoverImage ? t('A picture is set') : t('None')}</span>}
+                      <label className={`btn-secondary${editable ? '' : ' disabled'}`}>
+                        {t('Choose…')}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={!editable} onChange={(e) => { pickCover(e.target.files?.[0]); e.target.value = ''; }} />
+                      </label>
+                      {hasCoverImage && (
+                        <button type="button" className="btn-secondary" disabled={!editable} onClick={() => { setCoverImage(loaded.cover_image ? '' : undefined); setCoverPreview(''); }}>{t('Remove')}</button>
+                      )}
+                    </div>
                   </Row>
                 </div>
               </>
