@@ -147,6 +147,16 @@ Popup {
                 }
             }
             SettingRow {
+                title: I18n.t("Mute the remote computer")
+                hint: I18n.t("Its speakers stay silent while you are connected; you still hear it here. Applies right away.")
+                Toggle {
+                    objectName: "hostMuteToggle"
+                    checked: ViewPrefs.hostMute
+                    onToggled: ViewPrefs.hostMute = checked
+                    Accessible.name: I18n.t("Mute the remote computer")
+                }
+            }
+            SettingRow {
                 title: I18n.t("Remote computer's microphone")
                 hint: I18n.t("Also send what its microphone hears, mixed with its sound. Applies when you next connect.")
                 Toggle {

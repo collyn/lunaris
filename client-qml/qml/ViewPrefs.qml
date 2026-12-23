@@ -13,6 +13,8 @@ QtObject {
     property int volume: 100
     // Ask the remote computer to record its microphone into the sound too.
     property bool recordMicrophone: false
+    // The remote computer's own speakers silent while connected.
+    property bool hostMute: false
     // Clipboard both ways and sending files with the remote computer.
     property bool clipboardSync: true
     property bool fileTransfer: true
@@ -67,7 +69,7 @@ QtObject {
 
     function toJson() {
         return JSON.stringify({ displayMode: displayMode, audioEnabled: audioEnabled, volume: volume,
-                                recordMicrophone: recordMicrophone, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad, mouseSpeed: mouseSpeed,
+                                recordMicrophone: recordMicrophone, hostMute: hostMute, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad, mouseSpeed: mouseSpeed,
                                 systemKeys: systemKeys, vsync: vsync,
                                 barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
                                 appWindowStats: appWindowStats, gameMouseHosts: gameMouseHosts });
@@ -80,6 +82,7 @@ QtObject {
             if (typeof p.audioEnabled === "boolean") audioEnabled = p.audioEnabled;
             if (typeof p.volume === "number") volume = Math.max(0, Math.min(100, Math.round(p.volume)));
             if (typeof p.recordMicrophone === "boolean") recordMicrophone = p.recordMicrophone;
+            if (typeof p.hostMute === "boolean") hostMute = p.hostMute;
             if (typeof p.clipboardSync === "boolean") clipboardSync = p.clipboardSync;
             if (typeof p.fileTransfer === "boolean") fileTransfer = p.fileTransfer;
             if (typeof p.gamepad === "boolean") gamepad = p.gamepad;

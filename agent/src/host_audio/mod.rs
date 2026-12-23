@@ -3,9 +3,11 @@
 //! viewer (the capture records what is played, not what is heard).
 //!
 //! Windows, as Sunshine does: when a virtual speaker is installed (Steam
-//! Streaming Speakers, from Steam) it becomes the output device for the
-//! session, and the capture follows it; without one the output device is
-//! muted (Windows' loopback capture is taken before its volume and mute).
+//! Streaming Speakers; installed from Steam's folder when Steam has it) it
+//! becomes the output device for the session, and the capture follows it;
+//! without one the output device is muted (Windows' loopback capture is
+//! taken before its volume and mute). A device that becomes the default
+//! meanwhile (headphones plugged in) is turned away again.
 //! Either is undone when the last session that asked ends, and at the next
 //! start of an agent that stopped before it could.
 
@@ -57,11 +59,32 @@ fn change(on: bool) {
 fn quiet() {
     #[cfg(windows)]
     match windows::quiet() {
-        Ok(how) => log::info!("[host sound] off here: {how}"),
+        Ok(how) => {
+            log::info!("[host sound] off here: {how}");
+            std::thread::spawn(keep_quiet);
+        }
         Err(e) => log::warn!("[host sound] could not be turned off: {e}"),
     }
     #[cfg(not(windows))]
     log::info!("[host sound] this computer cannot mute itself for the viewer yet");
+}
+
+/// While a session wants the sound off, it stays off (checked every 2 s).
+#[cfg(windows)]
+fn keep_quiet() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Under the lock: never after (or during) the restore.
+        let users = USERS.lock().unwrap_or_else(|e| e.into_inner());
+        if *users == 0 {
+            return;
+        }
+        match windows::keep_quiet() {
+            Ok(Some(what)) => log::info!("[host sound] {what}"),
+            Ok(None) => {}
+            Err(e) => log::debug!("[host sound] check: {e}"),
+        }
+    }
 }
 
 fn restore() {
@@ -80,14 +103,16 @@ pub fn restore_at_start() {
     }
 }
 
-/// `lunaris-agent host-sound off|on|status` (for testing).
+/// `lunaris-agent host-sound off|on|status|keep` (for testing).
 pub fn run_cli(action: &str) -> Result<(), String> {
     #[cfg(windows)]
     return match action {
         "off" => windows::quiet().map(|how| println!("off: {how}")),
         "on" => windows::restore().map(|()| println!("on")),
         "status" => windows::status().map(|s| println!("{s}")),
-        _ => Err("host-sound off|on|status".into()),
+        // One check of the watcher a session's mute runs.
+        "keep" => windows::keep_quiet().map(|what| println!("{}", what.as_deref().unwrap_or("nothing to do"))),
+        _ => Err("host-sound off|on|status|keep".into()),
     };
     #[cfg(not(windows))]
     {

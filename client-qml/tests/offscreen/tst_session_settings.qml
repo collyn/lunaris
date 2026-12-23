@@ -73,6 +73,10 @@ Item {
             flip(child("microphoneToggle"));
             compare(bridge.microphone, true);
             compare(saved().recordMicrophone, true);
+
+            flip(child("hostMuteToggle"));
+            compare(bridge.hostMute, true);
+            compare(saved().hostMute, true);
         }
 
         function test_clipboard_files_and_controllers() {

@@ -2292,6 +2292,7 @@ ApplicationWindow {
         function onAudioEnabledChanged() { window.applyAudio(); }
         function onVolumeChanged() { window.applyAudio(); }
         function onRecordMicrophoneChanged() { window.applyAudio(); }
+        function onHostMuteChanged() { window.applyAudio(); }
         function onClipboardSyncChanged() { window.applySharing(); }
         function onFileTransferChanged() { window.applySharing(); }
         function onGamepadChanged() { window.applySharing(); }
@@ -2314,6 +2315,7 @@ ApplicationWindow {
     function applyAudio() {
         bridge.setAudio(ViewPrefs.audioEnabled, ViewPrefs.volume);
         bridge.setRecordMicrophone(ViewPrefs.recordMicrophone);
+        bridge.setHostMute(ViewPrefs.hostMute);
         bridge.saveStore("view_prefs", ViewPrefs.toJson());
     }
 
@@ -2321,6 +2323,7 @@ ApplicationWindow {
         ViewPrefs.fromJson(bridge.loadStore("view_prefs"));
         bridge.setAudio(ViewPrefs.audioEnabled, ViewPrefs.volume);
         bridge.setRecordMicrophone(ViewPrefs.recordMicrophone);
+        bridge.setHostMute(ViewPrefs.hostMute);
         bridge.setShareOptions(ViewPrefs.clipboardSync, ViewPrefs.fileTransfer);
         bridge.setGamepadEnabled(ViewPrefs.gamepad);
         bridge.setMouseSpeed(ViewPrefs.mouseSpeed);

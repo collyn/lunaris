@@ -432,6 +432,8 @@ QtObject {
         "Play sound": "Phát âm thanh",
         "Record": "Thu âm",
         "Remote computer's microphone": "Micro của máy được điều khiển",
+        "Mute the remote computer": "Tắt tiếng máy được điều khiển",
+        "Its speakers stay silent while you are connected; you still hear it here. Applies right away.": "Loa của máy đó im lặng khi bạn đang kết nối; bạn vẫn nghe âm thanh ở đây. Áp dụng ngay.",
         "Also send what its microphone hears, mixed with its sound. Applies when you next connect.": "Gửi kèm âm thanh micro của máy đó, trộn với âm thanh máy. Áp dụng từ lần kết nối sau.",
         "The remote computer's sound plays on this device. Applies right away.": "Âm thanh của máy kia phát trên thiết bị này. Áp dụng ngay.",
         "Volume": "Âm lượng",

@@ -112,6 +112,39 @@ fn volume(device: &IMMDevice) -> Result<IAudioEndpointVolume, String> {
     unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| e.to_string())
 }
 
+/// Steam's virtual speaker driver, in Steam's folder when Steam is
+/// installed (Sunshine installs it from there the same way).
+fn steam_speakers_inf() -> Option<PathBuf> {
+    let common = std::env::var("CommonProgramFiles(x86)").ok()?;
+    let inf = PathBuf::from(common).join(r"Steam\drivers\Windows10\x64\SteamStreamingSpeakers.inf");
+    inf.exists().then_some(inf)
+}
+
+/// Installs Steam Streaming Speakers when Steam has them but they are not
+/// installed. A new device may become the default: the defaults are put
+/// back as they were.
+fn install_steam_speakers(en: &IMMDeviceEnumerator, console_id: &str, communications_id: &str) -> Option<IMMDevice> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{DiInstallDriverW, DIINSTALLDRIVER_FLAGS};
+    let inf = steam_speakers_inf()?;
+    let wide: Vec<u16> = inf.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    if let Err(e) = unsafe { DiInstallDriverW(None, PCWSTR(wide.as_ptr()), DIINSTALLDRIVER_FLAGS(0), None) } {
+        log::warn!("[host sound] Steam Streaming Speakers could not be installed: {e}");
+        return None;
+    }
+    log::info!("[host sound] Steam Streaming Speakers installed from {}", inf.display());
+    let mut speaker = None;
+    for _ in 0..20 {
+        speaker = virtual_speaker(en);
+        if speaker.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = set_default(console_id, &[eConsole, eMultimedia]);
+    let _ = set_default(communications_id, &[eCommunications]);
+    speaker
+}
+
 /// Turns this computer's sound off; says how.
 pub fn quiet() -> Result<String, String> {
     with_com(|| {
@@ -121,13 +154,17 @@ pub fn quiet() -> Result<String, String> {
         let communications_id = default_output(&en, eCommunications)
             .and_then(|d| id_of(&d).ok())
             .unwrap_or_else(|| console_id.clone());
-        if let Some(speaker) = virtual_speaker(&en) {
+        let speaker = virtual_speaker(&en).or_else(|| install_steam_speakers(&en, &console_id, &communications_id));
+        if let Some(speaker) = speaker {
             let speaker_id = id_of(&speaker)?;
-            if speaker_id != console_id {
-                write_marker(&["moved", &console_id, &communications_id])?;
-                set_default(&speaker_id, &[eConsole, eMultimedia, eCommunications])?;
-                return Ok(format!("'{}' plays to '{}'", name_of(&console), name_of(&speaker)));
+            // Kept as the default to go back to even when it is the
+            // speaker already: the watcher still turns other devices away.
+            write_marker(&["moved", &console_id, &communications_id])?;
+            if speaker_id == console_id {
+                return Ok(format!("'{}' plays already", name_of(&speaker)));
             }
+            set_default(&speaker_id, &[eConsole, eMultimedia, eCommunications])?;
+            return Ok(format!("'{}' plays to '{}'", name_of(&console), name_of(&speaker)));
         }
         let volume = volume(&console)?;
         let was_muted = unsafe { volume.GetMute() }.map_err(|e| e.to_string())?.as_bool();
@@ -184,6 +221,41 @@ pub fn restore() -> Result<(), String> {
         let _ = std::fs::remove_file(marker());
     }
     result
+}
+
+/// While the sound is off: what changed it back meanwhile (speakers or
+/// headphones plugged in become the default, someone unmuted) is undone, as
+/// Sunshine takes its virtual speaker back. Says what it did.
+pub fn keep_quiet() -> Result<Option<String>, String> {
+    let Ok(text) = std::fs::read_to_string(marker()) else {
+        return Ok(None);
+    };
+    let how = text.lines().next().unwrap_or_default().to_string();
+    with_com(|| {
+        let en = enumerator()?;
+        let output = default_output(&en, eConsole);
+        match how.as_str() {
+            "moved" => {
+                let name = output.as_ref().map(name_of).unwrap_or_default();
+                if VIRTUAL_SPEAKERS.iter().any(|part| name.contains(part)) {
+                    return Ok(None);
+                }
+                let Some(speaker) = virtual_speaker(&en) else { return Ok(None) };
+                set_default(&id_of(&speaker)?, &[eConsole, eMultimedia, eCommunications])?;
+                Ok(Some(format!("'{name}' had become the output; the virtual speaker is again")))
+            }
+            "muted" => {
+                let Some(output) = output else { return Ok(None) };
+                let volume = volume(&output)?;
+                if unsafe { volume.GetMute() }.map(|m| m.as_bool()).unwrap_or(true) {
+                    return Ok(None);
+                }
+                unsafe { volume.SetMute(true, std::ptr::null()) }.map_err(|e| e.to_string())?;
+                Ok(Some(format!("'{}' muted again", name_of(&output))))
+            }
+            _ => Ok(None),
+        }
+    })
 }
 
 pub fn status() -> Result<String, String> {

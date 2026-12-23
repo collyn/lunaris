@@ -21,6 +21,8 @@ StubBridge {
     signal hostInfoUpdated(string gpuInfo, string hostOs)
     signal encoderStatusUpdated(string encoder, string hwType, string gpuInfo, string requestedEncoder, string hostOs, string displayId, string displayName)
     signal localCursorDelta(int rx, int ry)
+    signal lockedCursorMoved(int x, int y)
+    signal gameMouseInstallDone(string error)
     signal newVersionAvailable(string version, string url)
     signal settingsLoaded(string res, int fps, string codec, int bitrate, int queueLimit, string hostName, bool disableCuda, string inputProtocol, string renderBackend)
     signal deeplinkReceived(string url)
@@ -98,6 +100,8 @@ StubBridge {
     property bool gamepad: true
     function setAudio(on, volume) { stub.audio = { on: on, volume: volume }; }
     function setRecordMicrophone(on) { stub.microphone = on; }
+    property bool hostMute: false
+    function setHostMute(on) { stub.hostMute = on; }
     function setShareOptions(clipboard, files) { stub.share = { clipboard: clipboard, files: files }; }
     function setGamepadEnabled(on) { stub.gamepad = on; }
     // One application window of the host (`--app-id`): not in these tests.

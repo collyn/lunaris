@@ -23,6 +23,24 @@ pub fn record_microphone() -> bool {
     RECORD_MICROPHONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// "Mute the remote computer": its own speakers silent while connected
+/// (the sound still comes here). Asked of the agent on the general channel.
+static HOST_MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets it; whether it changed.
+pub fn set_host_mute(on: bool) -> bool {
+    HOST_MUTE.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+pub fn host_mute() -> bool {
+    HOST_MUTE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The agent's message (agent input.rs): `{"type":"host_mute","value":1}`.
+pub fn host_mute_command(on: bool) -> String {
+    format!(r#"{{"type":"host_mute","value":{}}}"#, u8::from(on))
+}
+
 /// Silence for this long: the output is paused (the desktop shows the
 /// window as playing sound only while it does).
 const QUIET_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
@@ -213,6 +231,12 @@ mod tests {
                 [v, v]
             })
             .collect()
+    }
+
+    #[test]
+    fn host_mute_is_asked_as_the_agent_reads_it() {
+        assert_eq!(host_mute_command(true), r#"{"type":"host_mute","value":1}"#);
+        assert_eq!(host_mute_command(false), r#"{"type":"host_mute","value":0}"#);
     }
 
     #[test]

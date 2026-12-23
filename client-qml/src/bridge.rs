@@ -1006,6 +1006,11 @@ pub mod qobject {
         #[qinvokable]
         fn set_record_microphone(self: Pin<&mut StreamBridge>, on: bool);
 
+        /// The remote computer's own speakers silent while connected
+        /// (asked at once in a session, and at the start of the next).
+        #[qinvokable]
+        fn set_host_mute(self: Pin<&mut StreamBridge>, on: bool);
+
         /// Clipboard sync and file transfer on/off (this device's settings).
         #[qinvokable]
         fn set_share_options(self: Pin<&mut StreamBridge>, clipboard: bool, files: bool);
@@ -1833,6 +1838,14 @@ impl qobject::StreamBridge {
 
     pub fn set_record_microphone(self: Pin<&mut Self>, on: bool) {
         crate::audio::set_record_microphone(on);
+    }
+
+    pub fn set_host_mute(self: Pin<&mut Self>, on: bool) {
+        if crate::audio::set_host_mute(on) {
+            if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
+                let _ = tx.send(crate::audio::host_mute_command(on));
+            }
+        }
     }
 
     pub fn set_share_options(self: Pin<&mut Self>, clipboard: bool, files: bool) {
@@ -2709,6 +2722,10 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                 if label == "general" {
                     // Window commands go out on it (send_window_command).
                     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    // The remote computer quiet from the start, if asked.
+                    if crate::audio::host_mute() {
+                        let _ = tx.send(crate::audio::host_mute_command(true));
+                    }
                     *GENERAL_OUT.lock().unwrap() = Some(tx);
                     let out = Arc::clone(&d);
                     tokio::spawn(async move {
