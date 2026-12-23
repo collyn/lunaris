@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import { QUALITY_PRESETS, type QualityPreset } from '../quality';
 import { BAR_PLACES, DRAG_SLOP_PX, menuSide, spotFromDrop, spotToPixels, type BarPlace, type FloatSpot } from '../streamBar';
 import { BrandMark } from './BrandMark';
+import { VIRTUAL_SCREEN, type OtherMonitors } from '../virtualScreen';
 
 // The session bar: a few labelled buttons, each group of controls behind a
 // click (Special keys, Screen, Mouse, Picture, More). The one bar of a
@@ -43,6 +44,14 @@ export interface SimpleToolbarProps {
   displays: DisplayChoice[];
   activeDisplay: string;
   onDisplay: (id: string) => void;
+  /** The virtual screen in the Screen menu: chosen with its frame rate and
+   *  what becomes of the computer's monitors, then opened (or made again). */
+  virtualScreen?: {
+    fps: number;
+    others: OtherMonitors;
+    fpsChoices: { value: number; label: string }[];
+    open: (fps: number, others: OtherMonitors) => void;
+  };
   quality: QualityPreset | 'custom';
   onQuality: (p: QualityPreset) => void;
   /** The stream settings dialog (sound, clipboard, controllers, network…). */
@@ -129,6 +138,9 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
   const toggle = (m: Exclude<MenuId, null>) => setMenu((cur) => (cur === m ? null : m));
   // Choosing something closes the menu, and the round button's list with it.
   const close = () => { setMenu(null); setPanelOpen(false); };
+  // The virtual screen's choices while its list is open (sub 'virtual').
+  const [virtualFps, setVirtualFps] = useState(0);
+  const [virtualOthers, setVirtualOthers] = useState<OtherMonitors>('keep');
 
   // The area the round button moves in (the whole stream), followed as the
   // window is resized.
@@ -233,9 +245,98 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
     );
   };
   const pictureSettings = [qualitySetting, ...p.picture];
+  // A screen of the list: the virtual one opens its choices first.
+  const pickDisplay = (id: string) => {
+    if (id === VIRTUAL_SCREEN && p.virtualScreen) {
+      setVirtualFps(p.virtualScreen.fps);
+      setVirtualOthers(p.virtualScreen.others);
+      setSub('virtual');
+      return;
+    }
+    p.onDisplay(id);
+    close();
+  };
+  const othersName = (o: OtherMonitors) => (o === 'off' ? t('Monitors off') : o === 'cover' ? t('Monitors covered') : t('Monitors as they are'));
+  const virtualSummary = () => {
+    const v = p.virtualScreen;
+    if (!v) return '';
+    const rate = v.fpsChoices.find((c) => c.value === v.fps)?.label ?? `${v.fps} FPS`;
+    return `${rate} · ${othersName(v.others)}`;
+  };
+  const radio = (key: string, on: boolean, label: string, pick: () => void) => (
+    <button key={key} type="button" role="radio" aria-checked={on} className={`stream-submenu-item${on ? ' simple-chosen' : ''}`} data-choice={key} onClick={pick}>
+      <span className="stream-submenu-label">{label}</span>
+      {on && <span className="simple-check" aria-hidden="true">✓</span>}
+    </button>
+  );
+  // The virtual screen's frame rate and monitors, then "Open" (or "Apply"
+  // when it is shown: a new rate makes it again, the stream reconnects).
+  const virtualChoices = () => {
+    const v = p.virtualScreen;
+    if (sub !== 'virtual' || !v) return null;
+    const shown = p.activeDisplay === VIRTUAL_SCREEN;
+    const same = shown && virtualFps === v.fps && virtualOthers === v.others;
+    return (
+      <>
+        <button type="button" className="stream-submenu-item simple-back" onClick={() => setSub(null)} aria-label={t('Back')}>
+          <span className="simple-back-title"><Chevron back />{t('Virtual screen')}</span>
+        </button>
+        <div className="simple-menu-title">{t('Frame rate')}</div>
+        <div role="radiogroup" aria-label={t('Frame rate')} className="simple-choices">
+          {v.fpsChoices.map((c) => radio(String(c.value), c.value === virtualFps, c.label, () => setVirtualFps(c.value)))}
+        </div>
+        <div className="simple-menu-title">{t("The computer's monitors")}</div>
+        <div role="radiogroup" aria-label={t("The computer's monitors")} className="simple-choices">
+          {radio('keep', virtualOthers === 'keep', t('As they are'), () => setVirtualOthers('keep'))}
+          {radio('off', virtualOthers === 'off', t('Off'), () => setVirtualOthers('off'))}
+          {radio('cover', virtualOthers === 'cover', t('Covered'), () => setVirtualOthers('cover'))}
+        </div>
+        <button type="button" className="stream-submenu-item simple-virtual-open" disabled={same}
+          onClick={() => { v.open(virtualFps, virtualOthers); close(); }}>
+          <span className="stream-submenu-label">{shown ? t('Apply') : t('Open the virtual screen')}</span>
+        </button>
+      </>
+    );
+  };
 
   const word = linkWord(p.ping);
-  const displayIndex = Math.max(0, p.displays.findIndex((d) => d.id === p.activeDisplay || (p.activeDisplay === 'default' && d.is_primary)));
+  // The computer's own screens, numbered; the virtual one is apart: a
+  // switch under them (on: its frame rate and monitors first).
+  const screens = p.displays.filter((d) => d.id !== VIRTUAL_SCREEN);
+  const virtualOffered = !!p.virtualScreen && p.displays.some((d) => d.id === VIRTUAL_SCREEN);
+  const virtualOn = p.activeDisplay === VIRTUAL_SCREEN;
+  const displayIndex = Math.max(0, screens.findIndex((d) => d.id === p.activeDisplay || (p.activeDisplay === 'default' && d.is_primary)));
+  const screenTitle = virtualOn ? t('Virtual screen') : t('Screen %1 / %2', displayIndex + 1, screens.length);
+  const screenMenu = screens.length > 1 || virtualOffered;
+  const screenItems = () => (
+    <>
+      {screens.map((d, i) => {
+        const on = !virtualOn && i === displayIndex;
+        return (
+          <button key={d.id} type="button" role="menuitemradio" aria-checked={on} className="stream-submenu-item" onClick={() => pickDisplay(d.id)}>
+            <span className="stream-submenu-label">{t('Screen %1', i + 1)}<small>{d.name}{d.is_primary ? ` · ${t('main')}` : ''}</small></span>
+            {on && <span className="simple-check" aria-hidden="true">✓</span>}
+          </button>
+        );
+      })}
+      {virtualOffered && (
+        <>
+          {screens.length > 0 && <div className="simple-menu-sep" />}
+          <button type="button" role="menuitemcheckbox" aria-checked={virtualOn} className="stream-submenu-item" data-virtual-switch
+            onClick={() => (virtualOn ? pickDisplay('default') : pickDisplay(VIRTUAL_SCREEN))}>
+            <span className="stream-submenu-label">{t('Virtual screen')}<small>{virtualOn ? virtualSummary() : t('A screen made for this stream')}</small></span>
+            <span className={`stream-submenu-switch ${virtualOn ? 'on' : ''}`} />
+          </button>
+          {virtualOn && (
+            <button type="button" role="menuitem" aria-haspopup="menu" className="stream-submenu-item simple-setting" onClick={() => pickDisplay(VIRTUAL_SCREEN)}>
+              <span className="stream-submenu-label">{t('Frame rate and monitors')}</span>
+              <span className="simple-setting-value"><Chevron /></span>
+            </button>
+          )}
+        </>
+      )}
+    </>
+  );
 
   const content = (
     <>
@@ -287,23 +388,18 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         </div>
       )}
 
-      {p.displays.length > 1 && (
+      {screenMenu && (
         <div className="stream-menu-wrap">
-          <button type="button" className={`simple-btn${menu === 'display' ? ' active' : ''}`} onClick={() => toggle('display')} aria-haspopup="menu" aria-expanded={menu === 'display'} aria-label={t('Screen %1 / %2', displayIndex + 1, p.displays.length)} title={t('Screen %1 / %2', displayIndex + 1, p.displays.length)}>
+          <button type="button" className={`simple-btn${menu === 'display' ? ' active' : ''}`} onClick={() => toggle('display')} aria-haspopup="menu" aria-expanded={menu === 'display'} aria-label={screenTitle} title={screenTitle}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="2" y="4" width="9" height="7" rx="1" /><rect x="13" y="4" width="9" height="7" rx="1" /><path d="M7 15v3M17 15v3M4 20h16" />
             </svg>
-            <span>{t('Screen %1 / %2', displayIndex + 1, p.displays.length)}</span>
+            <span>{screenTitle}</span>
             <Caret />
           </button>
           {menu === 'display' && (
             <div className="stream-submenu simple-menu" role="menu" aria-label={t('Screen')}>
-              {p.displays.map((d, i) => (
-                <button key={d.id} type="button" role="menuitemradio" aria-checked={i === displayIndex} className="stream-submenu-item" onClick={() => { p.onDisplay(d.id); close(); }}>
-                  <span className="stream-submenu-label">{t('Screen %1', i + 1)}<small>{d.name}{d.is_primary ? ` · ${t('main')}` : ''}</small></span>
-                  {i === displayIndex && <span className="simple-check" aria-hidden="true">✓</span>}
-                </button>
-              ))}
+              {virtualChoices() ?? screenItems()}
             </div>
           )}
         </div>
@@ -395,16 +491,12 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         </button>
         {menu === 'more' && (
           <div className="stream-submenu simple-menu simple-more" role="menu" aria-label={t('More')}>
+            {virtualChoices() ?? (<>
             {/* The screens here too: on a narrow bar the Screen button may not fit. */}
-            {p.displays.length > 1 && (
+            {screenMenu && (
               <>
                 <div className="simple-menu-title">{t('Screen')}</div>
-                {p.displays.map((d, i) => (
-                  <button key={d.id} type="button" role="menuitemradio" aria-checked={i === displayIndex} className="stream-submenu-item" onClick={() => { p.onDisplay(d.id); close(); }}>
-                    <span className="stream-submenu-label">{t('Screen %1', i + 1)}<small>{d.name}{d.is_primary ? ` · ${t('main')}` : ''}</small></span>
-                    {i === displayIndex && <span className="simple-check" aria-hidden="true">✓</span>}
-                  </button>
-                ))}
+                {screenItems()}
                 <div className="simple-menu-sep" />
               </>
             )}
@@ -448,6 +540,7 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
                 <span className="stream-submenu-label">{t('Hide this bar')}</span>
               </button>
             )}
+            </>)}
           </div>
         )}
       </div>

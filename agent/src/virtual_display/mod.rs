@@ -106,7 +106,10 @@ struct Shown {
     /// The capture's id of it (lunaris-media's).
     display_id: String,
     mode: Mode,
+    /// What became of the monitors, and what the stream asked (a cover
+    /// without a helper turns them off).
     others: Others,
+    asked: Others,
     /// What a cover keeps uncovered: the screen's name, and on Windows
     /// `@x,y`, its place (approval_channel::Cover::keep).
     keep: Vec<String>,
@@ -168,10 +171,34 @@ impl Drop for Lease {
 /// shared as it is: its mode, and its monitors on or off, stay as the first
 /// stream asked (turning them off then would renumber the displays under
 /// the streams that show them); covering them changes nothing of that, so
-/// a later stream may still ask for it.
+/// a later stream may still ask for it. A screen no stream shows any more
+/// (about to go off) is made again when another mode or other monitors are
+/// asked: the viewer that left it reconnects for a new frame rate.
 pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
+    // Shown for another mode: the viewer's own stream before (a reconnect
+    // for a new frame rate) may still be ending; it has a moment to.
+    for _ in 0..10 {
+        let busy_other = state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|s| s.users > 0 && (s.mode != mode || s.asked != others));
+        if !busy_other {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     {
         let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|s| s.users == 0 && (s.mode != mode || s.asked != others)) {
+            if let Some(old) = guard.take() {
+                log::info!(
+                    "[virtual display] made again: {}x{}@{} asked, it was {}x{}@{}",
+                    mode.width, mode.height, mode.fps, old.mode.width, old.mode.height, old.mode.fps
+                );
+            }
+            turn_off();
+        }
         if let Some(shown) = guard.as_mut() {
             shown.users += 1;
             let display_id = shown.display_id.clone();
@@ -192,6 +219,7 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
     if !available() {
         return Err("The virtual screen is not installed on this computer (reinstall the agent with \"Virtual screen\" ticked).".into());
     }
+    let asked = others;
     let (display_id, keep, others) = turn_on(mode, others).await?;
     let said = match others {
         Others::Keep => "",
@@ -205,7 +233,7 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
         shown.users += 1;
         return Ok(Lease { display_id: shown.display_id.clone() });
     }
-    *guard = Some(Shown { display_id: display_id.clone(), mode, others, keep, users: 1, released: 0 });
+    *guard = Some(Shown { display_id: display_id.clone(), mode, others, asked, keep, users: 1, released: 0 });
     Ok(Lease { display_id })
 }
 
@@ -246,9 +274,21 @@ async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Oth
     };
     let (name, keep, others) = tokio::task::spawn_blocking(move || {
         let name = windows::turn_on(mode)?;
-        // By name, and by place (Qt may name it as the monitor is called).
+        // Covered monitors: the virtual screen is the main one, so the
+        // taskbar and new windows open on it, not under the cover.
+        let main = others == Others::Cover
+            && windows::make_main(&name)
+                .map_err(|e| log::warn!("[virtual display] could not make it the main screen: {e}"))
+                .is_ok();
+        // By name, and by place (Qt may name it as the monitor is called):
+        // the main screen is at 0,0, whenever Windows says so.
         let mut keep = vec![name.clone()];
-        if let Some((x, y)) = windows::position(&name) {
+        if main {
+            // The helper places the covers on the screens as it knows
+            // them: it hears of the new layout a moment later.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            keep.push("@0,0".to_string());
+        } else if let Some((x, y)) = windows::position(&name) {
             keep.push(format!("@{x},{y}"));
         }
         // Before its id is looked up: with the monitors off DXGI numbers

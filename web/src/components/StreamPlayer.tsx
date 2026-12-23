@@ -19,7 +19,8 @@ import { RESTART_POLL_MS, hostOnline, restartStep, type RestartWait, type Restar
 import { SimpleToolbar } from './SimpleToolbar';
 import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type QualityPreset } from '../quality';
 import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
-import { loadRefresh } from '../streamPrefs';
+import { loadRefresh, streamFps } from '../streamPrefs';
+import { FPS_MATCH_DISPLAY, FPS_OPTIONS } from '../streamOptions';
 import { answerForAgent, fitH264Offer, h264Profiles, refusesVideo } from '../h264Offer';
 import { canFullscreen, exitFullscreen, exitPointerLock, lockPointer, requestFullscreen } from '../pageLocks';
 import { LockedPointer } from '../lockedPointer';
@@ -29,7 +30,7 @@ import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, 
 import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
 import { hostMuteCommand, readHostMute, saveHostMute } from '../hostMute';
-import { listedScreenId, namedScreens, screenLabel } from '../virtualScreen';
+import { VIRTUAL_SCREEN, isVirtualScreen, listedScreenId, namedScreens, otherMonitors, screenLabel, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
 /** The keys bar above the phone keyboard, in order. The first eleven are the
@@ -442,6 +443,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const rememberPrefs = (change: Partial<ComputerPrefs>) => updateComputerPrefs(localStorage, prefsKey, change);
   const [activeResolution, setActiveResolution] = useState<string>(initialPrefs.resolution);
   const [activeFps, setActiveFps] = useState<number>(initialPrefs.fps);
+  // What is asked of the computer: the chosen frame rate, or for "Match
+  // display" this screen's refresh rate.
+  const sentFps = streamFps(activeFps, loadRefresh(localStorage));
   const [activeBitrate, setActiveBitrate] = useState<number>(initialPrefs.bitrate);
   const [activeCodec, setActiveCodec] = useState<string>(() => {
     const savedCodec = localStorage.getItem('lunaris_stream_codec') || 'auto';
@@ -1796,7 +1800,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               host_id: hostId,
               width,
               height,
-              fps: activeFps,
+              fps: sentFps,
               bitrate: activeBitrate,
               codec: resolvedCodec,
               app_id: selectedAppId,
@@ -1809,7 +1813,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             }
           }
         }));
-        addLog(`Sent RequestSession command for app ${selectedAppId} (res: ${activeResolution}, fps: ${activeFps}, bitrate: ${activeBitrate}Kbps, codec: ${resolvedCodec}, chroma: ${activeChroma}).`);
+        addLog(`Sent RequestSession command for app ${selectedAppId} (res: ${activeResolution}, fps: ${sentFps}, bitrate: ${activeBitrate}Kbps, codec: ${resolvedCodec}, chroma: ${activeChroma}).`);
       }
     };
 
@@ -2070,8 +2074,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
   useEffect(() => {
     if (status !== "Streaming") return;
-    sendDynamicCommand("set_fps", activeFps);
-  }, [activeFps, status]);
+    sendDynamicCommand("set_fps", sentFps);
+  }, [sentFps, status]);
 
   // Asked once streaming (only when on: off is the agent's own state) and
   // whenever it changes; the agent undoes it when the session ends.
@@ -3684,6 +3688,22 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
   };
 
+  // The virtual screen from the bar's Screen menu, at the frame rate and
+  // with the monitors chosen there. The agent makes the screen at the rate
+  // the session asks: shown already, a new rate reconnects (the agent makes
+  // it again, virtual_display::acquire).
+  const openVirtualScreen = (fps: number, others: OtherMonitors) => {
+    const id = virtualScreenId(others);
+    const newRate = streamFps(fps, loadRefresh(localStorage)) !== sentFps;
+    if (fps !== activeFps) updateSetting('fps', String(fps));
+    if (id !== activeDisplay) {
+      updateSetting('display', id);
+    } else if (newRate && isVirtualScreen(activeDisplay)) {
+      setStatus("Connecting...");
+      setSourceRestart((n) => n + 1);
+    }
+  };
+
   // What decides which pointers are shown (pointerShown.ts), as it is now:
   // from refs, as the data channel's handlers are those of the render that
   // opened it (with the state of then: the host's system still "unknown",
@@ -5011,6 +5031,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             displays={availableDisplays}
             activeDisplay={listedScreenId(activeDisplay)}
             onDisplay={(id) => updateSetting('display', id)}
+            virtualScreen={availableDisplays.some((d) => d.id === VIRTUAL_SCREEN) ? {
+              fps: activeFps,
+              others: otherMonitors(activeDisplay),
+              fpsChoices: [
+                { value: FPS_MATCH_DISPLAY, label: `${t('Match display')} (${streamFps(FPS_MATCH_DISPLAY, loadRefresh(localStorage))} FPS)` },
+                ...FPS_OPTIONS.map((f) => ({ value: f, label: `${f} FPS` })),
+              ],
+              open: openVirtualScreen,
+            } : undefined}
             quality={currentQuality()}
             onQuality={applyQuality}
             onDetails={() => setShowSettingsModal(true)}
@@ -5021,8 +5050,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 pick: (v) => updateSetting('res', v),
               },
               {
-                id: 'fps', title: t('Frame rate'), current: String(activeFps), shown: `${activeFps} FPS`,
-                choices: [240, 144, 120, 90, 75, 60, 30].map((f) => ({ value: String(f), label: `${f} FPS` })),
+                id: 'fps', title: t('Frame rate'), current: String(activeFps),
+                shown: activeFps === FPS_MATCH_DISPLAY ? `${t('Match display')} (${sentFps} FPS)` : `${activeFps} FPS`,
+                choices: [
+                  { value: String(FPS_MATCH_DISPLAY), label: `${t('Match display')} (${streamFps(FPS_MATCH_DISPLAY, loadRefresh(localStorage))} FPS)` },
+                  ...FPS_OPTIONS.map((f) => ({ value: String(f), label: `${f} FPS` })),
+                ],
                 pick: (v) => updateSetting('fps', v),
               },
               {
@@ -5333,13 +5366,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                   </div>
                   <div className="mobile-screen-list" role="radiogroup" aria-label={t('Screen')}>
                     {availableDisplays.map((d, i) => {
-                      const on = d.id === activeDisplay || (!availableDisplays.some((x) => x.id === activeDisplay) && (d.is_primary || i === 0));
+                      const listed = listedScreenId(activeDisplay);
+                      const on = d.id === listed || (!availableDisplays.some((x) => x.id === listed) && (d.is_primary || i === 0));
+                      const virtual = d.id === VIRTUAL_SCREEN;
                       return (
                         <button key={d.id} type="button" role="radio" aria-checked={on} className={`mobile-screen-item${on ? ' active' : ''}`}
                           onClick={() => { setShowMobileScreens(false); if (!on) updateSetting('display', d.id); }}>
-                          <span className="mobile-screen-num">{i + 1}</span>
+                          <span className="mobile-screen-num">{virtual ? '+' : i + 1}</span>
                           <span className="mobile-screen-text">
-                            <span className="mobile-screen-name">{t('Screen %1', i + 1)}{d.is_primary ? ` · ${t('main')}` : ''}</span>
+                            <span className="mobile-screen-name">{virtual ? t('Virtual screen') : `${t('Screen %1', i + 1)}${d.is_primary ? ` · ${t('main')}` : ''}`}</span>
                             <span className="mobile-screen-sub">{[d.name, d.width && d.height ? `${d.width}×${d.height}` : ''].filter(Boolean).join(' · ')}</span>
                           </span>
                           {on && <span className="mobile-screen-check" aria-hidden="true">✓</span>}

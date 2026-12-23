@@ -713,6 +713,9 @@ void covers_down() {
 // the screens there are now.
 void covers_up(const QJsonObject &cover) {
     covers_down();
+    // Nothing asked (the covers were taken down meanwhile): none.
+    if (!cover.value(QStringLiteral("on")).toBool())
+        return;
     QSet<QString> keep;
     for (const auto &name : cover.value(QStringLiteral("keep")).toArray())
         keep.insert(name.toString());
@@ -1163,12 +1166,24 @@ void create_tray() {
     auto *cover_timer = new QTimer(g_tray);
     QObject::connect(cover_timer, &QTimer::timeout, [] { covers_poll(); });
     cover_timer->start(250);
-    auto again = [] {
+    // Once the screens have settled: the virtual screen made the main one
+    // moves every screen, and a cover kept off it by its place must follow.
+    auto *settle = new QTimer(g_tray);
+    settle->setSingleShot(true);
+    settle->setInterval(500);
+    QObject::connect(settle, &QTimer::timeout, [] {
         if (!g_cover_shown.isEmpty())
-            QTimer::singleShot(500, [] { covers_up(g_cover_shown); });
+            covers_up(g_cover_shown);
+    });
+    auto again = [settle] { settle->start(); };
+    auto follow = [again](QScreen *screen) {
+        QObject::connect(screen, &QScreen::geometryChanged, g_tray, again);
     };
-    QObject::connect(g_app, &QGuiApplication::screenAdded, again);
-    QObject::connect(g_app, &QGuiApplication::screenRemoved, again);
+    for (QScreen *screen : QGuiApplication::screens())
+        follow(screen);
+    QObject::connect(g_app, &QGuiApplication::screenAdded, g_tray, [again, follow](QScreen *screen) { follow(screen); again(); });
+    QObject::connect(g_app, &QGuiApplication::screenRemoved, g_tray, again);
+    QObject::connect(g_app, &QGuiApplication::primaryScreenChanged, g_tray, again);
 }
 
 void tray_show_message(const QString &title, const QString &message, int timeout_ms) {

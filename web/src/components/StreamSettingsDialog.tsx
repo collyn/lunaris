@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  BITRATES, CHROMAS, CODECS, DISPLAY_MODES, FPS_OPTIONS, MOUSE_QUEUES, NATIVE_RESOLUTION, RESOLUTIONS,
+  BITRATES, CHROMAS, CODECS, DISPLAY_MODES, FPS_MATCH_DISPLAY, FPS_OPTIONS, MOUSE_QUEUES, NATIVE_RESOLUTION, RESOLUTIONS,
   bitrateLabel, mouseQueueLabel, readDisplayMode, readVolume, type DisplayMode,
 } from '../streamOptions';
 import { t } from '../i18n';
@@ -10,7 +10,7 @@ import { readMouseSpeed, saveMouseSpeed, MIN_MOUSE_SPEED, MAX_MOUSE_SPEED } from
 import { readSystemKeys } from '../keyboard';
 import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
-import type { AppWindowPrefs } from '../streamPrefs';
+import { loadRefresh, streamFps, type AppWindowPrefs } from '../streamPrefs';
 import { readHostMute, saveHostMute } from '../hostMute';
 import { isVirtualScreen, listedScreenId, otherMonitors, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
@@ -270,8 +270,9 @@ export default function StreamSettingsDialog({
                       {RESOLUTIONS.map(r => <option key={r.value} value={r.value}>{r.label} ({r.width} × {r.height})</option>)}
                     </select>
                   </Row>
-                  <Row title={t('Frame rate')} hint={t("Frames per second sent by the remote computer. It cannot send more than its screen's refresh rate.")}>
+                  <Row title={t('Frame rate')} hint={t("Frames per second sent by the remote computer. It cannot send more than its screen's refresh rate. Match display: this screen's own refresh rate (a virtual screen is made at it too).")}>
                     <select value={values.fps} onChange={(e) => onChange('fps', Number(e.target.value))}>
+                      <option value={FPS_MATCH_DISPLAY}>{t('Match display')} ({streamFps(FPS_MATCH_DISPLAY, loadRefresh(localStorage))} FPS)</option>
                       {FPS_OPTIONS.map(f => <option key={f} value={f}>{f} FPS</option>)}
                     </select>
                   </Row>
@@ -322,7 +323,7 @@ export default function StreamSettingsDialog({
                     </Row>
                     <Row title={t('Frame rate')} hint={t('An application rarely needs as many frames as a game: fewer use less network and less of the remote computer.')}>
                       <select value={a.fps} onChange={(e) => set({ fps: Number(e.target.value) })}>
-                        <option value={0}>{same} ({values.fps} FPS)</option>
+                        <option value={0}>{same} ({streamFps(values.fps, loadRefresh(localStorage))} FPS)</option>
                         {FPS_OPTIONS.map(f => <option key={f} value={f}>{f} FPS</option>)}
                       </select>
                     </Row>

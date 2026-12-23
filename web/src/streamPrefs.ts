@@ -11,7 +11,7 @@
 // links (App.tsx openInDesktopApp). Pure functions over a key-value store
 // (tests/streamPrefs.test.ts).
 
-import { DEFAULT_BITRATE, DEFAULT_CODEC, DEFAULT_RESOLUTION, FPS_OPTIONS } from './streamOptions.ts';
+import { DEFAULT_BITRATE, DEFAULT_CODEC, DEFAULT_RESOLUTION, FPS_MATCH_DISPLAY, FPS_OPTIONS } from './streamOptions.ts';
 
 export type KeyValue = { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem?(key: string): void };
 
@@ -73,6 +73,28 @@ export function fpsForRefresh(hz: number | null | undefined): number {
 }
 
 /**
+ * The frame rate of a screen refreshing at `hz`, as it is (165 Hz: 165),
+ * so the stream (and a virtual screen made for it) fits it evenly; above
+ * 240, half of it (as the desktop app: StreamOptions.qml displayFps); 60
+ * when it is not known.
+ */
+export function displayFps(hz: number | null | undefined): number {
+  if (!hz || !Number.isFinite(hz) || hz <= 0) return 60;
+  let rate = Math.round(hz);
+  while (rate > 240) rate = Math.round(rate / 2);
+  return rate >= 30 ? rate : 60;
+}
+
+/** The frame rate asked for: `fps`, or for "Match display" the screen's
+ *  (`hz`, the measured refresh rate). */
+export const streamFps = (fps: number, hz: number | null | undefined): number =>
+  fps === FPS_MATCH_DISPLAY ? displayFps(hz) : fps;
+
+/** A frame rate as saved: a positive number, or 0 for "Match display". */
+const savedFps = (text: string | null | undefined): number | null =>
+  text === String(FPS_MATCH_DISPLAY) ? FPS_MATCH_DISPLAY : positive(text);
+
+/**
  * The refresh rate from frame times (ms between requestAnimationFrame
  * calls): from their median, so a few late frames don't count. Null when
  * there are too few or they make no sense (a hidden tab, a busy page).
@@ -95,7 +117,7 @@ export const loadRefresh = (store: KeyValue): number | null => {
 export function loadDefaults(store: KeyValue): ComputerPrefs {
   return {
     resolution: read(store, DEFAULT_STORE_KEYS.resolution) || DEFAULT_RESOLUTION,
-    fps: positive(read(store, DEFAULT_STORE_KEYS.fps)) ?? fpsForRefresh(loadRefresh(store)),
+    fps: savedFps(read(store, DEFAULT_STORE_KEYS.fps)) ?? fpsForRefresh(loadRefresh(store)),
     bitrate: positive(read(store, DEFAULT_STORE_KEYS.bitrate)) ?? DEFAULT_BITRATE,
     codec: read(store, DEFAULT_STORE_KEYS.codec) || DEFAULT_CODEC,
     chroma: read(store, DEFAULT_STORE_KEYS.chroma) === '444' ? '444' : '420',
@@ -121,6 +143,7 @@ function cleanOverride(value: unknown): Partial<ComputerPrefs> {
   for (const key of ['fps', 'bitrate'] as const) {
     if (typeof v[key] === 'number' && Number.isFinite(v[key]) && (v[key] as number) > 0) out[key] = v[key] as number;
   }
+  if (v.fps === FPS_MATCH_DISPLAY) out.fps = FPS_MATCH_DISPLAY;
   if (v.chroma === '420' || v.chroma === '444') out.chroma = v.chroma;
   return out;
 }

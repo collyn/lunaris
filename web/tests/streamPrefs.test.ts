@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   OVERRIDES_STORE, REFRESH_STORE, clearComputerPrefs, differences, fpsForRefresh, hasOverride, hostPrefsKey, linkCodec,
   loadDefaults, loadOverrides, overrideOf, prefsFor, refreshFromIntervals, saveComputerPrefs, saveDefaults, sourcePrefsKey,
-  updateComputerPrefs, APP_WINDOW_STORE, DEFAULT_APP_WINDOW_PREFS, appWindowStreamPrefs, loadAppWindowPrefs, saveAppWindowPrefs,
+  updateComputerPrefs, displayFps, streamFps, APP_WINDOW_STORE, DEFAULT_APP_WINDOW_PREFS, appWindowStreamPrefs, loadAppWindowPrefs, saveAppWindowPrefs,
 } from '../src/streamPrefs.ts';
 
 const memory = (init: Record<string, string> = {}) => {
@@ -52,6 +52,26 @@ test('fps for a refresh rate: capped to the list', () => {
   assert.equal(fpsForRefresh(24), 30);
   assert.equal(fpsForRefresh(null), 60);
   assert.equal(fpsForRefresh(NaN), 60);
+});
+
+test('Match display: the screen\'s own rate, kept as 0', () => {
+  assert.equal(displayFps(164.8), 165);
+  assert.equal(displayFps(59.94), 60);
+  assert.equal(displayFps(100), 100);
+  assert.equal(displayFps(360), 180);
+  assert.equal(displayFps(null), 60);
+  assert.equal(streamFps(0, 143.9), 144);
+  assert.equal(streamFps(0, null), 60);
+  assert.equal(streamFps(90, 165), 90);
+  // Saved for all computers and for one, and read back as "Match display".
+  const store = memory({ lunaris_stream_fps: '0', [REFRESH_STORE]: '165' });
+  assert.equal(loadDefaults(store).fps, 0);
+  saveComputerPrefs(store, hostPrefsKey('h1'), { ...loadDefaults(store), fps: 0 });
+  const other = memory({ [REFRESH_STORE]: '60' });
+  saveComputerPrefs(other, hostPrefsKey('h1'), { ...loadDefaults(other), fps: 0 });
+  assert.equal(prefsFor(other, hostPrefsKey('h1')).fps, 0);
+  // An application's windows "as the screen" follow it.
+  assert.equal(appWindowStreamPrefs(prefsFor(other, hostPrefsKey('h1')), DEFAULT_APP_WINDOW_PREFS).fps, 0);
 });
 
 test('refresh rate from frame intervals', () => {

@@ -5917,6 +5917,10 @@ select option:disabled { color: var(--text-subtle); }
 .simple-menu { min-width: 240px; }
 .simple-more { left: auto; right: 0; transform: none; min-width: 270px; }
 .simple-menu-title { padding: 4px 10px 6px; font-size: 0.78rem; color: var(--text-muted); }
+/* The virtual screen's "Open" under its frame rate and monitors. */
+.simple-virtual-open { margin-top: 6px; justify-content: center; font-weight: 600; background: var(--accent, #3b82f6); color: #fff; }
+.simple-virtual-open:hover:not(:disabled) { filter: brightness(1.1); }
+.simple-virtual-open:disabled { opacity: 0.45; cursor: default; }
 .simple-menu-sep { height: 1px; margin: 4px 6px; background: rgb(var(--ink-rgb) / 0.1); }
 .simple-check { color: var(--accent-cyan); font-weight: 700; }
 .simple-quality { min-width: 320px; gap: 6px; padding: 10px; }

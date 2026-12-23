@@ -20,6 +20,10 @@ export const DEFAULT_RESOLUTION = NATIVE_RESOLUTION;
 
 export const FPS_OPTIONS = [240, 144, 120, 90, 75, 60, 30];
 
+/** The frame rate "Match display": this screen's own refresh rate, as
+ *  measured when the stream starts (streamPrefs.ts streamFps). */
+export const FPS_MATCH_DISPLAY = 0;
+
 /** kbps */
 export const BITRATES = [2000, 5000, 8000, 10000, 15000, 20000, 30000, 40000, 50000, 75000, 100000, 150000];
 

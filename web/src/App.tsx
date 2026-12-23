@@ -8,7 +8,7 @@ import StreamSettingsDialog from './components/StreamSettingsDialog';
 import ComputerSettingsDialog from './components/ComputerSettingsDialog';
 import { resolutionString } from './streamOptions';
 import {
-  differences, hostPrefsKey, linkCodec, loadDefaults, measureRefresh, prefsFor, saveComputerPrefs, saveDefaults,
+  differences, hostPrefsKey, linkCodec, loadDefaults, loadRefresh, measureRefresh, prefsFor, saveComputerPrefs, saveDefaults, streamFps,
   appWindowStreamPrefs, loadAppWindowPrefs, saveAppWindowPrefs, type AppWindowPrefs,
   sourcePrefsKey, type ComputerPrefs,
 } from './streamPrefs';
@@ -1712,7 +1712,7 @@ function App() {
       server: `${protocol.ws}//${serverHost}`,
       ticket,
       res: resolutionString(prefs.resolution),
-      fps: String(prefs.fps),
+      fps: String(streamFps(prefs.fps, loadRefresh(localStorage))),
       bitrate: String(prefs.bitrate),
       codec: linkCodec(prefs),
       mouse_queue_limit: localStorage.getItem('lunaris_mouse_queue_limit') || '256',
