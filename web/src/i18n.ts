@@ -201,6 +201,8 @@ const vi: Record<string, string> = {
   'Frame rate, bitrate, latency and the codec in a corner of the stream.': 'Tốc độ khung hình, bitrate, độ trễ và codec ở góc màn hình.',
   'Sound': 'Âm thanh',
   'Play sound': 'Phát âm thanh',
+  'Mute the remote computer': 'Tắt tiếng máy được điều khiển',
+  'Its speakers stay silent while you are connected; you still hear it here. Applies right away.': 'Loa của máy đó im lặng khi bạn đang kết nối; bạn vẫn nghe âm thanh ở đây. Áp dụng ngay.',
   'Disconnect': 'Ngắt kết nối',
   "Controls": "Điều khiển",
   "Touch control": "Cách điều khiển bằng cảm ứng",

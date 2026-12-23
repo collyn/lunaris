@@ -59,6 +59,7 @@ mod stream_priority;
 mod video;
 mod viewers;
 mod virtual_display;
+mod host_audio;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;
@@ -321,6 +322,10 @@ enum Command {
         action: String,
         size: Option<String>,
     },
+    /// This computer's sound for a viewer who asked it off (Windows):
+    /// `off`, `on`, `status`, to try it by hand
+    #[command(name = "host-sound")]
+    HostSound { action: String },
 }
 
 /// `--probe-encoders`: open each codec's encoder for real and report it.
@@ -489,6 +494,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),
         Some(Command::Id { action }) => return id_access::cli(&config_path, action),
         Some(Command::VirtualDisplay { action, size }) => return virtual_display::run_cli(action, size.as_deref()).await.map_err(Into::into),
+        Some(Command::HostSound { action }) => return host_audio::run_cli(action).map_err(Into::into),
         None => {}
     }
 
@@ -1021,6 +1027,7 @@ pub async fn run_agent(
     crate::gnome_dock::restore_left_hidden();
     // A virtual screen left on by an agent that stopped mid-stream.
     std::thread::spawn(crate::virtual_display::restore_at_start);
+    std::thread::spawn(crate::host_audio::restore_at_start);
     // macOS: the privacy permissions the person here gives once; asking
     // lists this program (as it is signed) in System Settings.
     #[cfg(target_os = "macos")]

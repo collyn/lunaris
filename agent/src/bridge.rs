@@ -2681,6 +2681,9 @@ fn coalesce_mouse_input(
 struct HeldKeys {
     keys: std::sync::Mutex<Vec<u16>>,
     buttons: std::sync::Mutex<Vec<MouseButton>>,
+    /// The viewer asked this computer's sound off: it comes back when the
+    /// session's input threads end (this goes with them).
+    host_mute: crate::host_audio::SessionMute,
 }
 
 impl HeldKeys {
@@ -2969,6 +2972,7 @@ fn handle_inbound_packet(
         InboundPacket::Text { text } => {
             crate::share::type_text(injector, &text);
         }
+        InboundPacket::HostMute { on } => held_keys.host_mute.set(on),
         _ => {}
     }
 }

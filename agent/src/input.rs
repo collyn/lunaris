@@ -210,6 +210,9 @@ pub enum InboundPacket {
     SetBitrate { kbps: u32 },
     /// Dynamic FPS change from web client.
     SetFps { fps: u32 },
+    /// `{"type":"host_mute","value":1}`: this computer's sound off while
+    /// this viewer is here (0: back on). The viewer still hears it.
+    HostMute { on: bool },
     /// `{"type":"focus_window"}`: the viewer's window of a `window:<hwnd>`
     /// stream got the focus; that window comes to the front here.
     /// `id`: which window of the session ("window:<hwnd>"; none: the
@@ -467,6 +470,7 @@ impl InboundPacket {
         match json.get("type")?.as_str()? {
             "set_bitrate" => Some(Self::SetBitrate { kbps: value }),
             "set_fps" => Some(Self::SetFps { fps: value }),
+            "host_mute" => Some(Self::HostMute { on: value != 0 }),
             _ => None,
         }
     }
@@ -515,6 +519,8 @@ mod tests {
         assert!(matches!(general(r#"{"type": "set_bitrate", "value": 20000}"#), Some(InboundPacket::SetBitrate { kbps: 20000 })));
         assert!(matches!(general(r#"{"value":60,"type":"set_fps"}"#), Some(InboundPacket::SetFps { fps: 60 })));
         assert!(matches!(general(r#"{"type":"set_fps","value":29.97}"#), Some(InboundPacket::SetFps { fps: 29 })));
+        assert!(matches!(general(r#"{"type":"host_mute","value":1}"#), Some(InboundPacket::HostMute { on: true })));
+        assert!(matches!(general(r#"{"type":"host_mute","value":0}"#), Some(InboundPacket::HostMute { on: false })));
         assert!(matches!(general(r#"{"type":"focus_window"}"#), Some(InboundPacket::FocusWindow { id: None })));
         assert!(matches!(general(r#"{"type":"close_window"}"#), Some(InboundPacket::CloseWindow { id: None })));
         assert!(matches!(

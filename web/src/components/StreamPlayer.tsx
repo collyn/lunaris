@@ -28,6 +28,7 @@ import { agentRoundTripMs, selectedCandidatePair, decodeStatText, decoderName, e
 import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, comboStrokes, escapeCanBeKept, keyboardLockFor, readSystemKeys, secureAddress, tapsUnderMeta, vkOfCode } from '../keyboard';
 import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
+import { hostMuteCommand, readHostMute, saveHostMute } from '../hostMute';
 import { listedScreenId, namedScreens, screenLabel } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
@@ -964,6 +965,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     gamepadRef.current = new GamepadSender((message) => showShareToast(t(message), 9000));
   }
   const [clipboardSync, setClipboardSync] = useState<boolean>(readClipboardSync);
+  // The remote computer's own speakers silent while connected (hostMute.ts).
+  const [hostMute, setHostMute] = useState<boolean>(readHostMute);
   const [fileTransfer, setFileTransfer] = useState<boolean>(readFileTransfer);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   // The drop hint goes away when no dragover came for a moment: dragleave
@@ -2069,6 +2072,17 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     if (status !== "Streaming") return;
     sendDynamicCommand("set_fps", activeFps);
   }, [activeFps, status]);
+
+  // Asked once streaming (only when on: off is the agent's own state) and
+  // whenever it changes; the agent undoes it when the session ends.
+  const hostMuteSent = useRef(false);
+  useEffect(() => {
+    if (status !== "Streaming") { hostMuteSent.current = false; return; }
+    if (!hostMute && !hostMuteSent.current) return;
+    const { type, value } = hostMuteCommand(hostMute);
+    sendDynamicCommand(type, value);
+    hostMuteSent.current = true;
+  }, [hostMute, status]);
 
   // Send keyboard event helper (global/unified)
   const sendKeyEvent = (code: string, shiftKey: boolean, ctrlKey: boolean, altKey: boolean, metaKey: boolean, isDown: boolean) => {
@@ -3515,6 +3529,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     setShowStats: (v) => { setShowStats(v); localStorage.setItem('lunaris_show_stats', String(v)); },
     clipboardSync,
     setClipboardSync: (v) => { setClipboardSync(v); localStorage.setItem('lunaris_clipboard_sync', String(v)); },
+    hostMute,
+    setHostMute: (v) => { setHostMute(v); saveHostMute(v); },
     fileTransfer,
     setFileTransfer: (v) => { setFileTransfer(v); localStorage.setItem('lunaris_file_transfer', String(v)); },
     connectionPath: connectionPathPref,

@@ -11,6 +11,7 @@ import { readSystemKeys } from '../keyboard';
 import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type ConnectionPath } from '../iceServers';
 import GamepadTester from './GamepadTester';
 import type { AppWindowPrefs } from '../streamPrefs';
+import { readHostMute, saveHostMute } from '../hostMute';
 import { isVirtualScreen, listedScreenId, monitorsOff, virtualScreenId } from '../virtualScreen';
 
 /** The settings the dialog edits (same names as the stored settings). */
@@ -47,6 +48,10 @@ export type ViewerSettings = {
    *  connects again at once. */
   connectionPath: ConnectionPath;
   setConnectionPath: (p: ConnectionPath) => void;
+  /** The remote computer's own speakers silent while connected (the sound
+   *  still comes here); in a session it is asked at once. */
+  hostMute: boolean;
+  setHostMute: (v: boolean) => void;
 };
 
 type Props = {
@@ -166,7 +171,10 @@ const useStoredViewer = (): ViewerSettings => {
   // the same key; on by default except on phones).
   const [showStats, setStats] = useState<boolean>(readShowStats);
   const [connectionPath, setPath] = useState<ConnectionPath>(readConnectionPath);
+  const [hostMute, setHostMuteState] = useState<boolean>(readHostMute);
   return {
+    hostMute,
+    setHostMute: (v) => { setHostMuteState(v); saveHostMute(v); },
     connectionPath,
     setConnectionPath: (p) => { setPath(p); saveConnectionPath(p); },
     showStats,
@@ -431,6 +439,11 @@ export default function StreamSettingsDialog({
                       onChange={(e) => viewer.setVolume(Number(e.target.value))}
                       aria-label={t('Volume')}
                     />
+                  </Row>
+                </div>
+                <div className="ssd-card">
+                  <Row title={t("Mute the remote computer")} hint={t("Its speakers stay silent while you are connected; you still hear it here. Applies right away.")}>
+                    <Switch label={t("Mute the remote computer")} checked={viewer.hostMute} onChange={viewer.setHostMute} />
                   </Row>
                 </div>
                 <h3 className="ssd-section">{t('Record')}</h3>
