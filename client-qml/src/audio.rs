@@ -41,6 +41,25 @@ pub fn host_mute_command(on: bool) -> String {
     format!(r#"{{"type":"host_mute","value":{}}}"#, u8::from(on))
 }
 
+/// "Cover the computer's screens": the people at the remote computer see
+/// the administrator's picture and words while connected; the stream still
+/// shows its screens (agent cover.rs). Asked like the mute.
+static HOST_PRIVACY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets it; whether it changed.
+pub fn set_host_privacy(on: bool) -> bool {
+    HOST_PRIVACY.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+pub fn host_privacy() -> bool {
+    HOST_PRIVACY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The agent's message (agent input.rs): `{"type":"privacy","value":1}`.
+pub fn host_privacy_command(on: bool) -> String {
+    format!(r#"{{"type":"privacy","value":{}}}"#, u8::from(on))
+}
+
 /// Silence for this long: the output is paused (the desktop shows the
 /// window as playing sound only while it does).
 const QUIET_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);

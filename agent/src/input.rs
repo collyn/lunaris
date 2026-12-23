@@ -213,6 +213,9 @@ pub enum InboundPacket {
     /// `{"type":"host_mute","value":1}`: this computer's sound off while
     /// this viewer is here (0: back on). The viewer still hears it.
     HostMute { on: bool },
+    /// `{"type":"privacy","value":1}`: this computer's screens covered for
+    /// the people here while this viewer is connected (cover.rs).
+    Privacy { on: bool },
     /// `{"type":"focus_window"}`: the viewer's window of a `window:<hwnd>`
     /// stream got the focus; that window comes to the front here.
     /// `id`: which window of the session ("window:<hwnd>"; none: the
@@ -471,6 +474,7 @@ impl InboundPacket {
             "set_bitrate" => Some(Self::SetBitrate { kbps: value }),
             "set_fps" => Some(Self::SetFps { fps: value }),
             "host_mute" => Some(Self::HostMute { on: value != 0 }),
+            "privacy" => Some(Self::Privacy { on: value != 0 }),
             _ => None,
         }
     }
@@ -521,6 +525,8 @@ mod tests {
         assert!(matches!(general(r#"{"type":"set_fps","value":29.97}"#), Some(InboundPacket::SetFps { fps: 29 })));
         assert!(matches!(general(r#"{"type":"host_mute","value":1}"#), Some(InboundPacket::HostMute { on: true })));
         assert!(matches!(general(r#"{"type":"host_mute","value":0}"#), Some(InboundPacket::HostMute { on: false })));
+        assert!(matches!(general(r#"{"type":"privacy","value":1}"#), Some(InboundPacket::Privacy { on: true })));
+        assert!(matches!(general(r#"{"type":"privacy","value":0}"#), Some(InboundPacket::Privacy { on: false })));
         assert!(matches!(general(r#"{"type":"focus_window"}"#), Some(InboundPacket::FocusWindow { id: None })));
         assert!(matches!(general(r#"{"type":"close_window"}"#), Some(InboundPacket::CloseWindow { id: None })));
         assert!(matches!(

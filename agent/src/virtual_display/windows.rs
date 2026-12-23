@@ -407,16 +407,6 @@ fn attach(name: &str, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
-/// Where the display `name` is on the desktop (its top left corner, in
-/// pixels): Qt places a screen there too, whatever its scale.
-pub fn position(name: &str) -> Option<(i32, i32)> {
-    let name_w = wide(name);
-    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    unsafe { EnumDisplaySettingsW(PCWSTR(name_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) }
-        .as_bool()
-        .then(|| unsafe { (dm.Anonymous1.Anonymous2.dmPosition.x, dm.Anonymous1.Anonymous2.dmPosition.y) })
-}
-
 fn set_mode(name: &str, mode: Mode) -> Result<(), String> {
     let name_w = wide(name);
     let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
@@ -517,57 +507,6 @@ fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
 /// `off`: only the virtual screen stays on the desktop (at 0,0: the main
 /// one), not saved, so turning the virtual screen off brings the monitors
 /// back as they were. `!off`: the saved layout again.
-/// The virtual screen `name` as the main screen (taskbar, new windows),
-/// the monitors kept beside it where they are: every screen moves so it is
-/// at 0,0. Not saved: turning it off brings the saved layout back.
-pub fn make_main(name: &str) -> Result<(), String> {
-    let mut paths_n = 0u32;
-    let mut modes_n = 0u32;
-    unsafe {
-        let r = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, &mut modes_n);
-        if r != ERROR_SUCCESS {
-            return Err(format!("GetDisplayConfigBufferSizes = {}", r.0));
-        }
-    }
-    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths_n as usize];
-    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes_n as usize];
-    unsafe {
-        let r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, paths.as_mut_ptr(), &mut modes_n, modes.as_mut_ptr(), None);
-        if r != ERROR_SUCCESS {
-            return Err(format!("QueryDisplayConfig = {}", r.0));
-        }
-    }
-    paths.truncate(paths_n as usize);
-    modes.truncate(modes_n as usize);
-    let path = paths
-        .iter()
-        .find(|p| source_name(p).is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        .ok_or("the virtual screen has no display path")?;
-    const INVALID: u32 = 0xffff_ffff;
-    let idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
-    if idx == INVALID || idx as usize >= modes.len() {
-        return Err("the virtual screen has no source mode".into());
-    }
-    let at = unsafe { modes[idx as usize].Anonymous.sourceMode.position };
-    if at.x == 0 && at.y == 0 {
-        return Ok(());
-    }
-    for m in modes.iter_mut() {
-        if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-            unsafe {
-                let p = &mut m.Anonymous.sourceMode.position;
-                p.x -= at.x;
-                p.y -= at.y;
-            }
-        }
-    }
-    let r = unsafe { SetDisplayConfig(Some(&paths), Some(&modes), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) };
-    if r != 0 {
-        return Err(format!("SetDisplayConfig = {r}"));
-    }
-    Ok(())
-}
-
 pub fn monitors_off(off: bool) -> Result<(), String> {
     if !off {
         let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };

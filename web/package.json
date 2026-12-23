@@ -33,6 +33,7 @@
     "test:invite": "node --test tests/invite.test.ts",
     "test:virtual-screen": "node --test tests/virtualScreen.test.ts",
     "test:host-mute": "node --test tests/hostMute.test.ts",
+    "test:host-privacy": "node --test tests/hostPrivacy.test.ts",
     "test:cover-image": "node --test tests/coverImage.test.ts",
     "test:quality": "node --test tests/quality.test.ts",
     "test:stream-bar": "node --test tests/streamBar.test.ts",

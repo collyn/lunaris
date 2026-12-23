@@ -177,10 +177,9 @@ pub struct AgentInfo {
     pub cover: bool,
 }
 
-/// This computer's screens covered while a viewer works on a virtual one
-/// (the people here see a picture and a few words, not what is done): a
-/// window over every screen but those in `keep`. `on` false takes the
-/// covers down.
+/// This computer's screens covered while a viewer works on it (the people
+/// here see a picture and a few words, not what is done): a window over
+/// every screen but those in `keep`. `on` false takes the covers down.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cover {
     #[serde(default)]
@@ -198,10 +197,19 @@ pub struct Cover {
     /// viewer sees.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
+    /// Kept out of every capture of the screens (Windows 10 2004 and later:
+    /// `WDA_EXCLUDEFROMCAPTURE`), and clicks go through: the viewer still
+    /// sees and works on the screens under it. Only to a helper that said
+    /// [`COVER_READY_HIDDEN_LINE`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// The helper covers screens when asked: the agent says so from now on.
 pub const COVER_READY_LINE: &str = "@lunaris-cover-ready";
+/// The same, and its covers can be kept out of the screen captures
+/// ([`Cover::hidden`]).
+pub const COVER_READY_HIDDEN_LINE: &str = "@lunaris-cover-ready hidden";
 const COVER_PREFIX: &str = "@lunaris-cover ";
 
 /// The line of the cover, agent to helper (without the newline).
@@ -436,7 +444,8 @@ pub enum HelperRequest {
     IdAsk { password: bool },
     /// This helper covers screens when asked ([`COVER_READY_LINE`]); only
     /// to an agent whose [`AgentInfo::cover`] is set.
-    CoverReady,
+    /// `hidden`: it can also keep them out of the captures.
+    CoverReady { hidden: bool },
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -467,7 +476,8 @@ pub trait Answerer: Send + Sync + 'static {
     /// A helper covers screens from now on: the cover as it is now, then
     /// every change, goes to `sink` (which must not block). Returns what
     /// [`Answerer::cover_detach`] takes.
-    fn cover_attach(&self, _sink: Box<dyn Fn(Cover) + Send + Sync>) -> u64 {
+    /// `hidden`: the helper keeps its covers out of the captures.
+    fn cover_attach(&self, _sink: Box<dyn Fn(Cover) + Send + Sync>, _hidden: bool) -> u64 {
         0
     }
     /// The helper of `cover_attach`'s `token` went away.
@@ -614,13 +624,17 @@ where
                 }
                 continue;
             }
-            if line.trim() == COVER_READY_LINE {
+            if line.trim() == COVER_READY_LINE || line.trim() == COVER_READY_HIDDEN_LINE {
+                let hidden = line.trim() == COVER_READY_HIDDEN_LINE;
                 let mut token = cover_token.lock().unwrap_or_else(|e| e.into_inner());
                 if token.is_none() {
                     let tx = cover_tx.clone();
-                    *token = Some(answerer.cover_attach(Box::new(move |cover| {
-                        let _ = tx.send(cover);
-                    })));
+                    *token = Some(answerer.cover_attach(
+                        Box::new(move |cover| {
+                            let _ = tx.send(cover);
+                        }),
+                        hidden,
+                    ));
                 }
                 continue;
             }
@@ -749,7 +763,8 @@ where
                 HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
                 HelperRequest::Disconnect(id) => disconnect_line(&id),
                 HelperRequest::IdAsk { password } => id_ask_line(password).to_string(),
-                HelperRequest::CoverReady => COVER_READY_LINE.to_string(),
+                HelperRequest::CoverReady { hidden: false } => COVER_READY_LINE.to_string(),
+                HelperRequest::CoverReady { hidden: true } => COVER_READY_HIDDEN_LINE.to_string(),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1732,8 +1747,13 @@ mod tests {
         assert_eq!(parse_viewers_line(&viewers_line(&viewers)), Some(viewers));
         assert_eq!(parse_viewers_line("@lunaris-viewers {}"), Some(Viewers::default()));
 
-        let cover = Cover { on: true, text: "In use\nBack at 5".into(), image: Some(r"C:\c.png".into()), keep: vec![r"\\.\DISPLAY3".into()] };
+        let cover = Cover { on: true, text: "In use\nBack at 5".into(), image: Some(r"C:\c.png".into()), keep: vec![r"\\.\DISPLAY3".into()], hidden: false };
         assert_eq!(parse_cover_line(&cover_line(&cover)), Some(cover));
+        // A hidden cover, and one an older agent wrote (no "hidden").
+        let hidden = Cover { on: true, hidden: true, ..Cover::default() };
+        assert_eq!(cover_line(&hidden), r#"@lunaris-cover {"on":true,"hidden":true}"#);
+        assert_eq!(parse_cover_line(&cover_line(&hidden)), Some(hidden));
+        assert_eq!(parse_cover_line(r#"@lunaris-cover {"on":true}"#).map(|c| c.hidden), Some(false));
         assert_eq!(cover_line(&Cover::default()), r#"@lunaris-cover {"on":false}"#);
         assert_eq!(parse_cover_line("@lunaris-viewers {}"), None);
         assert_eq!(parse_viewers_line("@lunaris-chat {}"), None);

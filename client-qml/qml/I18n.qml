@@ -434,6 +434,8 @@ QtObject {
         "Remote computer's microphone": "Micro của máy được điều khiển",
         "Mute the remote computer": "Tắt tiếng máy được điều khiển",
         "Its speakers stay silent while you are connected; you still hear it here. Applies right away.": "Loa của máy đó im lặng khi bạn đang kết nối; bạn vẫn nghe âm thanh ở đây. Áp dụng ngay.",
+        "Cover the computer's screens": "Che màn hình máy tính",
+        "Windows computers (10 version 2004 or later): while you are connected, the people there see the picture and words the administrator set (Computer settings, Covered screens) instead of what you do; you still see and work on the screens. Applies right away.": "Máy Windows (10 bản 2004 trở lên): khi bạn đang kết nối, người ở máy thấy ảnh và dòng chữ quản trị viên đặt (Cài đặt máy tính, Màn che) thay vì việc bạn làm; bạn vẫn thấy và dùng màn hình bình thường. Áp dụng ngay.",
         "Also send what its microphone hears, mixed with its sound. Applies when you next connect.": "Gửi kèm âm thanh micro của máy đó, trộn với âm thanh máy. Áp dụng từ lần kết nối sau.",
         "The remote computer's sound plays on this device. Applies right away.": "Âm thanh của máy kia phát trên thiết bị này. Áp dụng ngay.",
         "Volume": "Âm lượng",

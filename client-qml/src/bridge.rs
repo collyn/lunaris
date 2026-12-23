@@ -1011,6 +1011,11 @@ pub mod qobject {
         #[qinvokable]
         fn set_host_mute(self: Pin<&mut StreamBridge>, on: bool);
 
+        /// The remote computer's screens covered for the people there
+        /// while connected (Windows; asked like the mute).
+        #[qinvokable]
+        fn set_host_privacy(self: Pin<&mut StreamBridge>, on: bool);
+
         /// Clipboard sync and file transfer on/off (this device's settings).
         #[qinvokable]
         fn set_share_options(self: Pin<&mut StreamBridge>, clipboard: bool, files: bool);
@@ -1844,6 +1849,14 @@ impl qobject::StreamBridge {
         if crate::audio::set_host_mute(on) {
             if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
                 let _ = tx.send(crate::audio::host_mute_command(on));
+            }
+        }
+    }
+
+    pub fn set_host_privacy(self: Pin<&mut Self>, on: bool) {
+        if crate::audio::set_host_privacy(on) {
+            if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
+                let _ = tx.send(crate::audio::host_privacy_command(on));
             }
         }
     }
@@ -2725,6 +2738,11 @@ impl PeerConnectionEventHandler for ClientEventHandler {
                     // The remote computer quiet from the start, if asked.
                     if crate::audio::host_mute() {
                         let _ = tx.send(crate::audio::host_mute_command(true));
+                    }
+                    // Its screens covered from the start, likewise.
+                    if crate::audio::host_privacy() {
+                        tracing::info!("The remote computer's screens: covered, as asked");
+                        let _ = tx.send(crate::audio::host_privacy_command(true));
                     }
                     *GENERAL_OUT.lock().unwrap() = Some(tx);
                     let out = Arc::clone(&d);

@@ -35,7 +35,8 @@ use std::time::Duration;
 pub const VIRTUAL_ID: &str = "virtual";
 /// The same, with this computer's own monitors off while it is shown.
 pub const VIRTUAL_ALONE_ID: &str = "virtual:alone";
-/// The same, with this computer's own monitors covered while it is shown.
+/// Asked by viewers that offered "covered" monitors (since dropped: a
+/// monitor can show a picture only while it is part of the desktop): off.
 pub const VIRTUAL_COVER_ID: &str = "virtual:cover";
 
 /// What becomes of this computer's own monitors while the screen is shown.
@@ -45,8 +46,6 @@ pub enum Others {
     Keep,
     /// Off (Windows; macOS keeps them).
     Off,
-    /// Covered by a picture and words (cover.rs).
-    Cover,
 }
 
 /// How long the screen stays after its last stream ends.
@@ -78,8 +77,7 @@ impl Mode {
 pub fn wanted(display_id: Option<&str>) -> Option<Others> {
     match display_id? {
         VIRTUAL_ID => Some(Others::Keep),
-        VIRTUAL_ALONE_ID => Some(Others::Off),
-        VIRTUAL_COVER_ID => Some(Others::Cover),
+        VIRTUAL_ALONE_ID | VIRTUAL_COVER_ID => Some(Others::Off),
         _ => None,
     }
 }
@@ -106,13 +104,10 @@ struct Shown {
     /// The capture's id of it (lunaris-media's).
     display_id: String,
     mode: Mode,
-    /// What became of the monitors, and what the stream asked (a cover
-    /// without a helper turns them off).
+    /// What became of the monitors, and what the stream asked (Windows
+    /// may refuse to turn them off).
     others: Others,
     asked: Others,
-    /// What a cover keeps uncovered: the screen's name, and on Windows
-    /// `@x,y`, its place (approval_channel::Cover::keep).
-    keep: Vec<String>,
     users: usize,
     /// Counts the times it went unused, so a late turn-off knows whether it
     /// is still the last one.
@@ -202,16 +197,8 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
         if let Some(shown) = guard.as_mut() {
             shown.users += 1;
             let display_id = shown.display_id.clone();
-            match (others, shown.others) {
-                (Others::Cover, Others::Keep) => {
-                    if crate::cover::show(shown.keep.clone()) {
-                        shown.others = Others::Cover;
-                    } else {
-                        log::info!("[virtual display] no tray helper to cover the monitors; they stay as they are");
-                    }
-                }
-                (Others::Off, Others::Keep) => log::info!("[virtual display] shown already with the monitors on; they stay on"),
-                _ => {}
+            if (others, shown.others) == (Others::Off, Others::Keep) {
+                log::info!("[virtual display] shown already with the monitors on; they stay on");
             }
             return Ok(Lease { display_id });
         }
@@ -220,11 +207,10 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
         return Err("The virtual screen is not installed on this computer (reinstall the agent with \"Virtual screen\" ticked).".into());
     }
     let asked = others;
-    let (display_id, keep, others) = turn_on(mode, others).await?;
+    let (display_id, others) = turn_on(mode, others).await?;
     let said = match others {
         Others::Keep => "",
         Others::Off => ", the monitors off",
-        Others::Cover => ", the monitors covered",
     };
     log::info!("[virtual display] on: {}x{}@{} as display {}{}", mode.width, mode.height, mode.fps, display_id, said);
     let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
@@ -233,24 +219,8 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
         shown.users += 1;
         return Ok(Lease { display_id: shown.display_id.clone() });
     }
-    *guard = Some(Shown { display_id: display_id.clone(), mode, others, asked, keep, users: 1, released: 0 });
+    *guard = Some(Shown { display_id: display_id.clone(), mode, others, asked, users: 1, released: 0 });
     Ok(Lease { display_id })
-}
-
-/// Covers the monitors but the screen in `keep`; turns them off instead
-/// (`off`) where no helper can. What became of them.
-#[cfg(any(windows, target_os = "macos"))]
-fn cover_or(keep: &[String], off: impl FnOnce() -> bool) -> Others {
-    if crate::cover::show(keep.to_vec()) {
-        return Others::Cover;
-    }
-    crate::cover::hide();
-    log::info!("[virtual display] no tray helper to cover the monitors");
-    if off() {
-        Others::Off
-    } else {
-        Others::Keep
-    }
 }
 
 /// The agent starts: a virtual screen left on by an agent that stopped
@@ -260,11 +230,10 @@ pub fn restore_at_start() {
     windows::restore_at_start();
 }
 
-/// Turns the screen on (and the monitors off or covered, as asked): the
-/// capture's id of it, what a cover keeps uncovered, and what became of the
-/// monitors.
+/// Turns the screen on (and the monitors off, as asked): the capture's id
+/// of it, and what became of the monitors.
 #[cfg(windows)]
-async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Others), String> {
+async fn turn_on(mode: Mode, others: Others) -> Result<(String, Others), String> {
     let monitors_off = || match windows::monitors_off(true) {
         Ok(()) => true,
         Err(e) => {
@@ -272,41 +241,15 @@ async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Oth
             false
         }
     };
-    let (name, keep, others) = tokio::task::spawn_blocking(move || {
+    let (name, others) = tokio::task::spawn_blocking(move || {
         let name = windows::turn_on(mode)?;
-        // Covered monitors: the virtual screen is the main one, so the
-        // taskbar and new windows open on it, not under the cover.
-        let main = others == Others::Cover
-            && windows::make_main(&name)
-                .map_err(|e| log::warn!("[virtual display] could not make it the main screen: {e}"))
-                .is_ok();
-        // By name, and by place (Qt may name it as the monitor is called):
-        // the main screen is at 0,0, whenever Windows says so.
-        let mut keep = vec![name.clone()];
-        if main {
-            // The helper places the covers on the screens as it knows
-            // them: it hears of the new layout a moment later.
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            keep.push("@0,0".to_string());
-        } else if let Some((x, y)) = windows::position(&name) {
-            keep.push(format!("@{x},{y}"));
-        }
         // Before its id is looked up: with the monitors off DXGI numbers
         // the displays again.
         let others = match others {
-            Others::Keep => Others::Keep,
-            Others::Off => {
-                if monitors_off() {
-                    Others::Off
-                } else {
-                    Others::Keep
-                }
-            }
-            // Where no helper covers them, they go off: what the viewer
-            // asked for is that nobody here sees.
-            Others::Cover => cover_or(&keep, monitors_off),
+            Others::Off if monitors_off() => Others::Off,
+            _ => Others::Keep,
         };
-        Ok::<_, String>((name, keep, others))
+        Ok::<_, String>((name, others))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -316,7 +259,7 @@ async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Oth
     for _ in 0..20 {
         if let Ok(displays) = lunaris_media::capture::list_displays_for_capabilities().await {
             if let Some(d) = displays.iter().find(|d| d.name.eq_ignore_ascii_case(&name)) {
-                return Ok((d.id.clone(), keep, others));
+                return Ok((d.id.clone(), others));
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -326,27 +269,20 @@ async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Oth
 }
 
 #[cfg(target_os = "macos")]
-async fn turn_on(mode: Mode, others: Others) -> Result<(String, Vec<String>, Others), String> {
+async fn turn_on(mode: Mode, others: Others) -> Result<(String, Others), String> {
     let id = tokio::task::spawn_blocking(move || macos::turn_on(mode)).await.map_err(|e| e.to_string())??;
-    let keep = vec![macos::NAME.to_string()];
-    let others = match others {
-        Others::Cover => cover_or(&keep, || false),
-        Others::Off => {
-            log::info!("[virtual display] macOS keeps its displays on");
-            Others::Keep
-        }
-        Others::Keep => Others::Keep,
-    };
-    Ok((id, keep, others))
+    if others == Others::Off {
+        log::info!("[virtual display] macOS keeps its displays on");
+    }
+    Ok((id, Others::Keep))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-async fn turn_on(_mode: Mode, _others: Others) -> Result<(String, Vec<String>, Others), String> {
+async fn turn_on(_mode: Mode, _others: Others) -> Result<(String, Others), String> {
     Err("This computer has no virtual screen.".into())
 }
 
 fn turn_off() {
-    crate::cover::hide();
     #[cfg(windows)]
     windows::turn_off();
     #[cfg(target_os = "macos")]
@@ -367,7 +303,7 @@ pub async fn run_cli(action: &str, size: Option<&str>) -> Result<(), String> {
         }
         "on" => {
             let mode = parse_size(size.unwrap_or("1920x1080@60"))?;
-            let (id, _, _) = turn_on(mode, Others::Keep).await?;
+            let (id, _) = turn_on(mode, Others::Keep).await?;
             println!("on: display {id}; Enter turns it off");
             let mut line = String::new();
             let _ = std::io::stdin().read_line(&mut line);
@@ -398,7 +334,8 @@ mod tests {
     fn a_stream_asks_for_it_by_its_screen_id() {
         assert_eq!(wanted(Some("virtual")), Some(Others::Keep));
         assert_eq!(wanted(Some("virtual:alone")), Some(Others::Off));
-        assert_eq!(wanted(Some("virtual:cover")), Some(Others::Cover));
+        // "Covered", offered once: off.
+        assert_eq!(wanted(Some("virtual:cover")), Some(Others::Off));
         assert_eq!(wanted(Some("0")), None);
         assert_eq!(wanted(None), None);
     }

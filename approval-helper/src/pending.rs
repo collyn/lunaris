@@ -37,6 +37,45 @@ static ID: Mutex<Option<IdState>> = Mutex::new(None);
 /// and how many times that changed (the tray redraws on a change).
 static COVER: Mutex<(u64, Option<Cover>)> = Mutex::new((0, None));
 
+/// Whether this helper's covers can be kept out of the screen captures:
+/// `WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 (build 19041) and later.
+pub fn covers_can_hide() -> bool {
+    #[cfg(windows)]
+    {
+        windows_build() >= 19041
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Windows' build number, as the system says it (not as the program's
+/// manifest lets GetVersionEx say).
+#[cfg(windows)]
+fn windows_build() -> u32 {
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo { size: std::mem::size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+    // SAFETY: a zeroed OSVERSIONINFOW with its size set, as RtlGetVersion asks.
+    if unsafe { RtlGetVersion(&mut info) } == 0 {
+        info.build
+    } else {
+        0
+    }
+}
+
 /// The agent asks for the screens to be covered, or not any more.
 pub fn on_cover(cover: Cover) {
     let mut c = COVER.lock().unwrap_or_else(|e| e.into_inner());
@@ -62,7 +101,7 @@ pub fn on_info(info: AgentInfo) {
             let _ = remote.send(HelperRequest::ViewersReady);
         }
         if info.cover {
-            let _ = remote.send(HelperRequest::CoverReady);
+            let _ = remote.send(HelperRequest::CoverReady { hidden: covers_can_hide() });
         }
     }
     *INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);

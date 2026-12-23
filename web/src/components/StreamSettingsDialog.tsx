@@ -12,6 +12,7 @@ import { CONNECTION_PATHS, readConnectionPath, saveConnectionPath, type Connecti
 import GamepadTester from './GamepadTester';
 import { loadRefresh, streamFps, type AppWindowPrefs } from '../streamPrefs';
 import { readHostMute, saveHostMute } from '../hostMute';
+import { readHostPrivacy, saveHostPrivacy } from '../hostPrivacy';
 import { isVirtualScreen, listedScreenId, otherMonitors, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** The settings the dialog edits (same names as the stored settings). */
@@ -52,6 +53,8 @@ export type ViewerSettings = {
    *  still comes here); in a session it is asked at once. */
   hostMute: boolean;
   setHostMute: (v: boolean) => void;
+  hostPrivacy: boolean;
+  setHostPrivacy: (v: boolean) => void;
 };
 
 type Props = {
@@ -172,9 +175,12 @@ const useStoredViewer = (): ViewerSettings => {
   const [showStats, setStats] = useState<boolean>(readShowStats);
   const [connectionPath, setPath] = useState<ConnectionPath>(readConnectionPath);
   const [hostMute, setHostMuteState] = useState<boolean>(readHostMute);
+  const [hostPrivacy, setHostPrivacyState] = useState<boolean>(readHostPrivacy);
   return {
     hostMute,
     setHostMute: (v) => { setHostMuteState(v); saveHostMute(v); },
+    hostPrivacy,
+    setHostPrivacy: (v) => { setHostPrivacyState(v); saveHostPrivacy(v); },
     connectionPath,
     setConnectionPath: (p) => { setPath(p); saveConnectionPath(p); },
     showStats,
@@ -372,15 +378,19 @@ export default function StreamSettingsDialog({
                       <p className="ssd-row-hint" style={{ margin: '0 0 0.5rem' }}>
                         {t("A screen made for this stream, no monitor needed: its size and rate are the stream's (Video, Resolution; Native: 1920x1080). It goes away when the stream ends.")}
                       </p>
-                      <Row title={t("The computer's monitors")} hint={t('While the virtual screen is shown. Off: windows open on it and the monitors stay dark. Covered: they show the picture and words the administrator set (Computer settings), so nobody there sees what you do. Both come back when the stream ends.')}>
+                      <Row title={t("The computer's monitors")} hint={t('While the virtual screen is shown. Off: windows open on it and the monitors stay dark; they come back when the stream ends.')}>
                         <select value={otherMonitors(values.display)} onChange={(e) => onChange('display', virtualScreenId(e.target.value as OtherMonitors))} aria-label={t("The computer's monitors")}>
                           <option value="keep">{t('As they are')}</option>
                           <option value="off">{t('Off')}</option>
-                          <option value="cover">{t('Covered')}</option>
                         </select>
                       </Row>
                     </>
                   )}
+                </div>
+                <div className="ssd-card">
+                  <Row title={t("Cover the computer's screens")} hint={t("Windows computers (10 version 2004 or later): while you are connected, the people there see the picture and words the administrator set (Computer settings, Covered screens) instead of what you do; you still see and work on the screens. Applies right away.")}>
+                    <Switch label={t("Cover the computer's screens")} checked={viewer.hostPrivacy} onChange={viewer.setHostPrivacy} />
+                  </Row>
                 </div>
 
                 <h3 className="ssd-section">{t('Picture on screen')}</h3>

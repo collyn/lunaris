@@ -30,6 +30,7 @@ import { ESCAPE_HOLD_MS, KEY_COMBOS, PressedKeys, applyKeyboardLock, combosFor, 
 import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
 import { hostMuteCommand, readHostMute, saveHostMute } from '../hostMute';
+import { hostPrivacyCommand, readHostPrivacy, saveHostPrivacy } from '../hostPrivacy';
 import { VIRTUAL_SCREEN, isVirtualScreen, listedScreenId, namedScreens, otherMonitors, screenLabel, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
@@ -971,6 +972,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [clipboardSync, setClipboardSync] = useState<boolean>(readClipboardSync);
   // The remote computer's own speakers silent while connected (hostMute.ts).
   const [hostMute, setHostMute] = useState<boolean>(readHostMute);
+  // The remote computer's screens covered for the people there (hostPrivacy.ts).
+  const [hostPrivacy, setHostPrivacy] = useState<boolean>(readHostPrivacy);
   const [fileTransfer, setFileTransfer] = useState<boolean>(readFileTransfer);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   // The drop hint goes away when no dragover came for a moment: dragleave
@@ -2087,6 +2090,16 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     sendDynamicCommand(type, value);
     hostMuteSent.current = true;
   }, [hostMute, status]);
+
+  // Likewise the covers, from a viewer that works the computer (Windows).
+  const hostPrivacySent = useRef(false);
+  useEffect(() => {
+    if (status !== "Streaming") { hostPrivacySent.current = false; return; }
+    if (viewOnly || (!hostPrivacy && !hostPrivacySent.current)) return;
+    const { type, value } = hostPrivacyCommand(hostPrivacy);
+    sendDynamicCommand(type, value);
+    hostPrivacySent.current = true;
+  }, [hostPrivacy, status, viewOnly]);
 
   // Send keyboard event helper (global/unified)
   const sendKeyEvent = (code: string, shiftKey: boolean, ctrlKey: boolean, altKey: boolean, metaKey: boolean, isDown: boolean) => {
@@ -3535,6 +3548,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     setClipboardSync: (v) => { setClipboardSync(v); localStorage.setItem('lunaris_clipboard_sync', String(v)); },
     hostMute,
     setHostMute: (v) => { setHostMute(v); saveHostMute(v); },
+    hostPrivacy,
+    setHostPrivacy: (v) => { setHostPrivacy(v); saveHostPrivacy(v); },
     fileTransfer,
     setFileTransfer: (v) => { setFileTransfer(v); localStorage.setItem('lunaris_file_transfer', String(v)); },
     connectionPath: connectionPathPref,
@@ -5102,6 +5117,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             mouseSpeed={viewOnly ? undefined : { value: mouseSpeed, min: MIN_MOUSE_SPEED, max: MAX_MOUSE_SPEED, set: (v) => setMouseSpeed(saveMouseSpeed(v)) }}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
+            privacy={(windowsHost || agentHostOs === 'windows') && !viewOnly ? { on: hostPrivacy, toggle: () => { const v = !hostPrivacy; setHostPrivacy(v); saveHostPrivacy(v); } } : undefined}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
             localCursor={{ on: !hideLocalCursor, toggle: () => { const v = !hideLocalCursor; setHideLocalCursor(v); localStorage.setItem('lunaris_stream_hide_cursor', String(v)); } }}
             gameMouse={windowsHost && !sourceId ? {

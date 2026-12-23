@@ -2684,6 +2684,8 @@ struct HeldKeys {
     /// The viewer asked this computer's sound off: it comes back when the
     /// session's input threads end (this goes with them).
     host_mute: crate::host_audio::SessionMute,
+    /// The viewer asked this computer's screens covered: likewise.
+    privacy: crate::cover::SessionPrivacy,
 }
 
 impl HeldKeys {
@@ -2973,6 +2975,7 @@ fn handle_inbound_packet(
             crate::share::type_text(injector, &text);
         }
         InboundPacket::HostMute { on } => held_keys.host_mute.set(on),
+        InboundPacket::Privacy { on } => held_keys.privacy.set(on),
         _ => {}
     }
 }

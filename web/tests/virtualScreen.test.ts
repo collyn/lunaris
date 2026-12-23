@@ -11,10 +11,10 @@ test('the virtual screen is asked for by its id, with or without the monitors', 
   assert.equal(isVirtualScreen('default'), false);
   assert.equal(isVirtualScreen('virtual:cover'), true);
   assert.equal(virtualScreenId('off'), 'virtual:alone');
-  assert.equal(virtualScreenId('cover'), 'virtual:cover');
   assert.equal(virtualScreenId('keep'), 'virtual');
   assert.equal(otherMonitors('virtual:alone'), 'off');
-  assert.equal(otherMonitors('virtual:cover'), 'cover');
+  // "Covered", offered once: off (the computer's screens are covered apart).
+  assert.equal(otherMonitors('virtual:cover'), 'off');
   assert.equal(otherMonitors('virtual'), 'keep');
   assert.equal(listedScreenId('virtual:cover'), 'virtual');
 });

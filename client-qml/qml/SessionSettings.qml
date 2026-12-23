@@ -157,6 +157,16 @@ Popup {
                 }
             }
             SettingRow {
+                title: I18n.t("Cover the computer's screens")
+                hint: I18n.t("Windows computers (10 version 2004 or later): while you are connected, the people there see the picture and words the administrator set (Computer settings, Covered screens) instead of what you do; you still see and work on the screens. Applies right away.")
+                Toggle {
+                    objectName: "hostPrivacyToggle"
+                    checked: ViewPrefs.hostPrivacy
+                    onToggled: ViewPrefs.hostPrivacy = checked
+                    Accessible.name: I18n.t("Cover the computer's screens")
+                }
+            }
+            SettingRow {
                 title: I18n.t("Remote computer's microphone")
                 hint: I18n.t("Also send what its microphone hears, mixed with its sound. Applies when you next connect.")
                 Toggle {

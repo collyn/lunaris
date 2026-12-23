@@ -65,6 +65,9 @@ export interface SimpleToolbarProps {
   mouseSpeed?: { value: number; min: number; max: number; set: (v: number) => void };
   fullscreen: { can: boolean; on: boolean; toggle: () => void };
   sound: { on: boolean; toggle: () => void };
+  /** The remote computer's screens covered for the people there (Windows
+   *  computers, a viewer that may work them; hostPrivacy.ts). */
+  privacy?: { on: boolean; toggle: () => void };
   pointerLock: { on: boolean; toggle: () => void };
   localCursor: { on: boolean; toggle: () => void };
   /** Windows computers only. */
@@ -256,7 +259,7 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
     p.onDisplay(id);
     close();
   };
-  const othersName = (o: OtherMonitors) => (o === 'off' ? t('Monitors off') : o === 'cover' ? t('Monitors covered') : t('Monitors as they are'));
+  const othersName = (o: OtherMonitors) => (o === 'off' ? t('Monitors off') : t('Monitors as they are'));
   const virtualSummary = () => {
     const v = p.virtualScreen;
     if (!v) return '';
@@ -289,7 +292,6 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         <div role="radiogroup" aria-label={t("The computer's monitors")} className="simple-choices">
           {radio('keep', virtualOthers === 'keep', t('As they are'), () => setVirtualOthers('keep'))}
           {radio('off', virtualOthers === 'off', t('Off'), () => setVirtualOthers('off'))}
-          {radio('cover', virtualOthers === 'cover', t('Covered'), () => setVirtualOthers('cover'))}
         </div>
         <button type="button" className="stream-submenu-item simple-virtual-open" disabled={same}
           onClick={() => { v.open(virtualFps, virtualOthers); close(); }}>
@@ -504,6 +506,12 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
               <span className="stream-submenu-label">{t('Sound')}</span>
               <span className={`stream-submenu-switch ${p.sound.on ? 'on' : ''}`} />
             </button>
+            {p.privacy && (
+              <button type="button" role="menuitemcheckbox" aria-checked={p.privacy.on} className="stream-submenu-item" data-privacy-switch onClick={p.privacy.toggle}>
+                <span className="stream-submenu-label">{t("Cover the computer's screens")}<small>{t('The people there see a picture; you still see the screen')}</small></span>
+                <span className={`stream-submenu-switch ${p.privacy.on ? 'on' : ''}`} />
+              </button>
+            )}
             {!floating && (
               <button type="button" role="menuitemcheckbox" aria-checked={p.pinned.on} className="stream-submenu-item" onClick={p.pinned.toggle}>
                 <span className="stream-submenu-label">{t('Keep this bar shown')}</span>

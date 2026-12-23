@@ -344,7 +344,7 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
 
             {draft && loaded && category === 'cover' && (
               <>
-                <p className="csd-note">{t("When a viewer works on this computer's virtual screen and asks for the other screens to be covered (Display, The computer's monitors: Covered), they show this picture and these words, so the people there do not see what is done. Saving does not end sessions.")}</p>
+                <p className="csd-note">{t("When a viewer asks for this computer's screens to be covered (More, Cover the computer's screens; Windows 10 version 2004 or later), they show this picture and these words, so the people there do not see what is done; the viewer still sees the screens. Saving does not end sessions.")}</p>
                 <h3 className="ssd-section">{t('Covered screens')}</h3>
                 <div className="ssd-card">
                   <Row title={t('Words')} hint={t('Shown in the middle of each covered screen. Empty: "This computer is being used remotely."')}>

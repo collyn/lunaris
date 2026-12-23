@@ -647,15 +647,18 @@ private:
 // Shows the bar while an ID session is open (`on`), for the first one the
 // agent lists; hides it otherwise.
 // ---- The covers of this computer's screens (agent/src/cover.rs) ----
-// While a viewer works on the virtual screen and asked for the others to be
-// covered: a window over each screen but the virtual one, with the picture
-// and the words the administrator set. Not to be closed from here (the
-// people here are not to see what is done); it goes when the agent says,
-// or when the agent goes away.
+// While a viewer asked for this computer's screens to be covered: a window
+// over each screen (but those the agent keeps), with the picture and the
+// words the administrator set. Not to be closed from here (the people here
+// are not to see what is done); it goes when the agent says, or when the
+// agent goes away. A hidden one is kept out of the screen captures and lets
+// the clicks through: the viewer sees and works on the screen under it.
 class CoverWindow : public QWidget {
 public:
-    CoverWindow(QScreen *screen, const QImage &image, const QString &words)
-        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool), m_image(image), m_words(words) {
+    CoverWindow(QScreen *screen, const QImage &image, const QString &words, bool hidden)
+        : QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool |
+                               (hidden ? Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus : Qt::WindowFlags())),
+          m_image(image), m_words(words) {
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setAttribute(Qt::WA_OpaquePaintEvent);
@@ -699,6 +702,21 @@ private:
     QString m_words;
 };
 
+// Keeps `w` out of every capture of the screens (WDA_EXCLUDEFROMCAPTURE,
+// Windows 10 2004 and later); false where it cannot be.
+bool hide_from_capture(QWidget *w) {
+#ifdef Q_OS_WIN
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
+#else
+    Q_UNUSED(w);
+    return false;
+#endif
+}
+
 QList<QPointer<CoverWindow>> g_covers;
 QJsonObject g_cover_shown;
 
@@ -722,6 +740,7 @@ void covers_up(const QJsonObject &cover) {
     QString words = cover.value(QStringLiteral("text")).toString().trimmed();
     if (words.isEmpty())
         words = text("This computer is being used remotely.", "Máy tính này đang được điều khiển từ xa.");
+    const bool hidden = cover.value(QStringLiteral("hidden")).toBool();
     QImage image;
     const QString path = cover.value(QStringLiteral("image")).toString();
     if (!path.isEmpty())
@@ -730,7 +749,13 @@ void covers_up(const QJsonObject &cover) {
         const QPoint at = screen->geometry().topLeft();
         if (keep.contains(screen->name()) || keep.contains(QStringLiteral("@%1,%2").arg(at.x()).arg(at.y())))
             continue;
-        auto *w = new CoverWindow(screen, image, words);
+        auto *w = new CoverWindow(screen, image, words, hidden);
+        if (hidden && !hide_from_capture(w)) {
+            // Seen by the viewer, it would hide the screen from them too.
+            qWarning("Lunaris: a cover could not be kept out of the screen capture; none on %s", qPrintable(screen->name()));
+            w->close();
+            continue;
+        }
         w->showFullScreen();
         g_covers.append(w);
     }
