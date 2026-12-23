@@ -31,6 +31,7 @@ import type { SignalingSocket } from '../idChannel';
 import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs, type ComputerPrefs } from '../streamPrefs';
 import { hostMuteCommand, readHostMute, saveHostMute } from '../hostMute';
 import { hostPrivacyCommand, readHostPrivacy, saveHostPrivacy } from '../hostPrivacy';
+import { noticeText } from '../streamNotices';
 import { VIRTUAL_SCREEN, isVirtualScreen, listedScreenId, namedScreens, otherMonitors, screenLabel, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
@@ -1353,6 +1354,13 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // while after locking, with this page's https address when the server has
   // one (keyboard.ts escapeCanBeKept, secureAddress).
   const [escapeNotice, setEscapeNotice] = useState<string | null>(null);
+  // What the agent said of this stream (streamNotices.ts), for a while.
+  const [streamNotice, setStreamNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!streamNotice) return;
+    const timer = window.setTimeout(() => setStreamNotice(null), 12000);
+    return () => window.clearTimeout(timer);
+  }, [streamNotice]);
   const httpsAddressRef = useRef<string | null>(null);
   useEffect(() => {
     if (window.isSecureContext) return;
@@ -1862,6 +1870,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               pictureSizeRef.current = { width: Number(payload.width), height: Number(payload.height) };
               updatePictureCrop();
             }
+            {
+              const said = noticeText(Array.isArray(payload.notices) ? payload.notices : undefined,
+                { width: Number(payload.width) || undefined, height: Number(payload.height) || undefined, fps: Number(payload.fps) || undefined }, t);
+              if (said) { setStreamNotice(said); addLog(said); }
+            }
             addLog(`Agent encoder active: ${payload.encoder || 'unknown'} (${payload.hw_type || 'unknown'}) on ${payload.gpu_info || 'unknown GPU'}${payload.display_id ? ', display: ' + payload.display_id : ''}`);
             break;
 
@@ -2092,6 +2105,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   }, [hostMute, status]);
 
   // Likewise the covers, from a viewer that works the computer (Windows).
+  const privacyOffered = (!!windowsHost || agentHostOs === 'windows') && !viewOnly;
+  // The phone's Screen button: more than one screen, or the virtual one
+  // (alone in the list while the monitors are off).
+  const phoneScreens = availableDisplays.length > 1 || availableDisplays.some((d) => d.id === VIRTUAL_SCREEN) || isVirtualScreen(activeDisplay);
   const hostPrivacySent = useRef(false);
   useEffect(() => {
     if (status !== "Streaming") { hostPrivacySent.current = false; return; }
@@ -4774,6 +4791,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             hostName={hostName}
             hostAddress={hostAddress}
             sourceOnly={!!sourceId}
+            privacyOffered={privacyOffered}
             values={draftSettingsValues}
             onChange={setDraftSettingValue}
             onCancel={cancelDraftSettings}
@@ -4973,6 +4991,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           hostName={hostName}
           hostAddress={hostAddress}
           sourceOnly={!!sourceId}
+          privacyOffered={privacyOffered}
           values={draftSettingsValues}
           onChange={setDraftSettingValue}
           onCancel={cancelDraftSettings}
@@ -5117,7 +5136,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             mouseSpeed={viewOnly ? undefined : { value: mouseSpeed, min: MIN_MOUSE_SPEED, max: MAX_MOUSE_SPEED, set: (v) => setMouseSpeed(saveMouseSpeed(v)) }}
             fullscreen={{ can: canFullscreen(), on: isFullscreen, toggle: toggleFullscreen }}
             sound={{ on: !isMuted, toggle: () => { const v = !isMuted; setIsMuted(v); localStorage.setItem('lunaris_stream_muted', String(v)); } }}
-            privacy={(windowsHost || agentHostOs === 'windows') && !viewOnly ? { on: hostPrivacy, toggle: () => { const v = !hostPrivacy; setHostPrivacy(v); saveHostPrivacy(v); } } : undefined}
+            privacy={privacyOffered ? { on: hostPrivacy, toggle: () => { const v = !hostPrivacy; setHostPrivacy(v); saveHostPrivacy(v); } } : undefined}
             pointerLock={{ on: isPointerLocked, toggle: togglePointerLock }}
             localCursor={{ on: !hideLocalCursor, toggle: () => { const v = !hideLocalCursor; setHideLocalCursor(v); localStorage.setItem('lunaris_stream_hide_cursor', String(v)); } }}
             gameMouse={windowsHost && !sourceId ? {
@@ -5287,6 +5306,24 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             userSelect: 'none',
           }}>{escapeNotice}</div>
         )}
+        {streamNotice && !escapeNotice && (
+          <div role="status" className="stream-notice" style={{
+            position: 'absolute',
+            top: '16px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 200,
+            maxWidth: 'min(560px, calc(100% - 32px))',
+            background: 'rgba(0, 0, 0, 0.8)',
+            color: '#fff',
+            borderRadius: '8px',
+            padding: '8px 14px',
+            fontSize: '13px',
+            lineHeight: 1.4,
+            textAlign: 'center',
+            userSelect: 'none',
+          }} onClick={() => setStreamNotice(null)}>{streamNotice}</div>
+        )}
 
         {/* ESC hold-to-exit: a ring filling up around the key's name. */}
         {escapeHoldProgress > 0 && (
@@ -5362,7 +5399,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         {isStreaming && (
           <>
             {/* Phone sheet: which remote screen to show. */}
-            {showMobileScreens && availableDisplays.length > 1 && (
+            {showMobileScreens && phoneScreens && (
               <div
                 className="mobile-sheet-backdrop"
                 onClick={(e) => { e.stopPropagation(); setShowMobileScreens(false); }}
@@ -5397,7 +5434,35 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                         </button>
                       );
                     })}
+                    {isVirtualScreen(activeDisplay) && !availableDisplays.some((d) => d.id !== VIRTUAL_SCREEN) && (
+                      // The monitors are off: none of them is listed, but
+                      // the stream goes back to the main one.
+                      <button type="button" role="radio" aria-checked={false} className="mobile-screen-item"
+                        onClick={() => { setShowMobileScreens(false); updateSetting('display', 'default'); }}>
+                        <span className="mobile-screen-num">1</span>
+                        <span className="mobile-screen-text">
+                          <span className="mobile-screen-name">{t('Main screen')}</span>
+                          <span className="mobile-screen-sub">{t('The virtual screen goes off and the monitors come back')}</span>
+                        </span>
+                      </button>
+                    )}
                   </div>
+                  {isVirtualScreen(activeDisplay) && (
+                    <>
+                      <div className="mobile-sheet-label">{t("The computer's monitors")}</div>
+                      <div className="mobile-segmented" role="radiogroup" aria-label={t("The computer's monitors")}>
+                        {([['keep', t('As they are')], ['off', t('Off')]] as [OtherMonitors, string][]).map(([o, label]) => {
+                          const on = otherMonitors(activeDisplay) === o;
+                          return (
+                            <button key={o} type="button" role="radio" aria-checked={on} className={on ? 'active' : ''}
+                              onClick={() => { if (!on) { setShowMobileScreens(false); updateSetting('display', virtualScreenId(o)); } }}>
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -5529,6 +5594,18 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                       )}
                       <span>{isMuted ? t('Sound off') : t('Sound on')}</span>
                     </button>
+                    {privacyOffered && (
+                      <button
+                        type="button"
+                        className={`mobile-action ${hostPrivacy ? 'active' : ''}`}
+                        aria-pressed={hostPrivacy}
+                        data-privacy-switch
+                        onClick={() => { const v = !hostPrivacy; setHostPrivacy(v); saveHostPrivacy(v); }}
+                      >
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M3 4l18 12M8 20h8M12 16v4" /></svg>
+                        <span>{hostPrivacy ? t('Screens covered') : t('Cover screens')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`mobile-action ${showStats ? 'active' : ''}`}
@@ -5711,7 +5788,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
               {/* Which remote screen: when it has more than one. (Connection
                   details are in the Controls sheet.) */}
-              {availableDisplays.length > 1 && (
+              {phoneScreens && (
                 <button
                   type="button"
                   onClick={() => setShowMobileScreens(prev => !prev)}
@@ -5722,7 +5799,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="2" y="4" width="9" height="7" rx="1" /><rect x="13" y="4" width="9" height="7" rx="1" /><path d="M7 15v3M17 15v3M4 20h16" />
                   </svg>
-                  <span className="mobile-footer-badge">{Math.max(1, availableDisplays.findIndex((d) => d.id === activeDisplay) + 1 || 1)}</span>
+                  <span className="mobile-footer-badge">{isVirtualScreen(activeDisplay) ? '+' : Math.max(1, availableDisplays.findIndex((d) => d.id === activeDisplay) + 1 || 1)}</span>
                 </button>
               )}
 

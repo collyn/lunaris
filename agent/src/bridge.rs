@@ -414,6 +414,13 @@ pub(crate) fn hardware_encoder_opens_blocking(
     ok
 }
 
+/// The capture's id of the main screen (None: none listed).
+#[cfg(windows)]
+async fn main_display_id() -> Option<String> {
+    let displays = lunaris_media::capture::list_displays_for_capabilities().await.ok()?;
+    displays.iter().find(|d| d.is_primary).or(displays.first()).map(|d| d.id.clone())
+}
+
 /// The pixel size of display `id` (else the primary one), even, for a viewer
 /// that asks for this computer's own size.
 async fn native_display_size(id: Option<&str>) -> Option<(u32, u32)> {
@@ -493,12 +500,33 @@ pub async fn setup_bridge_session(
     let virtual_display = match crate::virtual_display::wanted(display_id.as_deref()) {
         Some(others) if source.is_none() => {
             let mode = crate::virtual_display::Mode::for_stream(width, height, fps);
-            Some(crate::virtual_display::acquire(mode, others).await.map_err(|e| anyhow::anyhow!(e))?)
+            // Other viewers watch this computer's own screens (not the
+            // virtual one): its monitors stay on for them.
+            let shown = crate::virtual_display::shown_id();
+            let watched = crate::media_hub::watched_screens().iter().any(|s| Some(s) != shown.as_ref());
+            Some(crate::virtual_display::acquire(mode, others, watched).await.map_err(|e| anyhow::anyhow!(e))?)
         }
         _ => None,
     };
+    // What the viewer is told about its stream (EncoderStatus::notices).
+    let mut notices: Vec<String> = Vec::new();
+    if let Some(lease) = &virtual_display {
+        if lease.shared {
+            notices.push("screen_shared".into());
+        }
+        if lease.monitors_kept_on {
+            notices.push("monitors_kept_on".into());
+        }
+    }
     let display_id = match &virtual_display {
         Some(lease) => Some(lease.display_id().to_string()),
+        // This computer's own screen while its monitors are off for another
+        // viewer's virtual screen: that one is the only screen (and the main
+        // one) then; a screen asked by number may be gone.
+        None if source.is_none() && crate::virtual_display::monitors_off() => {
+            notices.push("monitors_off_elsewhere".into());
+            crate::virtual_display::shown_id().or(display_id)
+        }
         None => display_id,
     };
 
@@ -634,7 +662,18 @@ pub async fn setup_bridge_session(
             // guests too).
             microphone: microphone && !view_only,
         };
-        let screen = display_id.clone().unwrap_or_else(|| "default".to_string());
+        // "default" is the main screen by its own id: a viewer of it and one
+        // that chose it by number share one capture (a second duplication of
+        // the same output fails, and its GDI fallback is slow and draws the
+        // pointer into the picture).
+        // (Windows: elsewhere "default" takes a capture path of its own.)
+        let screen = match display_id.as_deref() {
+            #[cfg(windows)]
+            None | Some("default") => main_display_id().await.unwrap_or_else(|| "default".to_string()),
+            Some(id) => id.to_string(),
+            #[cfg(not(windows))]
+            None => "default".to_string(),
+        };
         // An application window's dialogs: the same stream, no microphone.
         popup_stream_config = Some(lunaris_media::types::StreamConfig { microphone: false, ..wanted.clone() });
         let joined = crate::media_hub::join(&screen, wanted, |running| {
@@ -642,6 +681,9 @@ pub async fn setup_bridge_session(
                 && watcher_may_hear(view_only, running.microphone)
         });
         if joined.joined_running {
+            if joined.config.fps != stream_fps {
+                notices.push("rate_shared".into());
+            }
             resolution_width = joined.config.width;
             resolution_height = joined.config.height;
             stream_fps = joined.config.fps;
@@ -1499,6 +1541,8 @@ pub async fn setup_bridge_session(
     let latest_host_cursor_for_media = latest_host_cursor_payload.clone();
     let move_acks_for_cursor = move_acks_for_media;
     let active_display_id_for_media = display_id.clone();
+    let notices_for_media = notices.clone();
+    let fps_for_media = stream_fps;
     let mut keyframe_after_ingress_drop = KeyframeRequester::new(pipeline_cmd_tx_shared.clone());
     let media_event_task = tokio::spawn(async move {
         let mut metrics_started = Instant::now();
@@ -1546,6 +1590,8 @@ pub async fn setup_bridge_session(
                             // stream's size for a viewer that joined it).
                             width: Some(size.map_or(resolution_width, |s| s.0)),
                             height: Some(size.map_or(resolution_height, |s| s.1)),
+                            notices: notices_for_media.clone(),
+                            fps: Some(fps_for_media),
                         },
                     ));
                 }

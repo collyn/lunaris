@@ -127,6 +127,13 @@ pub fn shown_id() -> Option<String> {
 /// A stream's hold on the virtual screen; dropping it lets the screen go.
 pub struct Lease {
     display_id: String,
+    /// The screen as it is: its mode, and whether another stream showed it
+    /// already (then made as that one asked).
+    pub mode: Mode,
+    pub shared: bool,
+    /// The monitors were asked off but stay on: other viewers watch them,
+    /// or the screen was shown already with them on.
+    pub monitors_kept_on: bool,
 }
 
 impl Lease {
@@ -134,6 +141,12 @@ impl Lease {
     pub fn display_id(&self) -> &str {
         &self.display_id
     }
+}
+
+/// Whether the monitors are off for the virtual screen: a stream of this
+/// computer's own screen shows the virtual one then (the main screen).
+pub fn monitors_off() -> bool {
+    state().lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.others == Others::Off)
 }
 
 impl Drop for Lease {
@@ -169,7 +182,9 @@ impl Drop for Lease {
 /// a later stream may still ask for it. A screen no stream shows any more
 /// (about to go off) is made again when another mode or other monitors are
 /// asked: the viewer that left it reconnects for a new frame rate.
-pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
+/// `watched`: other streams show this computer's own screens now; the
+/// monitors stay on then (off, their streams would lose the picture).
+pub async fn acquire(mode: Mode, others: Others, watched: bool) -> Result<Lease, String> {
     // Shown for another mode: the viewer's own stream before (a reconnect
     // for a new frame rate) may still be ending; it has a moment to.
     for _ in 0..10 {
@@ -195,19 +210,30 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
             turn_off();
         }
         if let Some(shown) = guard.as_mut() {
+            let shared = shown.users > 0;
             shown.users += 1;
-            let display_id = shown.display_id.clone();
-            if (others, shown.others) == (Others::Off, Others::Keep) {
+            let kept = (others, shown.others) == (Others::Off, Others::Keep);
+            if kept {
                 log::info!("[virtual display] shown already with the monitors on; they stay on");
             }
-            return Ok(Lease { display_id });
+            if shared && shown.mode != mode {
+                log::info!(
+                    "[virtual display] shared as another stream made it: {}x{}@{} ({}x{}@{} asked)",
+                    shown.mode.width, shown.mode.height, shown.mode.fps, mode.width, mode.height, mode.fps
+                );
+            }
+            return Ok(Lease { display_id: shown.display_id.clone(), mode: shown.mode, shared, monitors_kept_on: kept });
         }
     }
     if !available() {
         return Err("The virtual screen is not installed on this computer (reinstall the agent with \"Virtual screen\" ticked).".into());
     }
     let asked = others;
-    let (display_id, others) = turn_on(mode, others).await?;
+    let kept_for_others = others == Others::Off && watched;
+    if kept_for_others {
+        log::info!("[virtual display] the monitors stay on: other viewers watch them");
+    }
+    let (display_id, others) = turn_on(mode, if kept_for_others { Others::Keep } else { others }).await?;
     let said = match others {
         Others::Keep => "",
         Others::Off => ", the monitors off",
@@ -217,10 +243,11 @@ pub async fn acquire(mode: Mode, others: Others) -> Result<Lease, String> {
     if let Some(shown) = guard.as_mut() {
         // Another stream turned it on meanwhile: share that one.
         shown.users += 1;
-        return Ok(Lease { display_id: shown.display_id.clone() });
+        let kept = (asked, shown.others) == (Others::Off, Others::Keep);
+        return Ok(Lease { display_id: shown.display_id.clone(), mode: shown.mode, shared: true, monitors_kept_on: kept });
     }
     *guard = Some(Shown { display_id: display_id.clone(), mode, others, asked, users: 1, released: 0 });
-    Ok(Lease { display_id })
+    Ok(Lease { display_id, mode, shared: false, monitors_kept_on: asked == Others::Off && others == Others::Keep })
 }
 
 /// The agent starts: a virtual screen left on by an agent that stopped

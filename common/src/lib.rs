@@ -1015,6 +1015,17 @@ pub enum SignalingMessage {
         width: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<u32>,
+        /// What the viewer is told about its stream, by name: "screen_shared"
+        /// (another viewer's virtual screen, as that one made it),
+        /// "monitors_off_elsewhere" (the monitors are off for another
+        /// viewer's virtual screen: this one is shown), "monitors_kept_on"
+        /// (not turned off: other viewers watch them), "rate_shared" (the
+        /// running stream's frame rate, not the one asked). With `fps`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notices: Vec<String>,
+        /// The frame rate encoded (None from older agents).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<u32>,
     },
     /// Agent -> client: the connection waits for the person at the host to
     /// accept it (`status` "waiting"), or they did not ("denied", "timeout",

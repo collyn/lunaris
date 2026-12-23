@@ -674,6 +674,8 @@ pub async fn run(source: Source, link: ViewerLink) {
         display_name: None,
         width: None,
         height: None,
+        notices: Vec::new(),
+        fps: None,
     }));
     let mut queued: VecDeque<Event> = pending.into_iter().chain(first).collect();
     let mut last_key_request: Option<Instant> = None;
@@ -958,6 +960,8 @@ pub async fn run(source: Source, link: ViewerLink) {
                     display_name: None,
                     width: None,
                     height: None,
+                    notices: Vec::new(),
+                    fps: None,
                 }));
             }
             // The pointer is in the picture: what a Lunaris host on Windows

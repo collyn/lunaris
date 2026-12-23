@@ -120,6 +120,19 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The screens viewers watch now (running pipelines with viewers).
+pub fn watched_screens() -> Vec<String> {
+    SHARED
+        .lock()
+        .unwrap()
+        .values()
+        .filter_map(|listed| {
+            let p = listed.pipeline.lock().unwrap();
+            (!p.stopping && !p.viewers.is_empty()).then(|| p.screen.clone())
+        })
+        .collect()
+}
+
 /// Joins screen `screen`'s running pipeline when `can_join` accepts what it
 /// encodes, else starts one with `wanted` (shared when the screen has none).
 pub fn join(screen: &str, wanted: StreamConfig, can_join: impl Fn(&StreamConfig) -> bool) -> Joined {

@@ -66,6 +66,9 @@ type Props = {
    *  arrives as that computer encoded it, so there is no encoder to choose,
    *  and its displays are its own (listed once a session has started). */
   sourceOnly?: boolean;
+  /** "Cover the computer's screens" offered (a Windows computer the viewer
+   *  works); left out: offered (the settings outside a session). */
+  privacyOffered?: boolean;
   /** What is known about the computer (name, status, addresses), shown
    *  read-only first under "Remote computer". */
   /** In a session with a Windows computer: its game mouse (src/gameMouse.ts).
@@ -204,7 +207,7 @@ const useStoredViewer = (): ViewerSettings => {
  * same layout and choices.
  */
 export default function StreamSettingsDialog({
-  hostName, hostAddress, sourceOnly, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
+  hostName, hostAddress, sourceOnly, privacyOffered = true, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
   codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings, appWindow,
 }: Props) {
   const [category, setCategory] = useState<Category>('video');
@@ -387,11 +390,11 @@ export default function StreamSettingsDialog({
                     </>
                   )}
                 </div>
-                <div className="ssd-card">
+                {privacyOffered && <div className="ssd-card">
                   <Row title={t("Cover the computer's screens")} hint={t("Windows computers (10 version 2004 or later): while you are connected, the people there see the picture and words the administrator set (Computer settings, Covered screens) instead of what you do; you still see and work on the screens. Applies right away.")}>
                     <Switch label={t("Cover the computer's screens")} checked={viewer.hostPrivacy} onChange={viewer.setHostPrivacy} />
                   </Row>
-                </div>
+                </div>}
 
                 <h3 className="ssd-section">{t('Picture on screen')}</h3>
                 <div className="ssd-card">
