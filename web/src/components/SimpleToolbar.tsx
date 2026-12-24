@@ -49,6 +49,8 @@ export interface SimpleToolbarProps {
   virtualScreen?: {
     fps: number;
     others: OtherMonitors;
+    /** Whether the host can turn its monitors off (a Mac leaves them as they are). */
+    offOffered: boolean;
     fpsChoices: { value: number; label: string }[];
     open: (fps: number, others: OtherMonitors) => void;
   };
@@ -264,7 +266,7 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
     const v = p.virtualScreen;
     if (!v) return '';
     const rate = v.fpsChoices.find((c) => c.value === v.fps)?.label ?? `${v.fps} FPS`;
-    return `${rate} · ${othersName(v.others)}`;
+    return v.offOffered ? `${rate} · ${othersName(v.others)}` : rate;
   };
   const radio = (key: string, on: boolean, label: string, pick: () => void) => (
     <button key={key} type="button" role="radio" aria-checked={on} className={`stream-submenu-item${on ? ' simple-chosen' : ''}`} data-choice={key} onClick={pick}>
@@ -288,13 +290,17 @@ export function SimpleToolbar(p: SimpleToolbarProps) {
         <div role="radiogroup" aria-label={t('Frame rate')} className="simple-choices">
           {v.fpsChoices.map((c) => radio(String(c.value), c.value === virtualFps, c.label, () => setVirtualFps(c.value)))}
         </div>
-        <div className="simple-menu-title">{t("The computer's monitors")}</div>
-        <div role="radiogroup" aria-label={t("The computer's monitors")} className="simple-choices">
-          {radio('keep', virtualOthers === 'keep', t('As they are'), () => setVirtualOthers('keep'))}
-          {radio('off', virtualOthers === 'off', t('Off'), () => setVirtualOthers('off'))}
-        </div>
+        {v.offOffered && (
+          <>
+            <div className="simple-menu-title">{t("The computer's monitors")}</div>
+            <div role="radiogroup" aria-label={t("The computer's monitors")} className="simple-choices">
+              {radio('keep', virtualOthers === 'keep', t('As they are'), () => setVirtualOthers('keep'))}
+              {radio('off', virtualOthers === 'off', t('Off'), () => setVirtualOthers('off'))}
+            </div>
+          </>
+        )}
         <button type="button" className="stream-submenu-item simple-virtual-open" disabled={same}
-          onClick={() => { v.open(virtualFps, virtualOthers); close(); }}>
+          onClick={() => { v.open(virtualFps, v.offOffered ? virtualOthers : 'keep'); close(); }}>
           <span className="stream-submenu-label">{shown ? t('Apply') : t('Open the virtual screen')}</span>
         </button>
       </>

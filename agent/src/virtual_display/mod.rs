@@ -195,6 +195,25 @@ impl Drop for Lease {
     }
 }
 
+/// A stream of one of this computer's own screens is about to start: on a
+/// Mac a virtual screen no stream shows any more goes now, not after its
+/// few seconds. macOS changes the monitors' modes when it goes; that, and
+/// putting them back, is over before the stream starts (macos.rs,
+/// `streams_idle`).
+pub async fn let_go_before_stream() {
+    #[cfg(target_os = "macos")]
+    {
+        let shown = {
+            let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref().is_some_and(|s| s.users == 0) { guard.take() } else { None }
+        };
+        if let Some(shown) = shown {
+            log::info!("[virtual display] off ({}x{}@{}) before a stream of this Mac's own screen", shown.mode.width, shown.mode.height, shown.mode.fps);
+            let _ = tokio::task::spawn_blocking(turn_off).await;
+        }
+    }
+}
+
 /// The virtual screen for a stream at `mode`; `others`: what becomes of
 /// this computer's monitors while it is shown. A screen shown already is
 /// shared as it is: its mode, and its monitors on or off, stay as the first
@@ -276,6 +295,8 @@ pub async fn acquire(mode: Mode, others: Others, watched: bool) -> Result<Lease,
 pub fn restore_at_start() {
     #[cfg(windows)]
     windows::restore_at_start();
+    #[cfg(target_os = "macos")]
+    macos::restore_at_start();
 }
 
 /// Turns the screen on (and the monitors off, as asked): the capture's id
@@ -318,11 +339,42 @@ async fn turn_on(mode: Mode, others: Others) -> Result<(String, Others), String>
 
 #[cfg(target_os = "macos")]
 async fn turn_on(mode: Mode, others: Others) -> Result<(String, Others), String> {
-    let id = tokio::task::spawn_blocking(move || macos::turn_on(mode)).await.map_err(|e| e.to_string())??;
-    if others == Others::Off {
-        log::info!("[virtual display] macOS keeps its displays on");
-    }
-    Ok((id, Others::Keep))
+    tokio::task::spawn_blocking(move || {
+        let id = macos::turn_on(mode)?;
+        // A Mac's monitors stay as they are. Both ways to change them are
+        // kept for tests only, by hand: LUNARIS_MAC_MONITORS=mirror (they
+        // show the virtual screen) or =off (they leave the desktop). The
+        // test Mac (AMD RX 6600 XT, OpenCore) rebooted twice on 2026-12-24
+        // within seconds of a session with one of them; not understood yet.
+        let by_hand = std::env::var("LUNARIS_MAC_MONITORS").unwrap_or_default();
+        let others = match others {
+            Others::Off if by_hand == "mirror" => match macos::mirror_onto_monitors(&id) {
+                Ok(()) => {
+                    log::info!("[virtual display] this Mac's monitors show the virtual screen");
+                    Others::Off
+                }
+                Err(e) => {
+                    log::warn!("[virtual display] the monitors do not show the virtual screen: {e}");
+                    Others::Keep
+                }
+            },
+            Others::Off if by_hand == "off" => match macos::monitors_off(&id) {
+                Ok(()) => Others::Off,
+                Err(e) => {
+                    log::warn!("[virtual display] the monitors could not be turned off: {e}");
+                    Others::Keep
+                }
+            },
+            Others::Off => {
+                log::info!("[virtual display] this Mac's monitors stay as they are");
+                Others::Keep
+            }
+            Others::Keep => Others::Keep,
+        };
+        Ok::<_, String>((id, others))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

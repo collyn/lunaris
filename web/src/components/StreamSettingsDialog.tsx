@@ -66,6 +66,8 @@ type Props = {
    *  arrives as that computer encoded it, so there is no encoder to choose,
    *  and its displays are its own (listed once a session has started). */
   sourceOnly?: boolean;
+  /** Whether the host can turn its monitors off beside the virtual screen (a Mac cannot). */
+  monitorsOffOffered?: boolean;
   /** "Cover the computer's screens" offered (a Windows computer the viewer
    *  works); left out: offered (the settings outside a session). */
   privacyOffered?: boolean;
@@ -207,7 +209,7 @@ const useStoredViewer = (): ViewerSettings => {
  * same layout and choices.
  */
 export default function StreamSettingsDialog({
-  hostName, hostAddress, sourceOnly, privacyOffered = true, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
+  hostName, hostAddress, sourceOnly, monitorsOffOffered = true, privacyOffered = true, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
   codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings, appWindow,
 }: Props) {
   const [category, setCategory] = useState<Category>('video');
@@ -381,12 +383,14 @@ export default function StreamSettingsDialog({
                       <p className="ssd-row-hint" style={{ margin: '0 0 0.5rem' }}>
                         {t("A screen made for this stream, no monitor needed: its size and rate are the stream's (Video, Resolution; Native: 1920x1080). It goes away when the stream ends.")}
                       </p>
+                      {monitorsOffOffered && (
                       <Row title={t("The computer's monitors")} hint={t('While the virtual screen is shown. Off: windows open on it and the monitors stay dark; they come back when the stream ends.')}>
                         <select value={otherMonitors(values.display)} onChange={(e) => onChange('display', virtualScreenId(e.target.value as OtherMonitors))} aria-label={t("The computer's monitors")}>
                           <option value="keep">{t('As they are')}</option>
                           <option value="off">{t('Off')}</option>
                         </select>
                       </Row>
+                      )}
                     </>
                   )}
                 </div>

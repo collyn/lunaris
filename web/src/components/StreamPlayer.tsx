@@ -3724,6 +3724,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // with the monitors chosen there. The agent makes the screen at the rate
   // the session asks: shown already, a new rate reconnects (the agent makes
   // it again, virtual_display::acquire).
+  // A Mac leaves its monitors as they are (virtual_display, macOS).
+  const monitorsOffOffered = agentHostOs !== 'macos';
   const openVirtualScreen = (fps: number, others: OtherMonitors) => {
     const id = virtualScreenId(others);
     const newRate = streamFps(fps, loadRefresh(localStorage)) !== sentFps;
@@ -4788,6 +4790,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         {/* Settings Modal Overlay */}
         {showSettingsModal && (
           <StreamSettingsDialog
+          monitorsOffOffered={monitorsOffOffered}
             hostName={hostName}
             hostAddress={hostAddress}
             sourceOnly={!!sourceId}
@@ -4988,6 +4991,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       {/* Settings Modal Overlay */}
       {showSettingsModal && (
         <StreamSettingsDialog
+          monitorsOffOffered={monitorsOffOffered}
           hostName={hostName}
           hostAddress={hostAddress}
           sourceOnly={!!sourceId}
@@ -5068,6 +5072,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             virtualScreen={availableDisplays.some((d) => d.id === VIRTUAL_SCREEN) ? {
               fps: activeFps,
               others: otherMonitors(activeDisplay),
+              offOffered: monitorsOffOffered,
               fpsChoices: [
                 { value: FPS_MATCH_DISPLAY, label: `${t('Match display')} (${streamFps(FPS_MATCH_DISPLAY, loadRefresh(localStorage))} FPS)` },
                 ...FPS_OPTIONS.map((f) => ({ value: f, label: `${f} FPS` })),
@@ -5447,7 +5452,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                       </button>
                     )}
                   </div>
-                  {isVirtualScreen(activeDisplay) && (
+                  {isVirtualScreen(activeDisplay) && monitorsOffOffered && (
                     <>
                       <div className="mobile-sheet-label">{t("The computer's monitors")}</div>
                       <div className="mobile-segmented" role="radiogroup" aria-label={t("The computer's monitors")}>

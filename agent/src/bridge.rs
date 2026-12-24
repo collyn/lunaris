@@ -506,7 +506,12 @@ pub async fn setup_bridge_session(
             let watched = crate::media_hub::watched_screens().iter().any(|s| Some(s) != shown.as_ref());
             Some(crate::virtual_display::acquire(mode, others, watched).await.map_err(|e| anyhow::anyhow!(e))?)
         }
-        _ => None,
+        _ => {
+            if source.is_none() {
+                crate::virtual_display::let_go_before_stream().await;
+            }
+            None
+        }
     };
     // What the viewer is told about its stream (EncoderStatus::notices).
     let mut notices: Vec<String> = Vec::new();
