@@ -63,13 +63,34 @@ impl Mode {
     /// The mode for a stream's size and rate: even sizes within
     /// 640x360..7680x4320, 24..240 Hz; no size means 1920x1080.
     pub fn for_stream(width: Option<u32>, height: Option<u32>, fps: Option<u32>) -> Self {
-        let even = |v: u32| v & !1;
-        Self {
-            width: even(width.unwrap_or(1920).clamp(640, 7680)),
-            height: even(height.unwrap_or(1080).clamp(360, 4320)),
-            fps: fps.unwrap_or(60).clamp(24, 240),
-        }
+        let mut mode = Self::exact(width.unwrap_or(1920), height.unwrap_or(1080), fps.unwrap_or(60));
+        mode.fps = screen_rate(mode.fps);
+        mode
     }
+
+    /// A mode given by hand (`virtual-display on WxH@Hz`): that rate itself.
+    fn exact(width: u32, height: u32, fps: u32) -> Self {
+        let even = |v: u32| v & !1;
+        Self { width: even(width.clamp(640, 7680)), height: even(height.clamp(360, 4320)), fps: fps.clamp(24, 240) }
+    }
+}
+
+/// The virtual screen's refresh rate for a stream at `fps`. Windows: twice
+/// the stream's, at most 240 Hz. The screen has no real vertical blank:
+/// Windows hands it frames on a timer that wanders, and a capture at the
+/// same rate keeps meeting an old frame or missing a new one (a 60 Hz
+/// screen gave about 50 new frames a second); at twice the rate every tick
+/// of the stream finds a new one.
+fn screen_rate(fps: u32) -> u32 {
+    if cfg!(windows) {
+        twice_within_240(fps)
+    } else {
+        fps
+    }
+}
+
+fn twice_within_240(fps: u32) -> u32 {
+    (fps * 2).clamp(fps, 240)
 }
 
 /// What a viewer asked for, from its screen id: None when it is not the
@@ -350,7 +371,7 @@ pub fn parse_size(text: &str) -> Result<Mode, String> {
     let (size, fps) = text.split_once('@').unwrap_or((text, "60"));
     let (w, h) = size.split_once('x').ok_or("a size is WIDTHxHEIGHT[@HZ]")?;
     let num = |v: &str| v.trim().parse::<u32>().map_err(|_| format!("not a number: {v}"));
-    Ok(Mode::for_stream(Some(num(w)?), Some(num(h)?), Some(num(fps)?)))
+    Ok(Mode::exact(num(w)?, num(h)?, num(fps)?))
 }
 
 #[cfg(test)]
@@ -369,10 +390,20 @@ mod tests {
 
     #[test]
     fn its_mode_is_the_stream_s_within_bounds() {
-        assert_eq!(Mode::for_stream(Some(2560), Some(1440), Some(144)), Mode { width: 2560, height: 1440, fps: 144 });
-        assert_eq!(Mode::for_stream(None, None, None), Mode { width: 1920, height: 1080, fps: 60 });
+        // The rate: the stream's (Windows: twice it, see screen_rate).
+        assert_eq!(Mode::for_stream(Some(2560), Some(1440), Some(144)), Mode { width: 2560, height: 1440, fps: screen_rate(144) });
+        assert_eq!(Mode::for_stream(None, None, None), Mode { width: 1920, height: 1080, fps: screen_rate(60) });
         assert_eq!(Mode::for_stream(Some(1367), Some(9999), Some(1000)), Mode { width: 1366, height: 4320, fps: 240 });
-        assert_eq!(Mode::for_stream(Some(10), Some(10), Some(1)), Mode { width: 640, height: 360, fps: 24 });
+        assert_eq!(Mode::for_stream(Some(10), Some(10), Some(1)), Mode { width: 640, height: 360, fps: screen_rate(24) });
+    }
+
+    #[test]
+    fn a_windows_screen_runs_at_twice_the_stream_s_rate_within_240() {
+        assert_eq!(twice_within_240(60), 120);
+        assert_eq!(twice_within_240(75), 150);
+        assert_eq!(twice_within_240(120), 240);
+        assert_eq!(twice_within_240(144), 240);
+        assert_eq!(twice_within_240(240), 240);
     }
 
     #[test]

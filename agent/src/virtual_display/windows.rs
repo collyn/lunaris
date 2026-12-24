@@ -1,6 +1,8 @@
 //! The virtual screen on Windows: the Virtual Display Driver (VirtualDrivers,
 //! MIT; an IddCx user-mode driver, its catalog signed by SignPath
-//! Foundation), from `drivers\vdd` beside the agent.
+//! Foundation), from `drivers\vdd` beside the agent; on Windows 10 from
+//! `drivers\vdd-win10` (an older release of it: 26.12.x makes no monitor
+//! there and crashes in WUDFHost, 24.12.24 works).
 //!
 //! - `install` (the installer runs `lunaris-agent virtual-display install`
 //!   elevated): makes its root device `Root\MttVDD`, installs the driver on
@@ -45,10 +47,46 @@ fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// The driver's files beside the agent (`drivers\vdd`, the installer's).
+/// Windows builds before this one are Windows 10.
+const FIRST_WINDOWS_11_BUILD: u32 = 22000;
+
+/// The folders of the driver's files beside the agent, in the order this
+/// Windows takes them: `drivers\vdd-win10` first on Windows 10.
+fn driver_folders(build: u32) -> [&'static str; 2] {
+    if build < FIRST_WINDOWS_11_BUILD {
+        ["vdd-win10", "vdd"]
+    } else {
+        ["vdd", "vdd-win10"]
+    }
+}
+
+/// This Windows's build number (0 when it cannot be read).
+fn windows_build() -> u32 {
+    let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let name = wide("CurrentBuildNumber");
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size))
+    };
+    if r != ERROR_SUCCESS {
+        return 0;
+    }
+    from_wide(&buf).trim().parse().unwrap_or(0)
+}
+
+/// The installer's driver folders that are there, the one for this
+/// Windows first.
+fn driver_dirs() -> Vec<PathBuf> {
+    let Some(base) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("drivers"))) else {
+        return Vec::new();
+    };
+    driver_folders(windows_build()).iter().map(|name| base.join(name)).filter(|dir| dir.join("MttVDD.inf").is_file()).collect()
+}
+
+/// The driver's files for this Windows.
 fn driver_dir() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.join("drivers").join("vdd");
-    dir.join("MttVDD.inf").is_file().then_some(dir)
+    driver_dirs().into_iter().next()
 }
 
 /// The folder of the driver's settings: %ProgramData%\Lunaris\vdd.
@@ -151,7 +189,9 @@ fn set_driver_path() -> Result<(), String> {
     // The driver runs as LOCAL SERVICE (S-1-5-19), which may not read
     // %ProgramData%\Lunaris (SYSTEM and administrators only): without this
     // it starts without its settings and Windows never gets a monitor.
-    let granted = std::process::Command::new("icacls")
+    // By its full path, as the other system tools the agent runs.
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
+    let granted = std::process::Command::new(system.join("System32").join("icacls.exe"))
         .arg(&dir)
         .args(["/grant", "*S-1-5-19:(OI)(CI)RX", "/Q"])
         .stdout(std::process::Stdio::null())
@@ -283,6 +323,12 @@ fn trust_signer(catalog: &std::path::Path) -> Result<TrustedSigner, String> {
 pub fn install() -> Result<(), String> {
     let dir = driver_dir().ok_or("the driver's files are not beside the agent (drivers\\vdd)")?;
     let inf = dir.join("MttVDD.inf");
+    // %ProgramData%\Lunaris for SYSTEM and administrators only before the
+    // driver's settings go into it: the installer runs this before the
+    // service is installed, and a folder made here plainly would take
+    // ProgramData's permissions (every user may create files in it), or be
+    // one somebody made before (a link is refused).
+    crate::win_service::secure_data_dir()?;
     write_settings(Mode { width: 1920, height: 1080, fps: 60 })?;
     eprintln!("Trusting the driver's signer for the install...");
     let _trust = trust_signer(&dir.join("MttVDD.cat"))?;
@@ -319,6 +365,14 @@ pub fn install() -> Result<(), String> {
     if running(node) {
         enable(node, false)?;
     }
+    // The other release leaves the driver store: Windows would take the
+    // newer one again the next time it sets the device up.
+    for other in driver_dirs().iter().filter(|other| **other != dir) {
+        let inf = wide(&other.join("MttVDD.inf").to_string_lossy());
+        if unsafe { DiUninstallDriverW(None, PCWSTR(inf.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), None) }.is_ok() {
+            eprintln!("Took the driver of {} out of the driver store.", other.display());
+        }
+    }
     let _ = std::fs::remove_file(on_marker());
     println!("The virtual screen is installed (off until a stream shows it).");
     Ok(())
@@ -331,7 +385,7 @@ pub fn uninstall() -> Result<(), String> {
             DiUninstallDevice(HWND::default(), device.set, &device.data, 0, None).map_err(|e| format!("the virtual screen's device could not be removed: {e}"))?;
         }
     }
-    if let Some(dir) = driver_dir() {
+    for dir in driver_dirs() {
         let inf = wide(&dir.join("MttVDD.inf").to_string_lossy());
         unsafe {
             if let Err(e) = DiUninstallDriverW(None, PCWSTR(inf.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), None) {
@@ -563,3 +617,18 @@ pub fn monitors_off(off: bool) -> Result<(), String> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_10_takes_its_own_driver_first() {
+        assert_eq!(driver_folders(19045), ["vdd-win10", "vdd"]);
+        assert_eq!(driver_folders(20348), ["vdd-win10", "vdd"]);
+        assert_eq!(driver_folders(22000), ["vdd", "vdd-win10"]);
+        assert_eq!(driver_folders(26100), ["vdd", "vdd-win10"]);
+        // A build that could not be read: the older driver, which runs on both.
+        assert_eq!(driver_folders(0), ["vdd-win10", "vdd"]);
+    }
+}

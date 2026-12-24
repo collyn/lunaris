@@ -586,8 +586,15 @@ jobs:
           if ((Get-FileHash $vddZip -Algorithm SHA256).Hash -ne "9238068C6288E05445381E7BFB111D71E1A554D44F5F9293D5156D181C83C066") { throw "Virtual Display Driver: unexpected SHA-256" }
           if ((Get-FileHash $vddLicense -Algorithm SHA256).Hash -ne "C2285C867DDC9B88F43B4F8FA2C77A9EEC66207166C1217B37353A2CCD62AC03") { throw "Virtual Display Driver LICENSE: unexpected SHA-256" }
           Expand-Archive -Path $vddZip -DestinationPath $vddDir -Force
+          # Windows 10: the older release 25.7.23 (driver 24.12.24; its zip says
+          # x86 but holds the x64 driver). 26.12.x makes no monitor there.
+          $vdd10Zip = "$env:RUNNER_TEMP\VirtualDisplayDriver-25.7.23-x64.zip"
+          $vdd10Dir = "$env:RUNNER_TEMP\vdd-win10"
+          Invoke-WebRequest -Uri "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip" -OutFile $vdd10Zip
+          if ((Get-FileHash $vdd10Zip -Algorithm SHA256).Hash -ne "E24210692B442B39AF763536330CE78B423F19342B7A7792C26DE3944E418B3A") { throw "Virtual Display Driver for Windows 10: unexpected SHA-256" }
+          Expand-Archive -Path $vdd10Zip -DestinationPath $vdd10Dir -Force
 
-          makensis /DVERSION=$version "/DUSBIP_SETUP=$usbipSetup" "/DUSBIP_LICENSE=$usbipLicense" "/DVDD_DIR=$vddDir" "/DVDD_LICENSE=$vddLicense" scripts/packaging/agent-installer.nsi
+          makensis /DVERSION=$version "/DUSBIP_SETUP=$usbipSetup" "/DUSBIP_LICENSE=$usbipLicense" "/DVDD_DIR=$vddDir" "/DVDD_WIN10_DIR=$vdd10Dir\VirtualDisplayDriver" "/DVDD_LICENSE=$vddLicense" scripts/packaging/agent-installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
         shell: pwsh
 

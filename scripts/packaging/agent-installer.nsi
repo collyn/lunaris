@@ -421,6 +421,14 @@ Section "Virtual screen (Virtual Display Driver)" SecVirtualDisplay
   File "${VDD_DIR}\MttVDD.inf"
   File "${VDD_DIR}\MttVDD.cat"
   File "${VDD_DIR}\MttVDD.dll"
+!ifdef VDD_WIN10_DIR
+  ; Windows 10 takes an older release (26.12.x makes no monitor there); the
+  ; agent picks the folder by the Windows build.
+  SetOutPath "$INSTDIR\drivers\vdd-win10"
+  File "${VDD_WIN10_DIR}\MttVDD.inf"
+  File "${VDD_WIN10_DIR}\MttVDD.cat"
+  File "${VDD_WIN10_DIR}\MttVDD.dll"
+!endif
   SetOutPath "$INSTDIR\licenses"
   File "/oname=Virtual-Display-Driver-LICENSE.txt" "${VDD_LICENSE}"
   SetOutPath "$INSTDIR"
