@@ -1,11 +1,12 @@
 #![windows_subsystem = "windows"]
 
-//! The Lunaris app: the low-latency window of a remote computer's stream,
-//! opened from the web page of a Lunaris server (a `lunaris://connect` link).
-//! Hosting this computer is the Lunaris agent's (lunaris-agent), the server
-//! is its own program (lunaris-server).
+//! The Lunaris app: the computers of a Lunaris server (sign in, then open
+//! one with a click) and the low-latency window of a remote computer's
+//! stream, also opened from the server's web page (a `lunaris://connect`
+//! link). Hosting this computer is the Lunaris agent's (lunaris-agent), the
+//! server is its own program (lunaris-server).
 //!
-//!   lunaris-client                     says to open it from the web page
+//!   lunaris-client                     the home window: sign-in, computers
 //!   lunaris-client lunaris://connect?… the stream of the link's computer
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]

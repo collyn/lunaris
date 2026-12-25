@@ -309,7 +309,10 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
     } else {
         let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
         let ws_url = format!("{}/ws/client?token={}{}", crate::bridge::signaling_ws_base(&server_url), encoded, crate::session_info::client_name_query());
-        tokio::time::timeout(Duration::from_secs(10), crate::server_cert::connect_ws(ws_url.as_str()))
+        // The app's own sign-in says who it is (see bridge.rs
+        // `run_webrtc_client_task`); a link's token says nothing, as before.
+        let agent = crate::account::user_agent_for(&token);
+        tokio::time::timeout(Duration::from_secs(10), crate::server_cert::connect_ws_as(ws_url.as_str(), agent.as_deref()))
             .await
             .map_err(|_| "cannot reach the server".to_string())?
             .map_err(|e| format!("cannot reach the server: {}", e))?

@@ -56,6 +56,42 @@ pub fn pin_for(url: &str) -> Option<String> {
     pins().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()
 }
 
+/// The fingerprints a person agreed to for the app's own sign-in
+/// (account.rs `trust_certificate`, kept in `account.json`), by the server's
+/// host and port. A store of its own: a link is text from a web page, and
+/// what it says of a server's certificate must never decide whom the
+/// sign-in's token is sent to. Nothing a link does writes here, and nothing
+/// here changes what a link's own session accepts (`pin_for`).
+fn agreed() -> &'static Mutex<HashMap<(String, u16), String>> {
+    static AGREED: OnceLock<Mutex<HashMap<(String, u16), String>>> = OnceLock::new();
+    AGREED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The person agreed to the certificate with SHA-256 `pin` for `server`:
+/// what carries the app's own sign-in accepts it there from now on.
+pub fn agree(server: &str, pin: &str) {
+    if let Some(key) = server_of(server) {
+        agreed().lock().unwrap_or_else(|e| e.into_inner()).insert(key, pin.to_string());
+    }
+}
+
+/// The fingerprint a person agreed to for the server of `url`.
+pub fn agreed_for(url: &str) -> Option<String> {
+    let key = server_of(url)?;
+    agreed().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()
+}
+
+/// The fingerprint a connection to the server of `url` accepts besides the
+/// system's certificates: the one the person agreed to when the connection
+/// carries the app's own sign-in (`own_sign_in`), else the one a link gave.
+pub fn pin_of(url: &str, own_sign_in: bool) -> Option<String> {
+    if own_sign_in {
+        agreed_for(url)
+    } else {
+        pin_for(url)
+    }
+}
+
 fn through_lunadesk() -> &'static Mutex<std::collections::HashSet<(String, u16)>> {
     static SET: OnceLock<Mutex<std::collections::HashSet<(String, u16)>>> = OnceLock::new();
     SET.get_or_init(Default::default)
@@ -160,22 +196,46 @@ pub fn client_config(pin: &str) -> Result<rustls::ClientConfig, rustls::Error> {
 /// the server's pinned certificate when a link said so; over TLS that also
 /// accepts the certificate a link gave for its server; otherwise as before.
 pub async fn connect_ws(url: &str) -> Result<(WsTx, WsRx), tokio_tungstenite::tungstenite::Error> {
+    connect_ws_as(url, None).await
+}
+
+/// `connect_ws`, saying who connects: `user_agent` is sent as the request's
+/// User-Agent (None: no such header, as `connect_ws`). A connection opened
+/// with the app's own sign-in needs it (`account::user_agent_for`): the
+/// server ends a sign-in used without the User-Agent it was made with.
+///
+/// With a User-Agent the connection is the app's own sign-in's: it carries
+/// the sign-in's token, so it accepts the system's certificates and the one
+/// the person agreed to (`agreed_for`), never what a link said (neither its
+/// certificate nor its way through Lunadesk).
+pub async fn connect_ws_as(url: &str, user_agent: Option<&str>) -> Result<(WsTx, WsRx), tokio_tungstenite::tungstenite::Error> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let other = |e: String| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(e));
-    if let Some(authority) = lunadesk_authority(url) {
+    // The request `url` stands for, with the User-Agent when one is given.
+    let request_for = |url: &str| -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, tokio_tungstenite::tungstenite::Error> {
+        let mut request = url.into_client_request()?;
+        if let Some(agent) = user_agent {
+            let value = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(agent).map_err(|e| other(e.to_string()))?;
+            request.headers_mut().insert(tokio_tungstenite::tungstenite::http::header::USER_AGENT, value);
+        }
+        Ok(request)
+    };
+    let own_sign_in = user_agent.is_some();
+    if let Some(authority) = lunadesk_authority(url).filter(|_| !own_sign_in) {
         let pin = pin_for(url).ok_or_else(|| other("no certificate is known for the server".into()))?;
         let stream = agent::lunadesk::connect_pinned(&authority, &pin).await.map_err(other)?;
         // Inside, the request names the server as wss:// whatever the link's scheme.
         let parsed = url::Url::parse(url).map_err(|e| other(e.to_string()))?;
         let inner = format!("wss://{}{}{}", authority, parsed.path(), parsed.query().map(|q| format!("?{q}")).unwrap_or_default());
-        return Ok(halves(tokio_tungstenite::client_async(inner, stream).await?.0));
+        return Ok(halves(tokio_tungstenite::client_async(request_for(&inner)?, stream).await?.0));
     }
-    match pin_for(url) {
+    match pin_of(url, own_sign_in) {
         Some(pin) if url.starts_with("wss://") => {
             let config = client_config(&pin).map_err(|e| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(e)))?;
             let connector = tokio_tungstenite::Connector::Rustls(Arc::new(config));
-            Ok(halves(tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector)).await?.0))
+            Ok(halves(tokio_tungstenite::connect_async_tls_with_config(request_for(url)?, None, false, Some(connector)).await?.0))
         }
-        _ => Ok(halves(tokio_tungstenite::connect_async(url).await?.0)),
+        _ => Ok(halves(tokio_tungstenite::connect_async(request_for(url)?).await?.0)),
     }
 }
 
@@ -243,6 +303,67 @@ fn parse_response(answer: &[u8]) -> Result<(u16, serde_json::Value), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The head of the request `connect_ws_as` sends for a plain `ws://`
+    /// server (which then hangs up: the connection itself fails).
+    async fn head_sent(user_agent: Option<&str>) -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/client?token=t&name=n", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 2048];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => head.extend_from_slice(&buf[..n]),
+                }
+            }
+            String::from_utf8_lossy(&head).to_string()
+        });
+        assert!(connect_ws_as(&url, user_agent).await.is_err());
+        served.await.unwrap()
+    }
+
+    /// The server ends a sign-in whose token comes without the User-Agent
+    /// it was made with (server/src/signaling.rs `client_ws_handler`): the
+    /// app's own sign-in says who it is; a link's connection stays as it was.
+    /// A link is text from a web page: the certificate it names holds for
+    /// its own session only, and the one a person agreed to for the app's
+    /// sign-in is not replaced by it, nor replaces it.
+    #[test]
+    fn a_links_certificate_and_the_one_agreed_to_are_kept_apart() {
+        let (link, agreed) = ("a".repeat(64), "b".repeat(64));
+        let server = "wss://apart.example:8443";
+        // A link names a certificate for the server the app is signed in to.
+        remember(server, &link);
+        assert_eq!(pin_of("wss://apart.example:8443/ws/client?token=t", false), Some(link.clone()));
+        assert_eq!(pin_of("wss://apart.example:8443/ws/client?token=t", true), None, "the sign-in's connection takes the system's certificates only");
+        assert_eq!(agreed_for("https://apart.example:8443"), None);
+        // The person agreed to one (now, or in a run before: account.json).
+        agree("https://apart.example:8443", &agreed);
+        assert_eq!(pin_of(server, true), Some(agreed.clone()));
+        assert_eq!(pin_for(server), Some(link.clone()), "the link's own session keeps the link's certificate");
+        // A later link changes nothing for the sign-in.
+        remember(server, &"c".repeat(64));
+        assert_eq!(pin_of(server, true), Some(agreed));
+        // Another port is another server.
+        assert_eq!(pin_of("wss://apart.example:9443", true), None);
+    }
+
+    #[tokio::test]
+    async fn a_sign_ins_websocket_says_who_connects() {
+        let head = head_sent(Some("Lunaris/1.2.3 (Linux)")).await;
+        assert!(head.starts_with("GET /ws/client?token=t&name=n HTTP/1.1\r\n"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("\r\nuser-agent: lunaris/1.2.3 (linux)\r\n"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("\r\nupgrade: websocket\r\n"), "{head}");
+
+        let head = head_sent(None).await;
+        assert!(head.starts_with("GET /ws/client?token=t&name=n HTTP/1.1\r\n"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("user-agent"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("\r\nupgrade: websocket\r\n"), "{head}");
+    }
 
     /// Against a running Lunadesk and a Lunaris server linked to it:
     /// `LUNADESK_LIVE=ws://<name>.localhost:<hub port>` and

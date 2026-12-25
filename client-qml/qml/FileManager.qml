@@ -2,12 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// File manager for one remote computer (RustDesk-style): this computer on the
-// left, the remote one on the right, copy either way (files and folders),
-// new folder / rename / delete on both sides, and the transfer queue below.
-// Runs on a connection of its own (files.rs), stream or not.
+// File manager for one remote computer (FileZilla/RustDesk-style): this
+// computer on the left, the remote one on the right, copy either way (files
+// and folders) with the buttons or by dragging entries from one side to the
+// other, new folder / rename / delete on both sides, and the transfer queue
+// below. Runs on a connection of its own (files.rs), stream or not.
 Rectangle {
     id: fm
+    objectName: "fileManager"
     color: Theme.bg
     visible: false
 
@@ -20,6 +22,17 @@ Rectangle {
     property bool showHidden: false
     property var localSel: ({})
     property var remoteSel: ({})
+
+    // Entries being dragged from one side to the other, null when none:
+    // { from: "local" | "remote", dir: the folder they are in, names: [] }.
+    property var carried: null
+    // Where the pointer is during that drag (in this item).
+    property point carriedPos: Qt.point(0, 0)
+    // The side a drop would go to now ("" for none), and the folder row
+    // under the pointer there ("" for the folder the side shows). Also set
+    // while files from outside the app are held over the remote side.
+    property string dropSide: ""
+    property string dropName: ""
 
     readonly property var remote: st.remote || ({ path: "", parent: null, entries: [] })
     readonly property var remoteRoots: (st.hello && st.hello.roots) ? st.hello.roots : []
@@ -85,6 +98,73 @@ Rectangle {
         bridge.filesDownload(sel.join("\n"), remote.path, local.path);
     }
 
+    // ---- dragging from one side to the other
+    function sidePath(side) { return (side === "local" ? local.path : remote.path) || ""; }
+    function canDrop(side) { return !!st.connected && sidePath(side) !== ""; }
+    /// The folder a drop on `side` goes into: the one shown, or its folder `name`.
+    function dropDir(side, name) {
+        var base = sidePath(side);
+        if (!name) return base;
+        return side === "local" ? joinLocal(base, name) : joinRemote(base, name);
+    }
+    /// Copies `names` of the folder `dir` on the side `from` to the other
+    /// side `to` (into its folder `toName` when given). Nothing happens for
+    /// the same side: there is no copy or move inside one computer here.
+    function transfer(from, dir, names, to, toName) {
+        if (from === to || (to !== "local" && to !== "remote")) return false;
+        if (!names || !names.length || !dir || !canDrop(to)) return false;
+        if (from === "local")
+            bridge.filesUpload(names.map(function (n) { return joinLocal(dir, n); }).join("\n"), dropDir("remote", toName));
+        else
+            bridge.filesDownload(names.join("\n"), dir, dropDir("local", toName));
+        return true;
+    }
+    function beginDrag(side, names, x, y) {
+        if (!names.length || sidePath(side) === "") return;
+        carried = { from: side, dir: sidePath(side), names: names };
+        // Escape must reach this item, whatever had the keyboard.
+        if (!ask.visible) forceActiveFocus();
+        moveDrag(x, y);
+    }
+    function moveDrag(x, y) {
+        if (!carried) return;
+        carriedPos = Qt.point(x, y);
+        var side = "", name = "";
+        var panes = [localPane, remotePane];
+        for (var i = 0; i < panes.length; i++) {
+            var p = panes[i].mapFromItem(fm, x, y);
+            if (!panes[i].contains(p)) continue;
+            if (panes[i].side !== carried.from && canDrop(panes[i].side)) {
+                side = panes[i].side;
+                name = panes[i].folderAt(fm, x, y);
+            }
+        }
+        dropSide = side;
+        dropName = name;
+    }
+    function endDrag() {
+        var c = carried, side = dropSide, name = dropName;
+        cancelDrag();
+        // The folder it came from is no longer the one shown: not a drop.
+        if (!c || side === "" || c.dir !== sidePath(c.from)) return false;
+        return transfer(c.from, c.dir, c.names, side, name);
+    }
+    function cancelDrag() { carried = null; dropSide = ""; dropName = ""; }
+    /// Files from outside the app (the system's file manager) over the remote side.
+    function outsideOver(x, y) {
+        dropSide = "remote";
+        dropName = remotePane.folderAt(fm, x, y);
+    }
+    function outsideLeft() { if (!carried) { dropSide = ""; dropName = ""; } }
+    function outsideDrop(urls) {
+        var name = dropName;
+        outsideLeft();
+        if (!urls || !urls.length || !canDrop("remote")) return false;
+        bridge.filesUpload(urls.map(function (u) { return u.toString(); }).join("\n"), dropDir("remote", name));
+        return true;
+    }
+    onVisibleChanged: if (!visible) cancelDrag()
+
     Timer {
         interval: 120
         repeat: true
@@ -101,7 +181,10 @@ Rectangle {
         }
     }
 
-    Keys.onEscapePressed: if (!ask.visible) fm.close()
+    Keys.onEscapePressed: {
+        if (fm.carried) fm.cancelDrag();
+        else if (!ask.visible) fm.close();
+    }
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (wheel) => wheel.accepted = true }
 
     // ---------------- a name prompt / confirmation
@@ -185,6 +268,8 @@ Rectangle {
     component Pane: Rectangle {
         id: pane
         property string title: ""
+        // "local" or "remote".
+        property string side: ""
         property var listing: ({ path: "", parent: null, entries: [] })
         property var roots: []
         property var sel: ({})
@@ -197,6 +282,10 @@ Rectangle {
         default property alias tools: toolRow.data
         readonly property var rows: fm.sorted(listing.entries)
         property int anchorIndex: -1
+        // A drop would go to this side now; `dropRow` is the folder row it
+        // would go into ("" for the folder shown).
+        readonly property bool dropActive: fm.dropSide === side && side !== ""
+        readonly property string dropRow: dropActive ? fm.dropName : ""
 
         radius: Theme.radius
         color: Theme.surface
@@ -210,6 +299,17 @@ Rectangle {
             else { s[name] = true; anchorIndex = i; }
             pane.selectionChanged(s);
         }
+        /// The row at a point of `item` (-1 for none).
+        function rowAt(item, x, y) {
+            var p = list.mapFromItem(item, x, y);
+            if (p.x < 0 || p.y < 0 || p.x >= list.width || p.y >= list.height) return -1;
+            return list.indexAt(p.x + list.contentX, p.y + list.contentY);
+        }
+        /// The name of the folder row at a point of `item` ("" for none).
+        function folderAt(item, x, y) {
+            var i = rowAt(item, x, y);
+            return (i >= 0 && i < rows.length && rows[i].dir) ? rows[i].name : "";
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -218,8 +318,8 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Text { textFormat: Text.PlainText; text: pane.title; color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold }
-                Item { Layout.fillWidth: true }
+                Icon { name: pane.side === "remote" ? "monitor" : "home"; size: 15; color: Theme.textMuted }
+                Text { textFormat: Text.PlainText; text: pane.title; color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                 ThemedCombo {
                     implicitWidth: 150; implicitHeight: 32
                     enabled: pane.enabledPane
@@ -236,11 +336,18 @@ Rectangle {
                 IconButton { iconName: "refresh"; tip: I18n.t("Refresh"); enabled: pane.enabledPane; onClicked: pane.navigate(pane.listing.path) }
                 InputField {
                     id: pathField
+                    objectName: "pathField"
                     Layout.fillWidth: true
                     implicitHeight: 32
                     fontSize: 13
                     text: pane.listing.path || ""
                     onAccepted: pane.navigate(text)
+                    // Typing ends the binding above: show the folder again
+                    // whenever a listing arrives.
+                    Connections {
+                        target: pane
+                        function onListingChanged() { pathField.text = pane.listing.path || ""; }
+                    }
                 }
             }
             RowLayout { id: toolRow; Layout.fillWidth: true; spacing: 6 }
@@ -254,17 +361,21 @@ Rectangle {
                 clip: true
                 ListView {
                     id: list
+                    objectName: pane.side + "List"
                     anchors.fill: parent
                     anchors.margins: 1
                     model: pane.rows
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { z: 2 }
                     delegate: Rectangle {
                         required property var modelData
                         required property int index
+                        readonly property bool dropHere: modelData.dir && pane.dropRow === modelData.name
                         width: list.width
                         height: 30
-                        color: pane.sel[modelData.name] ? Theme.accentA(0.18) : (rowMouse.containsMouse ? Theme.surface2 : "transparent")
+                        color: dropHere ? Theme.accentA(0.32) : (pane.sel[modelData.name] ? Theme.accentA(0.18) : (listMouse.hoverIndex === index ? Theme.surface2 : "transparent"))
+                        border.width: dropHere ? 1 : 0
+                        border.color: Theme.accent
                         RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 10; anchors.rightMargin: 10
@@ -274,13 +385,52 @@ Rectangle {
                             Text { text: modelData.dir ? "" : fm.human(modelData.size); color: Theme.textMuted; font.pixelSize: 12; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
                             Text { visible: pane.width > 420; text: fm.when(modelData.mtime); color: Theme.textMuted; font.pixelSize: 12; Layout.preferredWidth: 130; elide: Text.ElideRight }
                         }
-                        MouseArea {
-                            id: rowMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: (mouse) => pane.clickRow(index, mouse.modifiers)
-                            onDoubleClicked: pane.activated(modelData)
+                    }
+                    // One area for all rows (it outlives a listing that
+                    // changes under a drag): click selects, double click
+                    // opens, a drag carries the selection to the other side.
+                    MouseArea {
+                        id: listMouse
+                        anchors.fill: parent
+                        z: 1
+                        hoverEnabled: true
+                        // A drag carries entries; the wheel scrolls.
+                        preventStealing: true
+                        property string pressName: ""
+                        property point pressAt: Qt.point(0, 0)
+                        property bool moved: false
+                        readonly property int hoverIndex: (containsMouse && !fm.carried) ? list.indexAt(mouseX + list.contentX, mouseY + list.contentY) : -1
+                        function indexHere(mouse) { return list.indexAt(mouse.x + list.contentX, mouse.y + list.contentY); }
+                        onPressed: (mouse) => {
+                            var i = indexHere(mouse);
+                            pressName = i >= 0 ? pane.rows[i].name : "";
+                            pressAt = Qt.point(mouse.x, mouse.y);
+                            moved = false;
                         }
+                        onPositionChanged: (mouse) => {
+                            if (!pressed) return;
+                            var at = mapToItem(fm, mouse.x, mouse.y);
+                            if (fm.carried) { fm.moveDrag(at.x, at.y); return; }
+                            if (moved || pressName === "") return;
+                            if (Math.abs(mouse.x - pressAt.x) + Math.abs(mouse.y - pressAt.y) < Application.styleHints.startDragDistance) return;
+                            moved = true;
+                            var i = pane.rows.findIndex(function (r) { return r.name === pressName; });
+                            if (i < 0) return;
+                            // An entry that is not selected: it alone is taken.
+                            if (!pane.sel[pressName]) { var only = {}; only[pressName] = true; pane.anchorIndex = i; pane.selectionChanged(only); }
+                            var s = pane.sel;
+                            fm.beginDrag(pane.side, pane.rows.filter(function (r) { return s[r.name]; }).map(function (r) { return r.name; }), at.x, at.y);
+                        }
+                        onReleased: if (fm.carried) fm.endDrag()
+                        onCanceled: fm.cancelDrag()
+                        onClicked: (mouse) => {
+                            if (moved) return;
+                            var i = indexHere(mouse);
+                            if (i >= 0) pane.clickRow(i, mouse.modifiers);
+                            // Beside the entries: nothing stays selected.
+                            else if (!(mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) { pane.anchorIndex = -1; pane.selectionChanged({}); }
+                        }
+                        onDoubleClicked: (mouse) => { var i = indexHere(mouse); if (i >= 0) pane.activated(pane.rows[i]); }
                     }
                     Text {
                         anchors.centerIn: parent
@@ -296,6 +446,17 @@ Rectangle {
                 }
             }
         }
+        // A drop would land here: the whole side for the folder it shows,
+        // an outline only when a folder row takes it.
+        Rectangle {
+            objectName: pane.side + "DropFrame"
+            anchors.fill: parent
+            radius: pane.radius
+            visible: pane.dropActive
+            color: pane.dropRow === "" ? Theme.accentA(0.12) : "transparent"
+            border.color: Theme.accent
+            border.width: 2
+        }
     }
 
     // ---------------- body
@@ -307,6 +468,8 @@ Rectangle {
 
         Pane {
             id: localPane
+            objectName: "localPane"
+            side: "local"
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
             width: (parent.width - middle.width - 20) / 2
             title: I18n.t("This computer")
@@ -346,6 +509,8 @@ Rectangle {
 
         Pane {
             id: remotePane
+            objectName: "remotePane"
+            side: "remote"
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
             width: localPane.width
             title: (fm.st.host || I18n.t("Remote computer"))
@@ -363,18 +528,56 @@ Rectangle {
             SecondaryButton { text: I18n.t("Delete"); danger: true; enabled: fm.st.connected && fm.names(fm.remoteSel).length > 0; onClicked: { var list = fm.names(fm.remoteSel); ask.confirm(I18n.t("Delete %1 item(s) on %2? This cannot be undone.").arg(list.length).arg(fm.st.host || ""), list.slice(0, 6).join("\n") + (list.length > 6 ? "\n…" : ""), function () { for (var i = 0; i < list.length; i++) bridge.filesRemoteOp("remove", fm.joinRemote(fm.remote.path, list[i]), ""); fm.remoteSel = ({}); }); } }
             Item { Layout.fillWidth: true }
         }
-        // Files dropped on the remote side are uploaded into its folder.
+        // Files dropped on the remote side from outside the app (the
+        // system's file manager) are uploaded into its folder, or into the
+        // folder row they are dropped on.
         DropArea {
+            id: outsideDrop
+            objectName: "outsideDrop"
             anchors.fill: remotePane
             keys: ["text/uri-list"]
-            enabled: fm.st.connected
+            enabled: fm.canDrop("remote") && !fm.carried
+            function over(x, y) { var p = mapToItem(fm, x, y); fm.outsideOver(p.x, p.y); }
+            onEntered: (drag) => over(drag.x, drag.y)
+            onPositionChanged: (drag) => over(drag.x, drag.y)
+            onExited: fm.outsideLeft()
             onDropped: (drop) => {
-                if (!drop.hasUrls) return;
-                bridge.filesUpload(drop.urls.map(function (u) { return u.toString(); }).join("\n"), fm.remote.path);
-                drop.accept();
+                if (drop.hasUrls && fm.outsideDrop(drop.urls)) drop.accept();
+                else fm.outsideLeft();
             }
-            Rectangle { anchors.fill: parent; radius: Theme.radius; visible: parent.containsDrag; color: Theme.accentA(0.12); border.color: Theme.accent; border.width: 2 }
         }
+    }
+
+    // What is being dragged, beside the pointer: the name, or how many.
+    Rectangle {
+        id: dragBadge
+        objectName: "dragBadge"
+        readonly property string label: !fm.carried ? "" : (fm.carried.names.length === 1 ? fm.carried.names[0] : I18n.t("%1 items").arg(fm.carried.names.length))
+        visible: fm.carried !== null
+        z: 40
+        x: Math.max(4, Math.min(fm.width - width - 4, fm.carriedPos.x + 14))
+        y: Math.max(4, Math.min(fm.height - height - 4, fm.carriedPos.y + 16))
+        width: badgeRow.implicitWidth + 20
+        height: 28
+        radius: Theme.radiusSm
+        color: Theme.surface
+        border.color: fm.dropSide !== "" ? Theme.accent : Theme.borderStrong
+        opacity: fm.dropSide !== "" ? 1 : 0.75
+        Row {
+            id: badgeRow
+            anchors.centerIn: parent
+            spacing: 6
+            Icon { anchors.verticalCenter: parent.verticalCenter; name: "copy"; size: 14; color: fm.dropSide !== "" ? Theme.accentFg : Theme.textMuted }
+            Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: dragBadge.label; color: Theme.textStrong; font.pixelSize: 12; elide: Text.ElideMiddle; width: Math.min(implicitWidth, 260) }
+        }
+    }
+    // The pointer says whether letting go here copies.
+    MouseArea {
+        anchors.fill: parent
+        z: 39
+        visible: fm.carried !== null
+        acceptedButtons: Qt.NoButton
+        cursorShape: fm.dropSide !== "" ? Qt.DragCopyCursor : Qt.ForbiddenCursor
     }
 
     // ---------------- transfers

@@ -37,6 +37,8 @@ dirs = "7"
 # Clipboard sharing with the remote computer.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 png = "0.18"
+# The sign-in code as a picture (account.rs); the version the server uses.
+qrcodegen = "1.8.0"
 # Game controllers of this computer, sent to the remote one.
 gilrs = "0.11"
 # The single-instance channel's key proof (HMAC) and random nonces; the
@@ -64,6 +66,9 @@ cxx-qt-build = "0.6"
 [features]
 # Link FFmpeg statically (distro packages, see scripts/packaging/build-ffmpeg-static.sh).
 static-ffmpeg = ["ffmpeg-next/static"]
+# Test builds only, never a release that is installed: LUNARIS_TEST_HOME
+# drives the home window without a screen (home_bridge.rs `test_driver`).
+test-home = []
 
 [dev-dependencies]
 # server_cert.rs: a self-signed certificate for its test.

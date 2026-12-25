@@ -13,6 +13,10 @@ ApplicationWindow {
     // App window mode: the host's window draws its own frame and title bar.
     flags: appWindow ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     title: "Lunaris"
+    // The home (sign-in, computers) needs room for its forms; a stream's
+    // window is sized by the person or by the host's window.
+    minimumWidth: (window.isStreamMode || window.appWindow) ? 0 : 360
+    minimumHeight: (window.isStreamMode || window.appWindow) ? 0 : 420
     color: window.isStreamMode ? (window.roundHostWindow ? "transparent" : "#000000") : Theme.bg
     // A macOS host's window has round corners, transparent outside them
     // (black once encoded): this window is transparent there (RoundCorners).
@@ -497,10 +501,50 @@ ApplicationWindow {
         window.visibility = window.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen;
     }
     function endSession() {
-        // One stream per window: leaving it closes the client.
+        window.leaveStream("");
+    }
+
+    // ---- The app's home: the sign-in, then the account's computers ----
+    // Shown whenever no stream is (HomeView or SignInView, at the end of
+    // this file's views); `homeBridge` holds its state.
+    property bool homeSignedIn: false
+    // Set once the window is up without a stream to start at once.
+    property bool homeReady: false
+    readonly property bool homeShown: !window.isStreamMode
+    // The computers are kept up to date only while they are looked at.
+    readonly property bool homeActive: homeReady && homeShown && window.visible && !homeFiles.visible
+    onHomeActiveChanged: homeBridge.setActive(homeActive)
+    onHomeSignedInChanged: focusHome()
+    function readHome() {
+        var state = {};
+        try { state = JSON.parse(homeBridge.state()) || {}; } catch (e) { state = {}; }
+        window.homeSignedIn = state.signedIn === true;
+    }
+    function focusHome() {
+        if (!window.homeShown || homeFiles.visible) return;
+        if (window.homeSignedIn) homeView.forceActiveFocus();
+        else signInView.focusFirst();
+    }
+    // The stream is over (ended here, failed, or closed by the other side).
+    // A window opened for that one stream goes with it, as before; otherwise
+    // the app shows its home again, with `message` when there is one to tell.
+    // Ends the app (a property so that an off screen test can see it asked
+    // for without ending the test run).
+    property var quitApp: function() { Qt.quit(); }
+    function leaveStream(message) {
         bridge.stopStream();
-        window.exitRequested = true;
-        Qt.quit();
+        if (!homeBridge.staysOpen()) {
+            window.exitRequested = true;
+            window.quitApp();
+            return;
+        }
+        window.isPointerLocked = false;
+        window.isStreamMode = false;
+        if (window.visibility === Window.FullScreen) window.visibility = Window.Windowed;
+        window.title = "Lunaris";
+        homeBridge.showError(message);
+        window.homeReady = true;
+        window.focusHome();
     }
     function applySystemKeys() {
         if (systemKeysGrabbed === systemKeysWanted) return;
@@ -592,6 +636,14 @@ ApplicationWindow {
 
             bridge.sendKeyEventAt(event.key, event.modifiers, event.nativeScanCode, false, event.isAutoRepeat);
             event.accepted = true;
+        }
+
+        // The app's home (home_bridge.rs): the sign-in to a server and the
+        // account's computers. It says `changed()` from `poll()`.
+        HomeBridge {
+            id: homeBridge
+            objectName: "home"
+            onChanged: window.readHome()
         }
 
         // Instantiate our Rust cxx-qt bridge QObject
@@ -729,7 +781,9 @@ ApplicationWindow {
             if (linkDialog.openIfPending()) return;
 
             if (url !== "") {
-                messageView.showMessage("");
+                homeBridge.dismiss();
+                // The files of a computer opened from the home give way.
+                if (homeFiles.visible) homeFiles.close();
                 window.appWindow = bridge.appWindowMode();
                 window.isStreamMode = true;
                 // Opened for a game gone full screen (openFullRemote).
@@ -747,7 +801,7 @@ ApplicationWindow {
             window.show();
             window.raise();
             if (window.isStreamMode) window.showToast(I18n.t(message));
-            else messageView.showMessage(I18n.t(message));
+            else homeBridge.showError(message);
         }
 
         onShareStatus: (message) => {
@@ -758,15 +812,9 @@ ApplicationWindow {
 
         onStreamFailed: (message) => {
             console.log("Stream failed: " + message);
-            bridge.stopStream();
-            if (bridge.hasConnectionArgs()) {
-                // Launched for one stream (deep link): nothing to go back to.
-                window.exitRequested = true;
-                Qt.quit();
-                return;
-            }
-            window.isStreamMode = false;
-            messageView.showMessage(I18n.tError(message));
+            // Launched for one stream: nothing to go back to. Otherwise the
+            // home says why (translated there).
+            window.leaveStream(message);
         }
 
         // The source being shown could not be connected, or closed: the
@@ -783,15 +831,7 @@ ApplicationWindow {
             var message = reason !== ""
                 ? I18n.t(failed ? "Could not connect to the other computer: %1" : "The other computer closed the session: %1").arg(I18n.tError(reason))
                 : I18n.t(failed ? "Could not connect to the other computer." : "The other computer closed the session.");
-            bridge.stopStream();
-            if (bridge.hasConnectionArgs()) {
-                // Launched for one stream (deep link): nothing to go back to.
-                window.exitRequested = true;
-                Qt.quit();
-                return;
-            }
-            window.isStreamMode = false;
-            messageView.showMessage(message);
+            window.leaveStream(message);
         }
 
     }
@@ -827,6 +867,7 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             bridge.pollEvents();
+            homeBridge.poll();
         }
     }
 
@@ -1747,36 +1788,34 @@ ApplicationWindow {
     }
     }
 
-    // Without a stream: why (a link refused, a stream that ended), and the
-    // way out. The client is opened from the server's web page; there is
-    // nothing else to do here.
-    Rectangle {
-        id: messageView
-        property string message: ""
-        function showMessage(text) { message = text; }
+    // Without a stream: the app's home. Signed in, the account's computers,
+    // each opened with a click; otherwise the sign-in. What went wrong with
+    // a link or a stream is said there (HomeBridge.showError).
+    HomeView {
+        id: homeView
+        objectName: "homeView"
         anchors.fill: parent
-        visible: !window.isStreamMode
-        color: Theme.bg
-        Column {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 48, 480)
-            spacing: 18
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                color: Theme.text
-                font.pixelSize: 15
-                text: messageView.message !== ""
-                    ? messageView.message
-                    : I18n.t("Open a computer from your Lunaris server's web page (Open in the Lunaris app).")
-            }
-            PrimaryButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: I18n.t("Close")
-                onClicked: { window.exitRequested = true; Qt.quit(); }
-            }
-        }
+        visible: window.homeShown && window.homeSignedIn
+        home: homeBridge
+        // The bridge made that computer the one whose files are opened.
+        onFilesOpened: homeFiles.openCurrent()
+    }
+    SignInView {
+        id: signInView
+        objectName: "signInView"
+        anchors.fill: parent
+        visible: window.homeShown && !window.homeSignedIn
+        home: homeBridge
+    }
+    // The files of a computer opened from its card, without a stream (the
+    // stream's own file manager lives in the stream view, hidden here).
+    // Closing it shows the computers again.
+    FileManager {
+        id: homeFiles
+        objectName: "homeFiles"
+        anchors.fill: parent
+        z: 960
+        onVisibleChanged: if (!visible) window.focusHome()
     }
     }
 
@@ -2372,6 +2411,9 @@ ApplicationWindow {
             rootContainer.forceActiveFocus();
         } else {
             window.isStreamMode = false;
+            window.readHome();
+            window.homeReady = true;
+            window.focusHome();
             linkDialog.openIfPending();
         }
     }

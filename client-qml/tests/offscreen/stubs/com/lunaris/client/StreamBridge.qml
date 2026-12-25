@@ -110,6 +110,9 @@ StubBridge {
     function setRecordMicrophone(on) { stub.microphone = on; }
     property bool hostMute: false
     function setHostMute(on) { stub.hostMute = on; }
+    property bool hostPrivacy: false
+    function setHostPrivacy(on) { stub.hostPrivacy = on; }
+    function setPictureArea(width, height) {}
     function setShareOptions(clipboard, files) { stub.share = { clipboard: clipboard, files: files }; }
     function setGamepadEnabled(on) { stub.gamepad = on; }
     // One application window of the host (`--app-id`): not in these tests.
@@ -130,14 +133,24 @@ StubBridge {
     function filesOpenCurrent() { return stub.filesOpen; }
     function filesClose() {}
     function filesVersion() { return stub.filesSeq; }
-    function filesState() { return JSON.stringify({ jobs: stub.filesJobs }); }
+    // The file manager's side (tst_file_manager.qml): the rest of the state
+    // (host, connected, hello, remote ...), this computer's folders by path
+    // ({ path: { path, parent, entries } }), and what was asked for.
+    property var filesExtra: ({})
+    property var filesLocal: ({})
+    property var filesUploadCalls: []
+    property var filesRemoteLists: []
+    property var filesRemoteOps: []
+    property var filesLocalOps: []
+    function filesSetState(extra) { stub.filesExtra = extra; stub.filesSeq += 1; }
+    function filesState() { return JSON.stringify(Object.assign({ jobs: stub.filesJobs }, stub.filesExtra)); }
     function filesSetJobs(jobs) { stub.filesJobs = jobs; stub.filesSeq += 1; }
-    function filesListRemote(path, hidden) {}
-    function filesRemoteOp(op, path, name) {}
+    function filesListRemote(path, hidden) { stub.filesRemoteLists = stub.filesRemoteLists.concat([{ path: path, hidden: hidden }]); }
+    function filesRemoteOp(op, path, name) { stub.filesRemoteOps = stub.filesRemoteOps.concat([{ op: op, path: path, name: name }]); }
     function filesLocalPlaces() { return JSON.stringify({ home: "/home/me", sep: "/", roots: [{ name: "Home", path: "/home/me" }, { name: "Downloads", path: "/home/me/Downloads" }] }); }
-    function filesListLocal(path, hidden) { return "[]"; }
-    function filesLocalOp(op, path, name) { return ""; }
-    function filesUpload(paths, dir) {}
+    function filesListLocal(path, hidden) { return stub.filesLocal[path] ? JSON.stringify(stub.filesLocal[path]) : "[]"; }
+    function filesLocalOp(op, path, name) { stub.filesLocalOps = stub.filesLocalOps.concat([{ op: op, path: path, name: name }]); return ""; }
+    function filesUpload(paths, dir) { stub.filesUploadCalls = stub.filesUploadCalls.concat([{ paths: paths, dir: dir }]); }
     function filesUploadDropped(paths) { stub.filesUploads = stub.filesUploads.concat([paths]); }
     function filesDownload(names, remoteDir, localDir) { stub.filesDownloads = stub.filesDownloads.concat([{ names: names, remoteDir: remoteDir, localDir: localDir }]); }
     function filesCancel(id) { stub.filesCancelled = stub.filesCancelled.concat([id]); }

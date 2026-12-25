@@ -382,6 +382,40 @@ fn store_path(name: &str) -> Option<std::path::PathBuf> {
 /// by `poll_stats` (`stream_failed`), which leaves the stream view.
 pub static STREAM_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// What the person is told when the connection to the computer ends while
+/// its stream is shown (the computer went away, the network did).
+pub const MSG_CONNECTION_LOST: &str = "The connection to the remote computer was lost.";
+
+/// The stream's connections of this run, numbered from 1.
+static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// The connection that carries the stream shown now (0: none). One the app
+/// itself closes (the stream stopped, a new offer replaced it) is taken out
+/// first, so its end says nothing.
+static LIVE_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A connection of the stream starts: its number, and it is the live one.
+fn connection_started() -> u64 {
+    let serial = NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    LIVE_CONNECTION.store(serial, std::sync::atomic::Ordering::SeqCst);
+    serial
+}
+
+/// The app is about to close the stream's connection itself (or no longer
+/// shows it): what happens to it from now on is not a loss.
+fn connection_let_go() {
+    LIVE_CONNECTION.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The connection `serial` changed to `state`. True, once, when that is the
+/// end of the stream shown: the connection failed, or closed without the
+/// app asking for it. `Disconnected` is not an end (it can come back, and
+/// becomes `Failed` when it does not).
+fn connection_lost(serial: u64, state: RTCPeerConnectionState) -> bool {
+    matches!(state, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed)
+        && serial != 0
+        && LIVE_CONNECTION.compare_exchange(serial, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok()
+}
+
 /// What the host said about the source being shown (`SourceStatus`: status
 /// and reason), set by the stream task, which then ends; `poll_stats` acts
 /// on it (starts the session again, or tells QML).
@@ -1278,6 +1312,8 @@ impl qobject::StreamBridge {
     }
 
     pub fn stop_stream(mut self: Pin<&mut Self>) {
+        // The end of this stream's connection is the app's own doing now.
+        connection_let_go();
         crate::gamepad::detach();
         println!("Stopping stream and releasing signaling runtime...");
         qobject::set_cuda_stream_active(false);
@@ -2142,7 +2178,11 @@ fn another_client(display: &str) -> Option<std::process::Command> {
         .args(["--host-name", &args.host_name])
         // The sign-in stays off the command line (other users can read it).
         .env("LUNARIS_TOKEN", &args.token);
-    if let Some(pin) = crate::server_cert::pin_for(&args.server_url) {
+    // The certificate this session accepts for its server: the one the
+    // person agreed to when it is the app's own sign-in (the other window
+    // reads it from the saved sign-in too), else the link's.
+    let own_sign_in = crate::account::user_agent_for(&args.token).is_some();
+    if let Some(pin) = crate::server_cert::pin_of(&args.server_url, own_sign_in) {
         command.args(["--cert-sha256", &pin]);
     }
     Some(command)
@@ -2702,6 +2742,8 @@ struct ClientEventHandler {
     mr_chan_ref: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     active_decoder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     state: ConnState,
+    /// This connection's number (`connection_started`).
+    serial: u64,
 }
 
 #[async_trait::async_trait]
@@ -2714,6 +2756,14 @@ impl PeerConnectionEventHandler for ClientEventHandler {
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         self.state.0.lock().unwrap().1 = state;
         println!("Client WebRTC peer connection state changed: {:?}", state);
+        // The computer went away (or the network did) while its stream is
+        // shown: the stream ends with the reason, as one that could not
+        // start does (`poll_stats` tells the window), instead of a picture
+        // that stands still for ever.
+        if connection_lost(self.serial, state) {
+            eprintln!("The stream's connection is over ({:?}): ending the stream", state);
+            *STREAM_ERROR.lock().unwrap() = Some(MSG_CONNECTION_LOST.to_string());
+        }
     }
 
     // ICE candidate gathering
@@ -4129,6 +4179,7 @@ async fn setup_peer_connection(
         mr_chan_ref,
         active_decoder,
         state: state.clone(),
+        serial: connection_started(),
     });
 
     let peer_connection: Arc<dyn PeerConnection> = Arc::new(
@@ -4273,7 +4324,10 @@ async fn run_webrtc_client_task(
         );
         // Never log ws_url itself: it carries the session token.
         println!("Connecting to signaling server at: {}/ws/client", ws_base);
-        crate::server_cert::connect_ws(ws_url.as_str()).await?
+        // The app's own sign-in (the home window's computers) says who it
+        // is, or the server ends that sign-in; a link's token says nothing,
+        // as before.
+        crate::server_cert::connect_ws_as(ws_url.as_str(), crate::account::user_agent_for(&token).as_deref()).await?
     };
 
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
@@ -4726,6 +4780,7 @@ async fn run_webrtc_client_task(
                             // checking and competing with the new one.
                             if let Some(old_pc) = peer_connection.take() {
                                 println!("New SDP offer: closing the previous peer connection");
+                                connection_let_go();
                                 let _ = old_pc.close().await;
                             }
 
@@ -4926,6 +4981,7 @@ async fn run_webrtc_client_task(
     }
 
     println!("Cleaning up WebRTC connection...");
+    connection_let_go();
     if let Some(pc) = peer_connection {
         let _ = pc.close().await;
     }
@@ -4937,6 +4993,44 @@ mod source_tests {
     use super::{decode_codecs_for_request, source_restart_allowed};
     use crate::av1_rtp::av1_obu_with_size;
     use std::time::{Duration, Instant};
+
+    /// The one test that uses the live connection's number.
+    #[test]
+    fn a_connection_that_ends_by_itself_ends_the_stream_once() {
+        use super::{connection_let_go, connection_lost, connection_started, RTCPeerConnectionState as State};
+        // The computer goes away mid-stream.
+        let first = connection_started();
+        for passing in [State::New, State::Connecting, State::Connected, State::Disconnected] {
+            assert!(!connection_lost(first, passing), "{passing:?} is not an end");
+        }
+        assert!(connection_lost(first, State::Failed));
+        assert!(!connection_lost(first, State::Closed), "said once");
+        // Closed without the app asking (the other side hung up).
+        let second = connection_started();
+        assert!(connection_lost(second, State::Closed));
+        // A new offer replaces the connection: the old one's end is the
+        // app's own doing, and the new one is watched.
+        let old = connection_started();
+        connection_let_go();
+        let new = connection_started();
+        assert!(!connection_lost(old, State::Closed));
+        assert!(!connection_lost(old, State::Failed));
+        assert!(connection_lost(new, State::Failed));
+        // The person stopped the stream (or it restarted with new settings).
+        let stopped = connection_started();
+        connection_let_go();
+        assert!(!connection_lost(stopped, State::Closed));
+        assert!(!connection_lost(stopped, State::Failed));
+        assert!(!connection_lost(0, State::Failed));
+    }
+
+    #[test]
+    fn a_track_nobody_plays_is_read_until_it_ends() {
+        use super::{track_has_more, TrackRemoteEvent};
+        assert!(!track_has_more(None));
+        assert!(!track_has_more(Some(&TrackRemoteEvent::OnEnded)));
+        assert!(track_has_more(Some(&TrackRemoteEvent::OnMute)));
+    }
 
     #[test]
     fn three_restarts_in_a_row_then_no_more() {

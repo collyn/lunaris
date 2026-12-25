@@ -33,6 +33,9 @@ QtObject {
         if (required) return t("%1 is required").arg(t(required[1]));
         var port = /^(.+) must be a port from 1 to 65535$/.exec(message);
         if (port) return t("%1 must be a port from 1 to 65535").arg(t(port[1]));
+        // The computers a wake-up also went through (hosts.rs `wake`).
+        var woken = /^Wake-up sent \(also through (.+)\)\. It can take a minute to come online\.$/.exec(message);
+        if (woken) return t("Wake-up sent (also through %1). It can take a minute to come online.").arg(woken[1]);
         var cut = message.indexOf(": ");
         if (cut > 0) {
             var head = message.slice(0, cut) + ": %1";
@@ -773,6 +776,92 @@ QtObject {
         "Text you copy here can be pasted on the remote computer, and the other way round.": "Văn bản bạn sao chép ở đây có thể dán trên máy từ xa, và ngược lại.",
         "The Files button of this menu, and files dropped on the stream (they go to its Downloads/Lunaris).": "Nút File của menu này, và các file thả vào luồng (chúng được lưu vào Downloads/Lunaris của máy đó).",
         "The remote computer's sound plays on this device.": "Âm thanh của máy từ xa phát trên thiết bị này.",
-        "File transfer is turned off in the session settings": "Truyền file đang tắt trong cài đặt phiên"
+        "File transfer is turned off in the session settings": "Truyền file đang tắt trong cài đặt phiên",
+        // The app's home: signing in to a server (SignInView.qml, account.rs, home_bridge.rs)
+        "Sign in to Lunaris": "Đăng nhập Lunaris",
+        "Sign in with a code": "Đăng nhập bằng mã",
+        "The address of your Lunaris web page, for example 192.168.1.10:8090.": "Địa chỉ trang web Lunaris của bạn, ví dụ 192.168.1.10:8090.",
+        "Enter the 6-digit code from your authenticator app, or one of your recovery codes.": "Nhập mã 6 chữ số từ ứng dụng xác thực, hoặc một mã khôi phục của bạn.",
+        "Open Lunaris on a device where you are signed in, choose \"Sign in another device\" and approve this code, or scan the QR code with it.": "Mở Lunaris trên một thiết bị bạn đã đăng nhập, chọn \"Đăng nhập thiết bị khác\" rồi đồng ý với mã này, hoặc dùng thiết bị đó quét mã QR.",
+        "Waiting for an approval… (%1)": "Đang chờ đồng ý… (%1)",
+        "The code has expired.": "Mã đã hết hạn.",
+        "Get a new code": "Lấy mã mới",
+        "QR code to sign in": "Mã QR để đăng nhập",
+        "Sign-in code": "Mã đăng nhập",
+        "Link to approve this code": "Liên kết để đồng ý với mã này",
+        "Getting a code…": "Đang lấy mã…",
+        "Signing in…": "Đang đăng nhập…",
+        "Enter the server's address.": "Hãy nhập địa chỉ máy chủ.",
+        "Enter your user name and password.": "Hãy nhập tên đăng nhập và mật khẩu.",
+        "Enter the code.": "Hãy nhập mã.",
+        "This is not a server address. Type it like 192.168.1.5:8090 or https://lunaris.example.com.": "Đây không phải là địa chỉ máy chủ. Hãy gõ theo dạng 192.168.1.5:8090 hoặc https://lunaris.example.com.",
+        "The server cannot be reached. Check the address and the network.": "Không kết nối được tới máy chủ. Hãy kiểm tra địa chỉ và mạng.",
+        "The server's certificate is not trusted.": "Chứng chỉ của máy chủ không được tin cậy.",
+        "No Lunaris server answers at this address.": "Không có máy chủ Lunaris nào trả lời ở địa chỉ này.",
+        "Wrong username or password.": "Sai tên đăng nhập hoặc mật khẩu.",
+        "Wrong code.": "Sai mã.",
+        "This sign-in took too long. Sign in again.": "Lần đăng nhập này đã quá lâu. Hãy đăng nhập lại.",
+        "Too many attempts. Try again in a few minutes.": "Thử quá nhiều lần. Hãy thử lại sau vài phút.",
+        "You are signed out. Sign in again.": "Bạn đã bị đăng xuất. Hãy đăng nhập lại.",
+        "The server had a problem. Try again in a moment.": "Máy chủ gặp sự cố. Hãy thử lại sau giây lát.",
+        "The server gave an answer this app does not understand.": "Máy chủ trả lời theo cách mà ứng dụng này không hiểu.",
+        "The sign-in could not be saved on this computer.": "Không lưu được phiên đăng nhập trên máy này.",
+        "The sign-in was refused on the other device.": "Thiết bị kia đã từ chối đăng nhập.",
+        "This server asks for two-step sign-in, and this account does not have it yet.": "Máy chủ này yêu cầu xác thực hai lớp, mà tài khoản này chưa bật.",
+        "This server asks for two-step sign-in at its public address, and this account does not have it yet. Sign in at the server's local address first, turn on two-step sign-in in your account settings, then sign in here again.": "Máy chủ này yêu cầu xác thực hai lớp khi đăng nhập qua địa chỉ công khai, mà tài khoản này chưa bật. Hãy đăng nhập bằng địa chỉ nội bộ của máy chủ trước, bật xác thực hai lớp trong phần cài đặt tài khoản, rồi đăng nhập lại ở đây.",
+        "This device asked through the server's public address, which needs two-step sign-in, and this account does not have it yet. Turn on two-step sign-in in your account settings, then sign the device in again.": "Thiết bị này xin đăng nhập qua địa chỉ công khai của máy chủ, nơi cần xác thực hai lớp, mà tài khoản này chưa bật. Hãy bật xác thực hai lớp trong phần cài đặt tài khoản, rồi đăng nhập lại cho thiết bị.",
+        "This server has no account yet. Open its web page in a browser and set it up first.": "Máy chủ này chưa có tài khoản nào. Hãy mở trang web của nó bằng trình duyệt và thiết lập trước.",
+        // A server with a certificate of its own
+        "Is this your server?": "Đây có phải máy chủ của bạn không?",
+        "This server uses a certificate of its own (self-signed). That is expected for a Lunaris server without a domain name, but the app cannot tell that it is your server.": "Máy chủ này dùng chứng chỉ của riêng nó (chứng chỉ tự ký). Điều đó là bình thường với máy chủ Lunaris không có tên miền, nhưng ứng dụng không thể tự biết đây có đúng là máy chủ của bạn hay không.",
+        "Certificate fingerprint (SHA-256)": "Dấu vân tay của chứng chỉ (SHA-256)",
+        "Compare it with the fingerprint your browser shows for the certificate of the server's web page, or ask the server's administrator. Continue only if they are the same.": "Hãy so sánh với dấu vân tay mà trình duyệt hiển thị cho chứng chỉ của trang web máy chủ, hoặc hỏi quản trị viên máy chủ. Chỉ tiếp tục nếu hai dấu vân tay giống nhau.",
+        "Trust this server": "Tin cậy máy chủ này",
+        "The server shows another certificate now. Nothing was sent to it.": "Máy chủ hiện đưa ra một chứng chỉ khác. Chưa có gì được gửi tới nó.",
+        // The app's home: the computers (HomeView.qml, hosts.rs)
+        "All computers": "Tất cả máy tính",
+        "Favourites": "Yêu thích",
+        "No favourites yet": "Chưa có máy tính yêu thích",
+        "No computer used yet": "Chưa dùng máy tính nào",
+        "Add to favourites": "Thêm vào yêu thích",
+        "Remove from favourites": "Bỏ khỏi yêu thích",
+        "Could not load the computers": "Không tải được danh sách máy",
+        "Loading computers…": "Đang tải danh sách máy…",
+        "Search by name, address or ID": "Tìm theo tên, địa chỉ hoặc ID",
+        "+%1 more": "+%1 địa chỉ khác",
+        "Wake": "Bật máy",
+        "Turn this computer on (Wake-on-LAN)": "Bật máy này qua mạng (Wake-on-LAN)",
+        "Retry": "Thử lại",
+        "Dismiss": "Bỏ qua",
+        "No computers yet": "Chưa có máy tính nào",
+        "Computers are added on this server's web page; they then appear here.": "Máy tính được thêm trên trang web của máy chủ này; sau đó chúng sẽ hiện ở đây.",
+        "No computer has that in its name, address or ID.": "Không có máy tính nào có nội dung đó trong tên, địa chỉ hoặc ID.",
+        "Press the star on a computer to keep it here.": "Bấm ngôi sao trên một máy tính để giữ nó ở đây.",
+        "The computers you connect to are listed here.": "Các máy tính bạn kết nối sẽ được liệt kê ở đây.",
+        "Session ended. Sign in again.": "Phiên đăng nhập đã kết thúc. Hãy đăng nhập lại.",
+        "The server can't be reached.": "Không kết nối được tới máy chủ.",
+        "The server's answer could not be read.": "Không đọc được câu trả lời của máy chủ.",
+        "This is not a server address.": "Đây không phải là địa chỉ máy chủ.",
+        "Could not send the wake-up": "Không gửi được lệnh bật máy",
+        "Wake-up sent. It can take a minute to come online.": "Đã gửi lệnh bật máy. Máy có thể mất khoảng một phút để online.",
+        "Wake-up sent (also through %1). It can take a minute to come online.": "Đã gửi lệnh bật máy (kèm qua %1). Máy có thể mất khoảng một phút để online.",
+        "This computer is already on.": "Máy này đang bật rồi.",
+        "This computer's network card is not known yet: its agent must be updated and connect once.": "Chưa biết card mạng của máy này: cần cập nhật agent và để máy kết nối ít nhất một lần.",
+        "Already sent: wait a few seconds.": "Đã gửi rồi: hãy đợi vài giây.",
+        "You don't have access to this computer.": "Bạn không có quyền truy cập máy này.",
+        "This sign-in only opens one computer": "Phiên đăng nhập này chỉ mở được một máy tính",
+        "This computer is offline.": "Máy này đang ngoại tuyến.",
+        "This computer is no longer in the list.": "Máy này không còn trong danh sách.",
+        "This computer cannot be opened from here.": "Không mở được máy này từ đây.",
+        // A server found over plain HTTP only (SignInView.qml)
+        "This connection is not encrypted": "Kết nối này không được mã hoá",
+        "Lunaris found this server over plain HTTP only. Your password and everything in the session would cross the network readable by anyone on it.": "Lunaris chỉ tìm thấy máy chủ này qua HTTP thường. Mật khẩu của bạn và mọi thứ trong phiên sẽ đi qua mạng ở dạng ai trong mạng cũng đọc được.",
+        "Sign in this way only on a network you trust, such as your own. To use encryption, type the server's https:// address.": "Chỉ đăng nhập theo cách này trong mạng bạn tin tưởng, ví dụ mạng của chính bạn. Để dùng mã hoá, hãy nhập địa chỉ https:// của máy chủ.",
+        "Sign in without encryption": "Đăng nhập không mã hoá",
+        "The connection to this server is not encrypted.": "Kết nối tới máy chủ này không được mã hoá.",
+        // The computer went away while its stream was shown (bridge.rs)
+        "The connection to the remote computer was lost.": "Mất kết nối tới máy từ xa.",
+        // The file manager's count of what is being dragged
+        "%1 items": "%1 mục"
     })
 }

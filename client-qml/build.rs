@@ -119,7 +119,7 @@ fn main() {
             uri: "com.lunaris.client",
             version_major: 1,
             version_minor: 0,
-            rust_files: &["src/bridge.rs"],
+            rust_files: &["src/bridge.rs", "src/home_bridge.rs"],
             qml_files: &[] as &[&str],
             qrc_files: &[] as &[&str],
         })

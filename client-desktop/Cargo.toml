@@ -13,3 +13,5 @@ winresource = "0.1"
 
 [features]
 static-ffmpeg = ["client-qml/static-ffmpeg"]
+# Test builds only (client-qml's home_bridge.rs `test_driver`).
+test-home = ["client-qml/test-home"]

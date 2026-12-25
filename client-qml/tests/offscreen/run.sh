@@ -17,6 +17,10 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 "$runner" -import "$here/stubs" -input "$here/tst_keyboard.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_stats_overlay.qml"
 "$runner" -import "$here/stubs" -input "$here/tst_link_dialog.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_file_manager.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_home.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_sign_in.qml"
+"$runner" -import "$here/stubs" -input "$here/tst_home_window.qml"
 if [ -n "$1" ]; then
     mkdir -p "$1"
     mv "$here"/out/*.png "$1"/

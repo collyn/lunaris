@@ -13,6 +13,8 @@ pub mod deeplink;
 pub mod display_gpu;
 pub mod files;
 pub mod gamepad;
+pub mod home_bridge;
+pub mod hosts;
 pub mod luma_tap;
 pub mod pointer_in_picture;
 pub mod input;
@@ -23,6 +25,7 @@ pub mod server_cert;
 pub mod session_info;
 pub mod share;
 pub mod stream_memory;
+pub mod account;
 pub mod app_icon;
 pub mod connection_path;
 pub mod single_instance;
@@ -77,7 +80,13 @@ fn handle_instance_message(msg: &str) {
         let url = url.trim();
         // A trusted server's ticket is traded in the background
         // (`Redeeming`): this thread stays free for the next message.
-        match deeplink::judge(url, false) {
+        let verdict = deeplink::judge(url, false);
+        if !matches!(verdict, deeplink::Verdict::Invalid) {
+            // Handed over right after the start, the link is what the app
+            // was started for (macOS): it then ends as a link's window does.
+            home_bridge::link_arrived();
+        }
+        match verdict {
             deeplink::Verdict::Connect(args) => {
                 info!("Single-instance: link to {} (host {})", args.server_url, args.host_id);
                 *bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(args);
@@ -128,6 +137,40 @@ fn link_opens_app(arg: &str) -> bool {
                 (k == "app_id" && v.parse::<u32>().is_ok_and(|id| id > 0)) || (k == "display" && v.starts_with("window:"))
             })
         })
+}
+
+/// What this copy of the app was started for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    /// Nothing in particular: the home window.
+    Home,
+    /// A `lunaris://` link to a computer's screen.
+    Link,
+    /// One session of its own: the developer command line, a window of an
+    /// application of the host, a second window of a session.
+    OneSession,
+}
+
+/// What the command line `args` starts; `has_session` when it gave a
+/// session to start at once (`APP_ARGS`).
+fn started_for(args: &[String], has_session: bool) -> Started {
+    match args.get(1) {
+        Some(first) if first.starts_with("lunaris://") => {
+            if link_opens_app(first) {
+                Started::OneSession
+            } else {
+                Started::Link
+            }
+        }
+        Some(_) if has_session => Started::OneSession,
+        _ => Started::Home,
+    }
+}
+
+/// What this copy of the app was started for (once `run` read the command line).
+pub(crate) fn started() -> Started {
+    let args: Vec<String> = std::env::args().collect();
+    started_for(&args, APP_ARGS.get().is_some())
 }
 
 fn handle_single_instance() -> bool {
@@ -509,17 +552,15 @@ pub fn run() {
             error!("Failed to set static APP_ARGS configuration OnceLock.");
             std::process::exit(1);
         }
-    } else if cfg!(target_os = "macos") {
-        // macOS never puts a link on the command line: the click that starts
-        // the app delivers it once the application runs
-        // (`lunaris_handle_opened_url`). Opened without a link, the window
-        // says where computers are opened from.
-    } else if !std::env::args().nth(1).is_some_and(|a| a.starts_with("lunaris://")) {
-        // Nothing to show: the client opens a computer from the Lunaris
-        // server's web page (Connect, "Open in the Lunaris app").
-        eprintln!("lunaris-client: open a computer from your Lunaris server's web page (\"Open in the Lunaris app\").");
-        return;
     }
+    // Without a session to start, the window opens on the app's home: the
+    // sign-in to a server, then its computers (home_bridge.rs). (macOS never
+    // puts a link on the command line: the click that starts the app
+    // delivers it once the application runs, `lunaris_handle_opened_url`.)
+
+    // The saved sign-in, before anything connects: a connection opened with
+    // its token must say so (account.rs `user_agent_for`).
+    home_bridge::init();
 
     // ── GPU present auto-configuration ──────────────────────────────────────
     // Try to enable native GPU present (CUDA-GL, DMABUF-GL, or D3D11) by
@@ -758,6 +799,18 @@ mod tests {
         assert!(!link_opens_app("--app-id"));
         assert!(link_opens_app("lunaris://connect?host_id=h&app_id=0&display=window%3A123&ticket=t"));
         assert!(!link_opens_app("lunaris://connect?host_id=h&display=1&ticket=t"));
+    }
+
+    #[test]
+    fn what_a_start_is_for() {
+        assert_eq!(started_for(&argv(&[]), false), Started::Home);
+        // Flags that give no session (no token): the home window.
+        assert_eq!(started_for(&argv(&["--host-id", "h"]), false), Started::Home);
+        assert_eq!(started_for(&argv(&["--host-id", "h", "--server", "http://s"]), true), Started::OneSession);
+        // A link, its session started at once or after a question.
+        assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&ticket=t"]), true), Started::Link);
+        assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&ticket=t"]), false), Started::Link);
+        assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&app_id=3&ticket=t"]), true), Started::OneSession);
     }
 
     #[test]
