@@ -971,6 +971,17 @@ pub mod qobject {
             input_protocol: QString,
         );
 
+        /// Shows another of the host's screens (its id as the host lists
+        /// it, "virtual" or "virtual:alone" for the virtual screen, "" for
+        /// its main one); `fps` > 0 also sets the frame rate (the virtual
+        /// screen is made at it). The session starts again.
+        #[qinvokable]
+        fn set_stream_display(self: Pin<&mut StreamBridge>, display_id: QString, fps: i32);
+
+        /// The screen this session asks the host for ("" for its main one).
+        #[qinvokable]
+        fn stream_display(self: &StreamBridge) -> QString;
+
         #[qinvokable]
         fn request_settings(self: Pin<&mut StreamBridge>);
 
@@ -1367,6 +1378,41 @@ impl qobject::StreamBridge {
 
     pub fn install_game_mouse(self: Pin<&mut Self>) -> bool {
         crate::chat::send_about_host(|target_id| common::SignalingMessage::InstallGameMouse { target_id })
+    }
+
+    pub fn stream_display(&self) -> cxx_qt_lib::QString {
+        let id = ACTIVE_CONFIG
+            .lock()
+            .unwrap()
+            .as_ref()
+            .or_else(|| APP_ARGS.get())
+            .and_then(|c| c.display_id.clone())
+            .unwrap_or_default();
+        cxx_qt_lib::QString::from(&id)
+    }
+
+    pub fn set_stream_display(mut self: Pin<&mut Self>, display_id: QString, fps: i32) {
+        let display = display_id.to_string();
+        let display = (!display.is_empty() && display != "default").then_some(display);
+        println!("Showing screen {:?} (fps {})", display, fps);
+        {
+            let mut active = ACTIVE_CONFIG.lock().unwrap();
+            if active.is_none() {
+                if let Some(args) = APP_ARGS.get() {
+                    let mut config = args.clone();
+                    crate::stream_memory::apply(&mut config);
+                    *active = Some(config);
+                }
+            }
+            let Some(config) = active.as_mut() else { return };
+            config.display_id = display;
+            if fps > 0 {
+                config.fps = fps as u32;
+                crate::stream_memory::remember(config);
+            }
+        }
+        // start_stream() owns cleanup of the previous session.
+        self.as_mut().start_stream();
     }
 
     pub fn current_host_id(&self) -> cxx_qt_lib::QString {

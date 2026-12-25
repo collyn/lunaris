@@ -38,6 +38,14 @@ StubBridge {
     function requestSettings() {}
     // The stream settings asked for, newest last: { res, fps, codec, bitrate, queueLimit, renderBackend, inputProtocol }.
     property var configs: []
+    // The screens asked for (setStreamDisplay), the last one being shown.
+    property var displaysAsked: []
+    property string display: ""
+    function streamDisplay() { return stub.display; }
+    function setStreamDisplay(id, fps) {
+        stub.display = id;
+        stub.displaysAsked = stub.displaysAsked.concat([{ id: id, fps: fps }]);
+    }
     function updateStreamConfigWithBackend(res, fps, codec, bitrate, queueLimit, disableCuda, renderBackend, inputProtocol) {
         stub.configs = stub.configs.concat([{ res: res, fps: fps, codec: codec, bitrate: bitrate, queueLimit: queueLimit, disableCuda: disableCuda, renderBackend: renderBackend, inputProtocol: inputProtocol }]);
     }

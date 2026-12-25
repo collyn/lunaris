@@ -196,6 +196,79 @@ Item {
             shot("top-picture-after");
         }
 
+        // The Screen menu: the host's screens, and its virtual screen with a
+        // frame rate and what becomes of its monitors (not offered for a Mac).
+        function test_screens_and_the_virtual_screen() {
+            var asked = function () { return bridge.displaysAsked[bridge.displaysAsked.length - 1]; };
+            // (Lines made by a Repeater are found from their list.)
+            var row = function (name) {
+                var list = findChild(app, "screenList"), back = findChild(app, "virtualBack");
+                var r = findChild(app, name) || (list && findChild(list, name)) || (back && findChild(back.parent, name));
+                verify(r, name);
+                return r;
+            };
+            // (The menu is laid out again after a click: waited for.)
+            var click = function (item) { mouseClick(item); wait(250); };
+            verify(!findChild(app, "simpleScreenButton").visible, "no button before the host listed its screens");
+            bridge.hostOsUpdated("windows");
+            bridge.capabilitiesUpdated(JSON.stringify([
+                { id: "0", name: "DELL U2720Q", width: 3840, height: 2160, refresh_rate: 60, is_primary: true },
+                { id: "1", name: "LG 27GP850", width: 2560, height: 1440, refresh_rate: 165, is_primary: false },
+                { id: "virtual", name: "Virtual screen", width: 0, height: 0, refresh_rate: 0, is_primary: false }]), "[]", "", "windows", "[]");
+            verify(findChild(app, "simpleScreenButton").visible);
+            wait(300);
+            press("simpleScreenButton");
+            compare(bar.menu, "screen");
+            verify(row("screen-0").checked, "the main screen is the one shown");
+            compare(row("screen-1").small, "2560 × 1440 · 165 Hz");
+            shot("top-screen");
+
+            // Another screen: asked at once, the frame rate as it is.
+            click(row("screen-1"));
+            compare(asked().id, "1");
+            compare(asked().fps, 0);
+            compare(bar.menu, "");
+
+            // The virtual screen: its page, then Open.
+            press("simpleScreenButton");
+            verify(row("screen-1").checked);
+            click(row("screen-virtual"));
+            compare(bar.sub, "virtual");
+            verify(row("virtualOthers-keep").visible && row("virtualOthers-keep").checked);
+            click(row("virtualFps-30"));
+            click(row("virtualOthers-off"));
+            shot("top-screen-virtual");
+            click(row("virtualOpen"));
+            compare(asked().id, "virtual:alone");
+            compare(asked().fps, 30);
+            compare(app.askedDisplay, "virtual:alone");
+            compare(findChild(app, "setting-fps") === null, true, "the Picture menu is closed");
+            compare(bar.settings.fps, 30, "the bar shows the new rate");
+
+            // Shown as the page has it: nothing to open again.
+            press("simpleScreenButton");
+            compare(row("screen-virtual").value, "On");
+            click(row("screen-virtual"));
+            verify(row("virtualOthers-off").checked);
+            verify(!row("virtualOpen").enabled);
+            click(row("virtualOthers-keep"));
+            verify(row("virtualOpen").enabled);
+            click(row("virtualOpen"));
+            compare(asked().id, "virtual");
+
+            // A Mac leaves its monitors as they are: no choice, never "alone".
+            bridge.hostOsUpdated("macos");
+            press("simpleScreenButton");
+            click(row("screen-virtual"));
+            verify(!row("virtualOthers-keep").visible);
+            verify(!row("virtualOthers-off").visible);
+            click(row("virtualFps-60"));
+            shot("top-screen-virtual-mac");
+            click(row("virtualOpen"));
+            compare(asked().id, "virtual");
+            compare(asked().fps, 60);
+        }
+
         function test_mouse_settings() {
             var last = function () { return bridge.configs[bridge.configs.length - 1]; };
             press("simpleMouseButton");

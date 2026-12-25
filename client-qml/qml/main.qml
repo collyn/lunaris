@@ -53,6 +53,10 @@ ApplicationWindow {
     property string activeEncoderName: "Unknown"
     property string activeDisplayId: ""
     property string activeDisplayName: ""
+    // The host's screens (its capabilities) and the one this session asked
+    // for ("" its main one): the session bar's Screen menu.
+    property var hostDisplays: []
+    property string askedDisplay: ""
     property string activeEncoderHw: "Unknown"
     property string agentGpuInfo: "Unknown"
     property string requestedEncoder: "auto"
@@ -652,6 +656,13 @@ ApplicationWindow {
 
         onHostOsUpdated: (hostOs) => {
             window.agentHostOs = String(hostOs).toLowerCase()
+        }
+
+        onCapabilitiesUpdated: (displaysJson, encodersJson, gpuInfo, hostOs, sourcesJson) => {
+            var list = [];
+            try { list = JSON.parse(displaysJson); } catch (e) { list = []; }
+            window.hostDisplays = Array.isArray(list) ? list : [];
+            window.askedDisplay = bridge.streamDisplay();
         }
 
         onGameMouseUpdated: (availability) => {
@@ -1489,6 +1500,8 @@ ApplicationWindow {
         pinned: ViewPrefs.barPinned
         settings: streamSettings
         hostOs: window.agentHostOs
+        displays: window.hostDisplays
+        askedDisplay: window.askedDisplay
         fullScreen: window.visibility === Window.FullScreen
         soundOn: ViewPrefs.audioEnabled
         pointerLocked: window.isPointerLocked
@@ -1516,6 +1529,17 @@ ApplicationWindow {
         }
         onQualityPicked: (preset) => streamSettings.applyQuality(preset)
         onSettingPicked: (name, value) => streamSettings.set(name, value)
+        onDisplayPicked: (id) => {
+            window.askedDisplay = id;
+            bridge.setStreamDisplay(id, 0);
+        }
+        onVirtualOpened: (fps, others) => {
+            var id = others === "off" ? "virtual:alone" : "virtual";
+            // The bar shows the new rate; the bridge starts the session again once.
+            if (streamSettings.fpsPresets.indexOf(fps) !== -1) streamSettings.fps = fps;
+            window.askedDisplay = id;
+            bridge.setStreamDisplay(id, fps);
+        }
         onFullscreenToggled: window.toggleFullScreen()
         onSoundToggled: ViewPrefs.audioEnabled = !ViewPrefs.audioEnabled
         onLockToggled: window.isPointerLocked = !window.isPointerLocked

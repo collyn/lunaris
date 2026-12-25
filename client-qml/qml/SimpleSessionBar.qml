@@ -31,6 +31,18 @@ Item {
     // "auto" | "smooth" | "sharp" | "custom"
     readonly property string quality: settings ? settings.quality : "auto"
     property string hostOs: "unknown"
+    // The host's screens as it lists them ([{id, name, width, height,
+    // refresh_rate, is_primary}]; id "virtual": the screen it can make for
+    // a stream), and the one this session asked for ("" its main one,
+    // "virtual" or "virtual:alone").
+    property var displays: []
+    property string askedDisplay: ""
+    readonly property bool virtualShown: askedDisplay.indexOf("virtual") === 0
+    // A Mac leaves its monitors as they are beside the virtual screen.
+    readonly property bool monitorsOffOffered: hostOs !== "macos"
+    // What the virtual screen's page has chosen, until it is opened.
+    property int virtualFps: 60
+    property string virtualOthers: "keep"
     property bool fullScreen: false
     property bool soundOn: true
     property bool pointerLocked: false
@@ -56,6 +68,10 @@ Item {
     signal qualityPicked(string preset)
     // One stream setting, by its name in StreamSettings.qml.
     signal settingPicked(string name, var value)
+    // Another of the host's screens, and its virtual screen at `fps` with
+    // its monitors "keep" or "off".
+    signal displayPicked(string id)
+    signal virtualOpened(int fps, string others)
     signal fullscreenToggled()
     signal soundToggled()
     signal lockToggled()
@@ -74,7 +90,7 @@ Item {
     // ---- state ----
     // Slid in (top, left, right). The round button is always there.
     property bool shown: false
-    // "" | "keys" | "mouse" | "picture" | "more"
+    // "" | "keys" | "mouse" | "screen" | "picture" | "more"
     property string menu: ""
     // The setting whose choices the open menu lists instead of its lines
     // ("" for the lines): "quality", "resolution", "fps", "bitrate", "codec",
@@ -180,6 +196,29 @@ Item {
             return [{ value: "webrtc", label: "WebRTC (SCTP)", small: "" }, { value: "webtransport", label: "WebTransport", small: "" }];
         return [];
     }
+    function isVirtual(d) { return String(d.id) === "virtual"; }
+    function screenName(d) { return isVirtual(d) ? I18n.t("Virtual screen") : String(d.name || d.id); }
+    function screenMode(d) {
+        if (isVirtual(d)) return I18n.t("A screen made for this stream");
+        if (!(d.width > 0)) return "";
+        return d.width + " × " + d.height + (d.refresh_rate > 0 ? " · " + Math.round(d.refresh_rate) + " Hz" : "");
+    }
+    function screenShown(d) {
+        if (isVirtual(d)) return virtualShown;
+        if (virtualShown) return false;
+        return askedDisplay === "" ? d.is_primary === true : askedDisplay === String(d.id);
+    }
+    function openVirtualPage() {
+        virtualFps = settings ? settings.fps : 60;
+        virtualOthers = askedDisplay === "virtual:alone" && monitorsOffOffered ? "off" : "keep";
+        sub = "virtual";
+    }
+    // Shown already as the page has it: nothing to open.
+    function virtualSame() {
+        return virtualShown && settings && settings.fps === virtualFps
+            && (!monitorsOffOffered || (askedDisplay === "virtual:alone") === (virtualOthers === "off"));
+    }
+
     function currentOf(name) {
         if (!settings) return "";
         return name === "quality" ? quality : settings[name];
@@ -648,6 +687,84 @@ Item {
         }
     }
 
+    // The host's screens; the virtual one opens a page: its frame rate and
+    // what becomes of the host's monitors, then "Open".
+    Component {
+        id: screenMenu
+        Column {
+            spacing: 2
+            Column {
+                objectName: "screenList"
+                width: parent.width
+                visible: bar.sub !== "virtual"
+                spacing: 2
+                Repeater {
+                    model: bar.displays
+                    MenuRow {
+                        objectName: "screen-" + modelData.id
+                        width: parent.width
+                        label: bar.screenName(modelData)
+                        small: bar.screenMode(modelData)
+                        checked: bar.screenShown(modelData) && !bar.isVirtual(modelData)
+                        hasArrow: bar.isVirtual(modelData)
+                        value: bar.isVirtual(modelData) && bar.virtualShown ? I18n.t("On") : ""
+                        onClicked: {
+                            if (bar.isVirtual(modelData)) { bar.openVirtualPage(); return; }
+                            if (!bar.screenShown(modelData)) bar.displayPicked(String(modelData.id));
+                            bar.closeMenus();
+                        }
+                    }
+                }
+            }
+            Column {
+                width: parent.width
+                visible: bar.sub === "virtual"
+                spacing: 2
+                MenuRow { objectName: "virtualBack"; width: parent.width; back: true; label: I18n.t("Virtual screen"); onClicked: bar.sub = "" }
+                MenuTitle { text: I18n.t("Frame rate") }
+                Repeater {
+                    model: bar.settings ? bar.settings.fpsPresets : []
+                    MenuRow {
+                        objectName: "virtualFps-" + modelData
+                        width: parent.width
+                        label: modelData + " FPS"
+                        checked: bar.virtualFps === modelData
+                        onClicked: bar.virtualFps = modelData
+                    }
+                }
+                MenuTitle { visible: bar.monitorsOffOffered; text: I18n.t("The computer's monitors") }
+                MenuRow {
+                    objectName: "virtualOthers-keep"
+                    width: parent.width
+                    visible: bar.monitorsOffOffered
+                    label: I18n.t("As they are")
+                    checked: bar.virtualOthers === "keep"
+                    onClicked: bar.virtualOthers = "keep"
+                }
+                MenuRow {
+                    objectName: "virtualOthers-off"
+                    width: parent.width
+                    visible: bar.monitorsOffOffered
+                    label: I18n.t("Off")
+                    small: I18n.t("Windows open on the virtual screen; the monitors come back when the stream ends.")
+                    checked: bar.virtualOthers === "off"
+                    onClicked: bar.virtualOthers = "off"
+                }
+                MenuSeparator { width: parent.width }
+                MenuRow {
+                    objectName: "virtualOpen"
+                    width: parent.width
+                    enabled: !bar.virtualSame()
+                    label: I18n.t("Open the virtual screen")
+                    onClicked: {
+                        bar.virtualOpened(bar.virtualFps, bar.monitorsOffOffered ? bar.virtualOthers : "keep");
+                        bar.closeMenus();
+                    }
+                }
+            }
+        }
+    }
+
     Component {
         id: pictureMenu
         Column {
@@ -871,6 +988,18 @@ Item {
             InlineMenu { menuId: "mouse"; content: mouseMenu }
 
             BarButton {
+                id: screenButton
+                objectName: "simpleScreenButton"
+                visible: bar.displays.length > 1
+                glyph: "M3 4h18v12H3z M8 20h8 M12 16v4"
+                label: I18n.t("Screen")
+                caret: true
+                active: bar.menu === "screen"
+                onClicked: bar.toggleMenu("screen", screenButton)
+            }
+            InlineMenu { menuId: "screen"; content: screenMenu }
+
+            BarButton {
                 id: pictureButton
                 objectName: "simplePictureButton"
                 glyph: "M18 20V10 M12 20V4 M6 20v-6"
@@ -1021,7 +1150,8 @@ Item {
                 width: popup.width - 2 * popup.pad
                 active: popup.visible
                 sourceComponent: bar.menu === "keys" ? keysMenu : bar.menu === "mouse" ? mouseMenu
-                               : bar.menu === "picture" ? pictureMenu : bar.menu === "more" ? moreMenu : null
+                               : bar.menu === "picture" ? pictureMenu : bar.menu === "screen" ? screenMenu
+                               : bar.menu === "more" ? moreMenu : null
             }
         }
     }
