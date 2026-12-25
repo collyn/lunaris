@@ -46,6 +46,8 @@ pub mod lunadesk;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;
+#[cfg(feature = "test-loss")]
+mod test_loss;
 pub mod connector;
 pub mod rustdesk;
 pub mod settings;

@@ -13,6 +13,8 @@ path = "src/main.rs"
 [features]
 # Link FFmpeg statically (distro packages, see scripts/packaging/build-ffmpeg-static.sh).
 static-ffmpeg = ["dep:ffmpeg-sys-next", "ffmpeg-sys-next/static"]
+# Test builds only: LUNARIS_TEST_AUDIO_LOSS drops outgoing sound packets (test_loss.rs).
+test-loss = []
 
 [dependencies]
 # The approval helper's local channel (approval.rs).

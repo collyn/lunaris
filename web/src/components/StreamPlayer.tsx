@@ -21,6 +21,7 @@ import { presetOf, qualitySettings, qualityUntouched, type QualityInputs, type Q
 import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh, streamFps } from '../streamPrefs';
 import { FPS_MATCH_DISPLAY, FPS_OPTIONS } from '../streamOptions';
+import { answerWithAudioNack } from '../audioNack';
 import { answerForAgent, fitH264Offer, h264Profiles, refusesVideo } from '../h264Offer';
 import { canFullscreen, exitFullscreen, exitPointerLock, lockPointer, requestFullscreen } from '../pageLocks';
 import { LockedPointer } from '../lockedPointer';
@@ -3074,9 +3075,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
 
     // Create SDP Answer
-    const answer = await pc.createAnswer();
+    const written = await pc.createAnswer();
+    // A lost sound packet is asked for again when the agent offers that:
+    // the browser does it, but leaves the line out of its answer (audioNack.ts).
+    const answer = { type: written.type, sdp: answerWithAudioNack(offerSdp, written.sdp ?? '') };
     console.log("Answer SDP from browser:", answer.sdp);
-    await pc.setLocalDescription(answer);
+    try {
+      await pc.setLocalDescription(answer);
+    } catch (e) {
+      // A browser that refuses the added line gets its own answer.
+      addLog(`The answer with sound retransmission was refused (${e}); using the browser's own.`);
+      answer.sdp = written.sdp ?? '';
+      await pc.setLocalDescription(written);
+    }
     addLog("Local description (Answer) created and set.");
     const answerSdp = answer.sdp ?? '';
     if (refusesVideo(answerSdp)) {

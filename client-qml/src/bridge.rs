@@ -3793,21 +3793,72 @@ async fn handle_remote_track(
                         }
                     };
                     let mut pcm_output = vec![0.0f32; 1920 * 2];
+                    // Packets in order: a gap waits for the packet the host
+                    // sends again, and is concealed when it does not come
+                    // (audio_order.rs).
+                    let mut order = crate::audio_order::InOrder::default();
+                    // Samples per channel in a packet: what a lost one is
+                    // concealed with.
+                    let mut packet_samples = 480usize;
+                    let (mut sent_again, mut concealed) = (0u64, 0u64);
 
-                    while let Some(event) = track_clone.poll().await {
-                        let rtp_packet = match event {
-                            TrackRemoteEvent::OnRtpPacket(p) => p,
-                            TrackRemoteEvent::OnEnded => break,
-                            _ => continue,
+                    loop {
+                        // `Err`: the wait of a gap is over.
+                        let event = match order.deadline() {
+                            Some(deadline) => tokio::time::timeout_at(deadline.into(), track_clone.poll()).await,
+                            None => Ok(track_clone.poll().await),
                         };
-                        if let Ok(num_samples) = decoder.decode_float(&rtp_packet.payload, &mut pcm_output, false) {
-                            let stereo_samples = pcm_output[..num_samples * 2].to_vec();
-                            let _ = audio_tx.send(stereo_samples);
+                        let now = std::time::Instant::now();
+                        let ready = match event {
+                            Ok(Some(TrackRemoteEvent::OnRtpPacket(p))) => {
+                                let waiting = order.deadline().is_some();
+                                let ready = order.push(p.header.sequence_number, p.payload, now);
+                                if waiting && ready.len() > 1 {
+                                    sent_again += 1;
+                                }
+                                ready
+                            }
+                            Ok(Some(TrackRemoteEvent::OnEnded)) | Ok(None) => break,
+                            Ok(Some(_)) => continue,
+                            Err(_) => order.expire(now),
+                        };
+                        for next in ready {
+                            let decoded = match &next {
+                                crate::audio_order::Next::Packet(payload) => {
+                                    decoder.decode_float(payload, &mut pcm_output, false)
+                                }
+                                crate::audio_order::Next::Lost => {
+                                    concealed += 1;
+                                    if concealed.is_power_of_two() {
+                                        println!("Sound: {concealed} lost packet(s) concealed, {sent_again} gap(s) filled by a packet sent again");
+                                    }
+                                    decoder.decode_float(&[], &mut pcm_output[..packet_samples * 2], false)
+                                }
+                            };
+                            if let Ok(num_samples) = decoded {
+                                if matches!(next, crate::audio_order::Next::Packet(_)) && num_samples > 0 {
+                                    packet_samples = num_samples;
+                                }
+                                let stereo_samples = pcm_output[..num_samples * 2].to_vec();
+                                let _ = audio_tx.send(stereo_samples);
+                            }
                         }
                     }
+                } else {
+                    // No sound output on this computer: the track's packets
+                    // are still taken (and dropped). Left unread, its queue
+                    // fills and every packet after is an error in the log,
+                    // some hundred a second.
+                    println!("No sound output: the stream's sound is not played");
+                    while track_has_more(track_clone.poll().await.as_ref()) {}
                 }
             });
         }
+}
+
+/// False when a track is over: `event` is its end, or there is none.
+fn track_has_more(event: Option<&TrackRemoteEvent>) -> bool {
+    !matches!(event, None | Some(TrackRemoteEvent::OnEnded))
 }
 
 async fn setup_peer_connection(
@@ -3832,7 +3883,9 @@ async fn setup_peer_connection(
                 clock_rate: 48000,
                 channels: 2,
                 sdp_fmtp_line: "minptime=10;useinbandfec=1".to_string(),
-                rtcp_feedback: vec![],
+                // A lost sound packet is asked for again, as the picture's
+                // are (handle_remote_track puts it back in its place).
+                rtcp_feedback: vec![RTCPFeedback { typ: "nack".to_string(), parameter: "".to_string() }],
             },
             payload_type: 111,
         },
@@ -3976,6 +4029,10 @@ async fn setup_peer_connection(
                 RtpCodecKind::Video,
             );
         }
+        media_engine.register_feedback(
+            RTCPFeedback { typ: "nack".to_owned(), parameter: String::new() },
+            RtpCodecKind::Audio,
+        );
         registry = registry
             .with(Slot::NackResponder, NackResponderBuilder::new().build())
             .with(

@@ -4,6 +4,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use cxx_qt_lib::{QQmlApplicationEngine, QUrl};
 
 pub mod audio;
+pub mod audio_order;
 pub mod av1_rtp;
 pub mod bridge;
 pub mod chat;

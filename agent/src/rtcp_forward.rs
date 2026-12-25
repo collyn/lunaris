@@ -10,12 +10,15 @@
 //! the webrtc-rs `rtcp-processing` example), widened from "PLI and FIR" to
 //! everything the host acts on: PLI and FIR (key frame requests), NACK (only
 //! logged: the NACK responder has already answered it) and REMB (bitrate).
+//! A NACK for the sound stream is not handed on: nothing reads the sound
+//! track's events, so they filled its queue and every further one was logged
+//! as an error.
 //! Everything else (receiver reports, TWCC) is not the application's business
 //! and ends here, after the interceptors in front of this one have used it.
 //! Register it application-most (`Slot::from(14_000)`), so every other
 //! interceptor has seen the whole of the inbound RTCP first.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::Instant;
 
 use rtc::interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket};
@@ -32,18 +35,20 @@ use rtc::shared::error::Error;
 
 #[derive(Default)]
 pub struct RtcpForwarderInterceptor {
+    /// The SSRCs of the sound streams sent.
+    sound: HashSet<u32>,
     read_queue: VecDeque<TaggedPacket>,
     write_queue: VecDeque<TaggedPacket>,
 }
 
 /// Whether the application wants this RTCP packet.
 #[allow(clippy::borrowed_box)]
-fn wanted(packet: &Box<dyn rtcp::Packet>) -> bool {
+fn wanted(packet: &Box<dyn rtcp::Packet>, sound: &HashSet<u32>) -> bool {
     let p = packet.as_any();
-    p.is::<PictureLossIndication>()
-        || p.is::<FullIntraRequest>()
-        || p.is::<TransportLayerNack>()
-        || p.is::<ReceiverEstimatedMaximumBitrate>()
+    if let Some(nack) = p.downcast_ref::<TransportLayerNack>() {
+        return !sound.contains(&nack.media_ssrc);
+    }
+    p.is::<PictureLossIndication>() || p.is::<FullIntraRequest>() || p.is::<ReceiverEstimatedMaximumBitrate>()
 }
 
 impl Protocol<TaggedPacket, TaggedPacket, ()> for RtcpForwarderInterceptor {
@@ -56,7 +61,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for RtcpForwarderInterceptor {
     fn handle_read(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
         if let Packet::Rtcp(packets) = &msg.message.packet {
             let kept: Vec<Box<dyn rtcp::Packet>> =
-                packets.iter().filter(|packet| wanted(packet)).cloned().collect();
+                packets.iter().filter(|packet| wanted(packet, &self.sound)).cloned().collect();
             if kept.is_empty() {
                 return Ok(());
             }
@@ -82,8 +87,36 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for RtcpForwarderInterceptor {
 }
 
 impl Interceptor for RtcpForwarderInterceptor {
-    fn bind_local_stream(&mut self, _info: &StreamInfo) {}
-    fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_local_stream(&mut self, info: &StreamInfo) {
+        if info.mime_type.to_ascii_lowercase().starts_with("audio/") {
+            self.sound.insert(info.ssrc);
+        }
+    }
+    fn unbind_local_stream(&mut self, info: &StreamInfo) {
+        self.sound.remove(&info.ssrc);
+    }
     fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nack(media_ssrc: u32) -> Box<dyn rtcp::Packet> {
+        Box::new(TransportLayerNack { sender_ssrc: 1, media_ssrc, nacks: vec![] })
+    }
+
+    #[test]
+    fn a_nack_for_the_sound_is_not_handed_to_the_application() {
+        let mut forward = RtcpForwarderInterceptor::default();
+        forward.bind_local_stream(&StreamInfo { ssrc: 7, mime_type: "audio/opus".into(), ..Default::default() });
+        forward.bind_local_stream(&StreamInfo { ssrc: 9, mime_type: "video/H264".into(), ..Default::default() });
+        assert!(!wanted(&nack(7), &forward.sound));
+        assert!(wanted(&nack(9), &forward.sound));
+        let pli: Box<dyn rtcp::Packet> = Box::new(PictureLossIndication { sender_ssrc: 1, media_ssrc: 9 });
+        assert!(wanted(&pli, &forward.sound));
+        forward.unbind_local_stream(&StreamInfo { ssrc: 7, mime_type: "audio/opus".into(), ..Default::default() });
+        assert!(wanted(&nack(7), &forward.sound));
+    }
 }

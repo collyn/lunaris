@@ -820,7 +820,14 @@ pub async fn setup_bridge_session(
         clock_rate: 48000,
         channels: 2,
         sdp_fmtp_line: "minptime=10;useinbandfec=1".to_string(),
-        rtcp_feedback: vec![],
+        // A lost sound packet is sent again when the viewer asks (NACK), as
+        // the picture's are: the NACK responder keeps what it sent for every
+        // stream that offers this. A viewer that does not answer with it
+        // simply never asks.
+        rtcp_feedback: vec![RTCPFeedback {
+            typ: "nack".to_string(),
+            parameter: "".to_string(),
+        }],
     };
     api_media.register_codec(
         RTCRtpCodecParameters {
@@ -878,6 +885,12 @@ pub async fn setup_bridge_session(
             ),
         &mut api_media,
     )?;
+    // Test builds: sound packets lost on the way out (test_loss.rs).
+    #[cfg(feature = "test-loss")]
+    let registry = match crate::test_loss::AudioLossInterceptor::from_env(111) {
+        Some(loss) => registry.with(Slot::from(500), loss),
+        None => registry,
+    };
 
     let webrtc_ice_servers = if let Some(servers) = ice_servers {
         servers
