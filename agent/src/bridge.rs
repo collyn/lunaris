@@ -394,6 +394,11 @@ pub(crate) fn hardware_encoder_opens_blocking(
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    // An AMD Mac's video encoder hangs on H.265 (mac_gpu.rs).
+    #[cfg(target_os = "macos")]
+    if codec == lunaris_media::VideoCodec::H265 && !crate::mac_gpu::hevc_allowed() {
+        return false;
+    }
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = format!("{:?}-{}x{}", codec, width, height);
     if let Some(ok) = cache.lock().unwrap().get(&key) {
@@ -471,6 +476,14 @@ pub async fn setup_bridge_session(
     info!("Media library active: host cursor visible by default (toggle with Ctrl+Alt+Shift+N)");
     // A viewer through ID access: less than other sessions may do.
     let id_viewer = crate::id_access::is_id_client(&client_id);
+    // A Mac whose video engine hung since it started: a new capture there
+    // brought a WindowServer panic (mac_gpu.rs). Nothing starts until it restarts.
+    #[cfg(target_os = "macos")]
+    if source.is_none() {
+        if let Some(reason) = tokio::task::spawn_blocking(crate::mac_gpu::video_engine_hung).await.ok().flatten() {
+            return Err(anyhow::anyhow!(reason));
+        }
+    }
     // Do NOT hide host cursor by default — keeping cursor visible ensures:
     // 1. NvFBC captures cursor movement as new frames → maintains 60 FPS on static screens
     // 2. Desktop browser users can see their cursor in the stream

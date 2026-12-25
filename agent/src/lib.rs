@@ -63,6 +63,8 @@ mod viewers;
 mod virtual_display;
 mod host_audio;
 mod cover;
+#[cfg(target_os = "macos")]
+mod mac_gpu;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;

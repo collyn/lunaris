@@ -359,6 +359,15 @@ fn stop(p: &mut Pipeline) {
             if tokio::time::timeout(STOP_GRACE, run).await.is_err() {
                 warn!("The media pipeline did not stop within {:?}: aborting it", STOP_GRACE);
                 abort.abort();
+                // On a Mac it is the video encoder that does not return (a
+                // hung VCN, mac_gpu.rs): its thread keeps the encoder session,
+                // and the GPU resets every 10 s while it does. Only the end of
+                // the process lets it go; launchd starts the agent again.
+                #[cfg(target_os = "macos")]
+                {
+                    tracing::error!("A Mac's video encoder that does not stop: the agent ends so that it is let go (launchd starts it again)");
+                    std::process::exit(75);
+                }
             }
         }
     });
