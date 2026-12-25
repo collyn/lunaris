@@ -22,6 +22,7 @@ import { readStreamBar, saveStreamBar, type StreamBar } from '../streamBar';
 import { loadRefresh, streamFps } from '../streamPrefs';
 import { FPS_MATCH_DISPLAY, FPS_OPTIONS } from '../streamOptions';
 import { answerWithAudioNack } from '../audioNack';
+import { offerWithoutAvSync } from '../avSync';
 import { answerForAgent, fitH264Offer, h264Profiles, refusesVideo } from '../h264Offer';
 import { canFullscreen, exitFullscreen, exitPointerLock, lockPointer, requestFullscreen } from '../pageLocks';
 import { LockedPointer } from '../lockedPointer';
@@ -3032,9 +3033,10 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
 
     // Set remote SDP Offer
+    // The picture is not held back to keep in step with the sound (avSync.ts).
     await pc.setRemoteDescription(new RTCSessionDescription({
       type: 'offer',
-      sdp: fitted.sdp
+      sdp: offerWithoutAvSync(fitted.sdp)
     }));
     addLog("Remote description (Offer) set.");
 
