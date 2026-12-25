@@ -1,11 +1,14 @@
 [Desktop Entry]
 Type=Application
-Name=Lunaris Client
-Comment=The stream window of the computers of a Lunaris server
+Name=Lunaris
+GenericName=Remote desktop
+GenericName[vi]=Điều khiển máy tính từ xa
+Comment=Open the computers of a Lunaris server
+Comment[vi]=Mở các máy tính của một máy chủ Lunaris
+# "Lunaris" in the applications menu opens the list of computers (no
+# argument); a lunaris:// link of the server's web page opens its computer.
 Exec=lunaris-client %u
 Icon=lunaris-client
 Terminal=false
 Categories=Network;RemoteAccess;
 MimeType=x-scheme-handler/lunaris;
-# Opened by lunaris:// links of the server's web page only: not in menus.
-NoDisplay=true

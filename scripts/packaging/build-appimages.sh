@@ -102,7 +102,8 @@ if [[ -z "${SKIP_SMOKE:-}" && -z "${SKIP_CLEAN_SMOKE:-}" ]]; then
             # The one AppImage: its viewer here, its agent below.
             lunaris) f=$(basename "$(ls "$OUT_DIR"/Lunaris-[0-9]*-x86_64.AppImage | tail -1)"); args="lunaris://connect?smoke=1" ;;
             agent) f=$(basename "$(ls "$OUT_DIR"/Lunaris-Agent-*-x86_64.AppImage | tail -1)"); args="" ;;
-            # The client quits without a lunaris:// link: one it ignores keeps it up.
+            # Started with a lunaris:// link it ignores: the window is up, and
+            # nothing is asked of a server (without a link: the home window).
             *)     f="$v-x86_64.AppImage"; args="lunaris://connect?smoke=1" ;;
         esac
         "${ENGINE_CMD[@]}" run --rm -v "$HERE:/pkg:ro" -v "$OUT_DIR:/out:ro" "$CLEAN_IMAGE" bash -c '

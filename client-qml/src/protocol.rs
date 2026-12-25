@@ -57,23 +57,42 @@ fn installed_by_a_package(exe_path: &str, packaged_entry_exists: bool) -> bool {
     packaged_entry_exists && exe_path.starts_with("/usr/")
 }
 
-/// The user's own desktop entry for a program run from a folder. The name
-/// of the icon is the one the packages use, so a theme's icon is found too.
+/// What the user's own desktop entry starts: `(program, arguments before
+/// the link)`. An AppImage is started by its file (`$APPIMAGE`): the path of
+/// the program inside it is a mount that is gone once the app exits. One
+/// kept under a name of the agent's runs the agent when started without
+/// arguments (its AppRun, scripts/packaging/make-appimage.sh): `--client`
+/// says the app is meant.
 #[cfg(any(target_os = "linux", test))]
-fn desktop_entry(exe_path: &str) -> String {
+fn entry_program(exe_path: &str, appimage: Option<&str>) -> (String, &'static str) {
+    match appimage.filter(|p| !p.is_empty()) {
+        Some(file) => {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            (file.to_string(), if name.starts_with("lunaris-agent") { "--client " } else { "" })
+        }
+        None => (exe_path.to_string(), ""),
+    }
+}
+
+/// The user's own desktop entry for a program run from a folder: "Lunaris"
+/// in the applications menu (started without a link, the app shows the
+/// computers of a server) and the program of lunaris:// links. The name of
+/// the icon is the one the packages use, so a theme's icon is found too.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry(program: &str, arguments: &str) -> String {
     format!(
         r#"[Desktop Entry]
 Type=Application
-Name=Lunaris Client
-Comment=Connect to computers running the Lunaris agent
-Exec={} %u
+Name=Lunaris
+Comment=Open the computers of a Lunaris server
+Exec={} {}%u
 Icon=lunaris-client
 Terminal=false
 MimeType=x-scheme-handler/lunaris;
 Categories=Network;RemoteAccess;
-NoDisplay=true
 "#,
-        desktop_exec_quote(exe_path)
+        desktop_exec_quote(program),
+        arguments
     )
 }
 
@@ -114,7 +133,13 @@ fn register_linux(exe_path: &str) -> Result<(), anyhow::Error> {
             }
             let _ = std::fs::write(&icon_file, APP_ICON);
         }
-        std::fs::write(&dest_file, desktop_entry(exe_path))?;
+        // $APPIMAGE counts only for the program inside that AppImage (not
+        // for a build started from a shell that an AppImage opened).
+        let appimage = std::env::var("APPIMAGE").ok().filter(|_| {
+            std::env::var("APPDIR").is_ok_and(|dir| !dir.is_empty() && std::path::Path::new(exe_path).starts_with(dir))
+        });
+        let (program, arguments) = entry_program(exe_path, appimage.as_deref());
+        std::fs::write(&dest_file, desktop_entry(&program, arguments))?;
         info!("Registered desktop entry at {:?}", dest_file);
     }
 
@@ -185,16 +210,34 @@ fn register_windows(exe_path: &str) -> Result<(), anyhow::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{desktop_entry, desktop_exec_quote, installed_by_a_package};
+    use super::{desktop_entry, desktop_exec_quote, entry_program, installed_by_a_package};
 
     #[test]
     fn a_program_run_from_a_folder_gets_an_entry_with_the_icon() {
-        let entry = desktop_entry("/home/a b/lunaris/client-desktop");
+        let entry = desktop_entry("/home/a b/lunaris/client-desktop", "");
         assert!(entry.contains("\nIcon=lunaris-client\n"));
         assert!(entry.contains("\nExec=\"/home/a b/lunaris/client-desktop\" %u\n"));
         assert!(entry.contains("\nMimeType=x-scheme-handler/lunaris;\n"));
-        // Opened by links only: not in the menus.
-        assert!(entry.contains("\nNoDisplay=true\n"));
+        // In the applications menu as "Lunaris": started there it shows the
+        // computers of a server.
+        assert!(entry.contains("\nName=Lunaris\n"));
+        assert!(!entry.contains("NoDisplay"));
+    }
+
+    #[test]
+    fn an_appimage_is_started_by_its_file() {
+        let inside = "/tmp/.mount_LunarAbCd/usr/bin/lunaris-client";
+        assert_eq!(entry_program(inside, None), (inside.to_string(), ""));
+        assert_eq!(entry_program(inside, Some("")), (inside.to_string(), ""));
+        assert_eq!(
+            entry_program(inside, Some("/home/a/Apps/Lunaris-0.12.0-x86_64.AppImage")),
+            ("/home/a/Apps/Lunaris-0.12.0-x86_64.AppImage".to_string(), "")
+        );
+        // Under a name of the agent's, no arguments would start the agent.
+        let (program, arguments) = entry_program(inside, Some("/opt/lunaris-agent/lunaris-agent.AppImage"));
+        assert_eq!(arguments, "--client ");
+        assert!(desktop_entry(&program, arguments)
+            .contains("\nExec=\"/opt/lunaris-agent/lunaris-agent.AppImage\" --client %u\n"));
     }
 
     #[test]

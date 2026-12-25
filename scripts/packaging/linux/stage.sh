@@ -4,7 +4,7 @@
 #
 # Usage: stage.sh agent|client|approval-helper <built binary> <destdir> [<ffmpeg prefix with share/licenses>]
 #   agent            lunaris-agent: the command-line agent and its services (no GUI)
-#   client           lunaris-client: the stream window
+#   client           lunaris-client: the app (the computers of a server, their stream windows)
 #   approval-helper  lunaris-approval-helper: the optional tray that accepts connections
 set -euo pipefail
 
@@ -45,7 +45,8 @@ case "$KIND" in
         done
         ;;
     client)
-        # The stream window only: no uinput access (that is the agent's).
+        # The app: "Lunaris" in the applications menu, and what lunaris://
+        # links open. No uinput access (that is the agent's).
         install -Dm644 "$HERE/$NAME.desktop" "$DEST/usr/share/applications/$NAME.desktop"
         install -Dm644 "$ROOT/client-qml/qml/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/$NAME.png"
         ;;

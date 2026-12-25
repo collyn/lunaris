@@ -50,6 +50,20 @@ pub extern "C" fn lunaris_helper_restart() {
     crate::pending::restart_agent();
 }
 
+/// Whether the Lunaris app (the viewer) is installed with this helper: the
+/// tray offers "Computers…" then.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_app_available() -> bool {
+    crate::launch::find().is_some()
+}
+
+/// The tray's "Computers…": starts the Lunaris app without a link (its home
+/// window; one that runs comes forward). False when it did not start.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_app_open() -> bool {
+    crate::launch::open()
+}
+
 /// Whether the chat can be written in now (the tray offers its window).
 #[no_mangle]
 pub extern "C" fn lunaris_helper_chat_available() -> bool {

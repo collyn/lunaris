@@ -77,6 +77,8 @@ std::size_t lunaris_helper_web_url(unsigned char *buf, std::size_t len);
 void lunaris_helper_restart();
 int lunaris_helper_joined();
 bool lunaris_helper_join_wanted();
+bool lunaris_helper_app_available();
+bool lunaris_helper_app_open();
 bool lunaris_helper_chat_available();
 char *lunaris_helper_chat_take();
 void lunaris_helper_string_free(char *s);
@@ -1039,6 +1041,10 @@ void create_tray() {
     QAction *join = menu->addAction(text("Manage Lunaris Agent…", "Quản lý Lunaris Agent…"));
     QAction *chat = menu->addAction(text("Chat with the people watching this computer", "Trò chuyện với người đang xem máy này"));
     QAction *open = menu->addAction(text("Open the Lunaris web page", "Mở trang web Lunaris"));
+    // The Lunaris app (the viewer installed with this helper): the computers
+    // of a server, opened from here without the web page.
+    QAction *computers = menu->addAction(text("Computers…", "Máy tính…"));
+    computers->setVisible(lunaris_helper_app_available());
     QAction *restart = menu->addAction(text("Restart the agent", "Khởi động lại agent"));
 #ifdef Q_OS_MACOS
     // "Exit" closes this icon only: the agent is kept running by launchd and
@@ -1075,6 +1081,11 @@ void create_tray() {
             QDesktopServices::openUrl(QUrl(url));
     });
     QObject::connect(chat, &QAction::triggered, [] { show_chat_window(true); });
+    QObject::connect(computers, &QAction::triggered, [] {
+        if (!lunaris_helper_app_open())
+            tray_show_message(QStringLiteral("Lunaris"),
+                              text("The Lunaris app could not be started", "Không mở được ứng dụng Lunaris"), 6000);
+    });
     QObject::connect(join, &QAction::triggered, [] { show_manage_window(); });
     QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });

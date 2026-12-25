@@ -143,6 +143,28 @@ Var ServiceExisted
 Var HelperChosen
 Var ShareChosen
 
+; ---- Start menu shortcuts ------------------------------------------------------
+; The shortcuts are every user's (the all-users Start menu): to 0.11 they
+; were only in the Start menu of the account that ran the installer, which
+; is an administrator's when a standard user installs, and SYSTEM's when the
+; agent updates itself. The shell context is "all" only around the shortcut
+; commands: $APPDATA and $DESKTOP elsewhere in this script mean this user's.
+;
+; OldUserShortcuts removes those earlier per-user shortcuts (and only them:
+; the three links this installer made, and their folder when it is then
+; empty): this account's, and every other person's of this computer, so that
+; nobody keeps a second or a dead one. Used by the installer and the
+; uninstaller, in the "current" context.
+!macro OldUserShortcuts
+  SetShellVarContext current
+  Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
+  Delete "$SMPROGRAMS\${APP}\${TITLE}.lnk"
+  Delete "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk"
+  RMDir "$SMPROGRAMS\${APP}"
+  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$n = $\'${APP}$\'; Get-CimInstance Win32_UserProfile | Where-Object { -not $$_.Special } | ForEach-Object { $$d = Join-Path (Join-Path $$_.LocalPath $\'AppData\Roaming\Microsoft\Windows\Start Menu\Programs$\') $$n; foreach ($$l in @($$n, $\'${TITLE}$\', ($\'Uninstall $\' + $$n))) { Remove-Item -LiteralPath (Join-Path $$d ($$l + $\'.lnk$\')) -Force -ErrorAction SilentlyContinue }; if ((Test-Path -LiteralPath $$d -PathType Container) -and -not (Get-ChildItem -LiteralPath $$d -Force)) { Remove-Item -LiteralPath $$d -Force -ErrorAction SilentlyContinue } }"'
+  Pop $0
+!macroend
+
 ; ---- Safe install / uninstall -------------------------------------------------
 ; The uninstaller removes only what the installer put there (install.log), never a
 ; whole folder, so a mistaken install folder cannot lose the user's own files.
@@ -292,20 +314,27 @@ Section "-Files"
 
   ; The agent window is gone: its shortcuts and its "Start at login" entry
   ; (HKCU Run `--minimized`, this user's) of earlier versions go too.
-  Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgent"
+  ; The per-user Start menu shortcuts of earlier versions go; the shortcuts
+  ; are every user's now (see OldUserShortcuts).
+  !insertmacro OldUserShortcuts
+  SetShellVarContext all
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
+  ; Set again by the viewer and the helper components when they are chosen.
+  Delete "$SMPROGRAMS\${APP}\${TITLE}.lnk"
+  Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
+  SetShellVarContext current
   ; Set again by the helper component when it is chosen.
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"
   ; Set again by the sharing component when it is chosen.
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 SectionEnd
 
-; The viewer (lunaris-client.exe, Qt): the window of a remote computer that
-; the server's web page opens with a lunaris:// link. It has no shortcut: it
-; opens from the links (as the "Lunaris Client" of earlier versions).
+; The viewer (lunaris-client.exe, Qt): "Lunaris" in the Start menu opens the
+; computers of a server; a lunaris:// link of the server's web page opens its
+; computer.
 Section "Viewer (open computers from the server's web page)" SecViewer
   ; The "Lunaris Client" of earlier versions goes (its own uninstaller,
   ; silent and in place; the files it does not know of stay).
@@ -335,6 +364,11 @@ Section "Viewer (open computers from the server's web page)" SecViewer
   WriteRegStr HKLM "Software\Classes\lunaris\shell\open\command" "" '"$INSTDIR\${CLIENT}" "%1"'
   WriteRegStr HKCU "Software\Classes\lunaris" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\lunaris\shell\open\command" "" '"$INSTDIR\${CLIENT}" "%1"'
+  ; "Lunaris" in the Start menu: the app, started without a link (removed
+  ; with the other shortcuts on uninstall).
+  SetShellVarContext all
+  CreateShortcut "$SMPROGRAMS\${APP}\${TITLE}.lnk" "$INSTDIR\${CLIENT}"
+  SetShellVarContext current
 SectionEnd
 
 ; Sharing this computer: the LunarisAgentService service runs the agent
@@ -370,7 +404,9 @@ Section "Approval helper (accept connections on this screen)" SecHelper
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval" '"$INSTDIR\lunaris-approval-helper.exe"'
   ; "Lunaris Agent" in the Start menu: the window that takes the server's
   ; join code (removed with the other shortcuts on uninstall).
+  SetShellVarContext all
   CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\lunaris-approval-helper.exe" "--join"
+  SetShellVarContext current
 SectionEnd
 
 ; The game mouse's driver: usbip-win2 (BSD-2-Clause, Vadym Hrynchyshyn,
@@ -618,9 +654,14 @@ Section "Uninstall"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 
+  ; The Start menu shortcuts: every user's, and the per-user ones an earlier
+  ; version left (see OldUserShortcuts).
+  SetShellVarContext all
   Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
+  Delete "$SMPROGRAMS\${APP}\${TITLE}.lnk"
   Delete "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk"
   RMDir "$SMPROGRAMS\${APP}"
+  !insertmacro OldUserShortcuts
   Delete "$DESKTOP\${APP}.lnk"
 
   DeleteRegKey HKLM "${UNINST}"

@@ -20,6 +20,7 @@
 
 mod bridge;
 mod helper;
+mod launch;
 mod pending;
 mod permissions;
 mod tray;

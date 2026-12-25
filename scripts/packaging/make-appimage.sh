@@ -46,8 +46,9 @@ case "$VARIANT" in
         COMMENT="The stream window of the computers of a Lunaris server"
         QML_DIR="$ROOT/client-qml/qml" EXEC=$VARIANT MIME="MimeType=x-scheme-handler/lunaris;" CONFIG_DIR="" QT=1
         ICON_SRC="$ROOT/client-desktop/icons/128x128.png" ICON_SIZE=128
-        # The client opens only for a lunaris:// link (it quits without one):
-        # a link it ignores keeps its window up for the start-up check.
+        # The start-up check gives it a lunaris:// link it ignores: its window
+        # is up, and nothing is asked of a server (without a link it shows
+        # its home window).
         OUTFILE="$OUT/${VARIANT}-x86_64.AppImage" SMOKE_ARGS=("lunaris://connect?smoke=1")
         ;;
     *) echo "usage: $0 <lunaris|agent|client-desktop> <binary> <output-dir> [client binary]" >&2; exit 2 ;;
@@ -69,6 +70,9 @@ else
 fi
 install -Dm644 "$ICON_SRC" "$USR/share/icons/hicolor/${ICON_SIZE}x${ICON_SIZE}/apps/$ICON_NAME.png"
 install -d "$USR/share/applications"
+# With the viewer: an entry of the applications menu (it opens the list of
+# computers; where a tool adds AppImages to the menu), and of lunaris:// links.
+# The agent alone is a command-line program: not in the menus.
 cat > "$USR/share/applications/$NAME.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -77,7 +81,7 @@ Comment=$COMMENT
 Exec=$EXEC $([[ $QT == 1 ]] && echo %u)
 Icon=$ICON_NAME
 Terminal=$([[ $QT == 1 ]] && echo false || echo true)
-NoDisplay=true
+NoDisplay=$([[ $QT == 1 ]] && echo false || echo true)
 Categories=Network;RemoteAccess;
 $MIME
 DESKTOP
