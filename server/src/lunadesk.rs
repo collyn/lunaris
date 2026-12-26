@@ -85,6 +85,10 @@ fn set_relay(relay: Option<Relay>) {
     *RELAY.lock().unwrap_or_else(|e| e.into_inner()) = relay;
 }
 
+/// Addresses kept from the service: up to three relays, each over UDP, TCP
+/// and TLS (the UDP ones come first).
+const MAX_RELAY_URLS: usize = 9;
+
 /// The `relay` object of the service's answers; None when there is no relay
 /// or the answer is not what a relay looks like.
 fn relay_from(value: &Value) -> Option<Relay> {
@@ -94,7 +98,7 @@ fn relay_from(value: &Value) -> Option<Relay> {
         .filter_map(|u| u.as_str())
         .filter(|u| (u.starts_with("turn:") || u.starts_with("turns:")) && u.len() <= 200 && !u.contains(char::is_whitespace))
         .map(str::to_string)
-        .take(4)
+        .take(MAX_RELAY_URLS)
         .collect();
     let plain = |field: &str| value[field].as_str().filter(|v| !v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).map(str::to_string);
     let (user, key) = (plain("user")?, plain("key")?);
@@ -967,6 +971,12 @@ mod tests {
         assert_eq!(entry.credential.as_ref().unwrap().len(), 28);
         assert_ne!(entry.credential, relay_entry(&relay, 1_800_000_000, "other").credential);
 
+        // Over TCP and TLS too, for viewers whose network lets no UDP out.
+        let streams = relay_from(&json!({ "urls": ["turn:a:3478?transport=udp", "turn:b:3478?transport=udp", "turn:c:3478?transport=udp",
+            "turn:a:3478?transport=tcp", "turns:a:443?transport=tcp", "turns:b:443?transport=tcp", "turns:c:443?transport=tcp",
+            "turn:b:3478?transport=tcp", "turn:c:3478?transport=tcp", "turn:d:3478"], "user": "ws.1", "key": "k" })).unwrap();
+        assert_eq!(streams.urls.len(), 9);
+        assert!(streams.urls.contains(&"turns:a:443?transport=tcp".to_string()));
         assert!(relay_from(&Value::Null).is_none());
         assert!(relay_from(&json!({ "urls": [], "user": "ws.1", "key": "k" })).is_none());
         assert!(relay_from(&json!({ "urls": ["turn:r:3478"], "user": "ws 1", "key": "k" })).is_none());

@@ -356,7 +356,9 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
                         }
                     }
                     SignalingMessage::Sdp { sdp, ice_servers, .. } if sdp.ty == RtcSdpType::Offer => {
-                        let servers = ice_servers.unwrap_or_default().into_iter().map(|s| RTCIceServer {
+                        // The relay over TLS where UDP to it is blocked (turn-stream).
+                        let (servers, relay_bridge) = turn_stream::prepare(ice_servers.unwrap_or_default()).await;
+                        let servers = servers.into_iter().map(|s| RTCIceServer {
                             urls: s.urls, username: s.username.unwrap_or_default(), credential: s.credential.unwrap_or_default(),
                         }).collect::<Vec<_>>();
                         let handler = Arc::new(FilesHandler { ice_out: out_tx.clone(), target: host_id.clone(), ready: ready_tx.clone() });
@@ -369,6 +371,9 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
                             .build()
                             .await
                             .map_err(|e| e.to_string())?);
+                        if let Some(bridge) = relay_bridge {
+                            bridge.keep_while(&p);
+                        }
                         p.set_remote_description(RTCSessionDescription::offer(sdp.sdp).map_err(|e| e.to_string())?).await.map_err(|e| e.to_string())?;
                         let answer = p.create_answer(None).await.map_err(|e| e.to_string())?;
                         p.set_local_description(answer.clone()).await.map_err(|e| e.to_string())?;

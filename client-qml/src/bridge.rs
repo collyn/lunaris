@@ -4146,7 +4146,12 @@ async fn setup_peer_connection(
     // reach `TrackRemote::poll` as `OnRtpPacket`; repair packets never do.
     registry = registry.with(Slot::FecDecoder, FlexFec03ReceiveBuilder::new().build());
 
+    // The relay over TLS where UDP to it is blocked (turn-stream); kept as
+    // long as the peer connection below.
+    let mut relay_bridge = None;
     let webrtc_ice_servers = if let Some(servers) = ice_servers {
+        let (servers, bridge) = turn_stream::prepare(servers).await;
+        relay_bridge = bridge;
         servers
             .into_iter()
             .map(|s| RTCIceServer {
@@ -4213,6 +4218,9 @@ async fn setup_peer_connection(
             .build()
             .await?,
     );
+    if let Some(bridge) = relay_bridge {
+        bridge.keep_while(&peer_connection);
+    }
 
     Ok((peer_connection, state))
 }

@@ -264,6 +264,14 @@ pub(crate) async fn peer(
             rtc::ice::network_type::NetworkType::Tcp4,
         ])
         .build();
+    // The relay over TLS where UDP to it is blocked (turn-stream).
+    let (servers, relay_bridge) = match servers {
+        Some(list) => {
+            let (list, bridge) = turn_stream::prepare(list).await;
+            (Some(list), bridge)
+        }
+        None => (None, None),
+    };
     let pc: Arc<dyn PeerConnection> = Arc::new(
         PeerConnectionBuilder::new()
             .with_setting_engine(settings)
@@ -275,6 +283,9 @@ pub(crate) async fn peer(
             .build()
             .await?,
     );
+    if let Some(bridge) = relay_bridge {
+        bridge.keep_while(&pc);
+    }
     Ok(pc)
 }
 

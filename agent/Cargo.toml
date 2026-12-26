@@ -20,6 +20,8 @@ test-loss = []
 # The approval helper's local channel (approval.rs).
 approval-channel = { path = "../approval-channel" }
 common = { path = "../common" }
+# TURN over TLS 443 for webrtc-rs (which reaches TURN over UDP only).
+turn-stream = { path = "../turn-stream" }
 # id_access.rs: IDs, passwords, the v3 handshake and the records of ID
 # access (the same crate the browser runs as WASM). zxcvbn: how strong a
 # chosen ID password is (with its own lists of common passwords).

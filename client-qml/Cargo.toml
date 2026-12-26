@@ -10,6 +10,8 @@ path = "src/lib.rs"
 
 [dependencies]
 common = { path = "../common" }
+# TURN over TLS 443 for webrtc-rs (which reaches TURN over UDP only).
+turn-stream = { path = "../turn-stream" }
 # The direct connection to an agent (agent::direct) and the key positions
 # of the scan codes sent (agent::connector::sunshine::keymap).
 agent = { path = "../agent" }

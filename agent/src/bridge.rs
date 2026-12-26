@@ -905,7 +905,12 @@ pub async fn setup_bridge_session(
         None => registry,
     };
 
+    // The relay over TLS where UDP to it is blocked (turn-stream); kept as
+    // long as the peer connection below.
+    let mut relay_bridge = None;
     let webrtc_ice_servers = if let Some(servers) = ice_servers {
+        let (servers, bridge) = turn_stream::prepare(servers).await;
+        relay_bridge = bridge;
         servers
             .into_iter()
             .map(|s| RTCIceServer {
@@ -949,6 +954,9 @@ pub async fn setup_bridge_session(
             .build()
             .await?,
     );
+    if let Some(bridge) = relay_bridge {
+        bridge.keep_while(&peer_connection);
+    }
 
     info!(
         "Configured WebRTC video track codec: {} (requested={}, Mime: {}, PT: {}, host_h265={}, host_av1={})",
