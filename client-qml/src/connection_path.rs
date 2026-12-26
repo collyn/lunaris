@@ -1,6 +1,6 @@
 //! How the stream travels, for the statistics' "Network" row: the same
 //! names as the web client's (web/src/iceServers.ts `connectionPath`,
-//! StreamPlayer.tsx): "Relay (<TURN host>)", "LAN", "Tailscale",
+//! StreamPlayer.tsx): "Relay (<TURN host>)", "LAN", "VPN",
 //! "Internet (STUN)" or "Internet (direct)".
 
 use rtc::statistics::stats::ice_candidate_pair::{RTCIceCandidatePairStats, RTCStatsIceCandidatePairState};
@@ -64,13 +64,14 @@ pub struct PathEnd<'a> {
 pub enum Network {
     Local,
     Lan,
-    Tailscale,
+    Vpn,
     Internet,
 }
 
 /// LAN: private IPv4 (10/8, 172.16/12, 192.168/16), link-local, IPv6 ULA
-/// and link-local, mDNS names. Tailscale: 100.64.0.0/10 and
-/// fd7a:115c:a1e0::/48 (web/src/iceServers.ts `addressNetwork`).
+/// and link-local, mDNS names. VPN: 100.64.0.0/10 and fd7a:115c:a1e0::/48,
+/// Tailscale's ranges; other VPNs on private addresses read as LAN
+/// (web/src/iceServers.ts `addressNetwork`).
 pub fn address_network(address: &str) -> Network {
     let ip = address.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     if let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() {
@@ -78,7 +79,7 @@ pub fn address_network(address: &str) -> Network {
         return if a == 127 {
             Network::Local
         } else if a == 100 && (64..=127).contains(&b) {
-            Network::Tailscale
+            Network::Vpn
         } else if a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168) || (a == 169 && b == 254) {
             Network::Lan
         } else {
@@ -89,7 +90,7 @@ pub fn address_network(address: &str) -> Network {
         return Network::Local;
     }
     if ip.starts_with("fd7a:115c:a1e0:") {
-        return Network::Tailscale;
+        return Network::Vpn;
     }
     let b = ip.as_bytes();
     let ula = b.len() > 4 && b[0] == b'f' && (b[1] == b'c' || b[1] == b'd') && b[4] == b':';
@@ -101,7 +102,7 @@ pub fn address_network(address: &str) -> Network {
 }
 
 /// The row's text: through a relay (which one, when this side allocated
-/// it), else over the LAN, Tailscale or the internet, judged by the other
+/// it), else over the LAN, a VPN or the internet, judged by the other
 /// end's address.
 pub fn label(local: &PathEnd, remote: &PathEnd) -> String {
     if local.kind == "relay" || remote.kind == "relay" {
@@ -115,7 +116,7 @@ pub fn label(local: &PathEnd, remote: &PathEnd) -> String {
     }
     match address_network(remote.address) {
         Network::Local | Network::Lan => "LAN".to_string(),
-        Network::Tailscale => "Tailscale".to_string(),
+        Network::Vpn => "VPN".to_string(),
         Network::Internet if local.kind == "srflx" || remote.kind == "srflx" => "Internet (STUN)".to_string(),
         Network::Internet => "Internet (direct)".to_string(),
     }
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn direct_paths_are_named_by_the_other_end() {
         assert_eq!(label(&end("host", "192.168.1.2", ""), &end("host", "192.168.1.9", "")), "LAN");
-        assert_eq!(label(&end("host", "100.101.1.2", ""), &end("host", "100.80.3.4", "")), "Tailscale");
+        assert_eq!(label(&end("host", "100.101.1.2", ""), &end("host", "100.80.3.4", "")), "VPN");
         assert_eq!(label(&end("srflx", "198.51.100.1", ""), &end("srflx", "203.0.113.7", "")), "Internet (STUN)");
         assert_eq!(label(&end("host", "198.51.100.1", ""), &end("host", "203.0.113.7", "")), "Internet (direct)");
         assert_eq!(label(&end("host", "fe80::1", ""), &end("host", "abcd.local", "")), "LAN");
@@ -160,7 +161,7 @@ mod tests {
         assert_eq!(address_network("172.16.0.1"), Network::Lan);
         assert_eq!(address_network("172.32.0.1"), Network::Internet);
         assert_eq!(address_network("100.63.0.1"), Network::Internet);
-        assert_eq!(address_network("[fd7a:115c:a1e0::1]"), Network::Tailscale);
+        assert_eq!(address_network("[fd7a:115c:a1e0::1]"), Network::Vpn);
         assert_eq!(address_network("fd12:3456::1"), Network::Lan);
         assert_eq!(address_network("2001:db8::1"), Network::Internet);
     }

@@ -1386,9 +1386,9 @@ ApplicationWindow {
 
         readonly property color good: "#4ade80"
         readonly property color warn: "#fb923c"
-        // As the web client: LAN, Tailscale (green), the internet (yellow),
+        // As the web client: LAN, VPN (green), the internet (yellow),
         // a relay (orange).
-        readonly property color netColor: /^(LAN|Tailscale|Direct)$/.test(window.connectionType) ? good
+        readonly property color netColor: /^(LAN|VPN|Direct)$/.test(window.connectionType) ? good
             : window.connectionType.indexOf("Relay") === 0 ? warn : "#facc15"
         // Rows: [label, value, colour ("" = normal), shown]
         // Ping: to the agent and back, plus from the agent to the computer

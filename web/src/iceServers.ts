@@ -54,19 +54,19 @@ export const sortEntries = (entries: IceServerEntry[]): IceServerEntry[] => {
 
 /** Which way the picture may travel (Stream settings → Network, and the
  *  session menu), a setting of this browser:
- *  - auto: the best path WebRTC finds (LAN or Tailscale first, then the
+ *  - auto: the best path WebRTC finds (LAN or a VPN first, then the
  *    internet, then a relay);
- *  - lan: only addresses of the LAN or Tailscale; no STUN/TURN (nothing
+ *  - lan: only addresses of the LAN or a VPN; no STUN/TURN (nothing
  *    goes through the internet; from elsewhere it does not connect);
- *  - direct: straight between the two computers (LAN, Tailscale or the
+ *  - direct: straight between the two computers (LAN, a VPN or the
  *    internet through STUN), never through a relay;
  *  - relay: only through a TURN relay (also a test that one works). */
 export type ConnectionPath = 'auto' | 'lan' | 'direct' | 'relay';
 
 export const CONNECTION_PATHS: { value: ConnectionPath; label: string; hint: string }[] = [
-  { value: 'auto', label: 'Automatic', hint: 'The best path: LAN or Tailscale first, then the internet, then a relay.' },
-  { value: 'lan', label: 'LAN / Tailscale only', hint: 'Only on the same network or over Tailscale; never through the internet. From elsewhere it does not connect.' },
-  { value: 'direct', label: 'Direct only', hint: 'Straight between the two computers (LAN, Tailscale or the internet), never through a relay.' },
+  { value: 'auto', label: 'Automatic', hint: 'The best path: LAN or a VPN first, then the internet, then a relay.' },
+  { value: 'lan', label: 'LAN / VPN only', hint: 'Only on the same network or over a VPN; never through the internet. From elsewhere it does not connect.' },
+  { value: 'direct', label: 'Direct only', hint: 'Straight between the two computers (LAN, a VPN or the internet), never through a relay.' },
   { value: 'relay', label: 'Relay only', hint: 'Always through a TURN relay: when a direct path is blocked, or to test a relay.' },
 ];
 
@@ -100,7 +100,7 @@ export const pathRtcConfig = (path: ConnectionPath, servers: HandedServer[] | nu
   const all = peerIceServers(servers);
   const urlsOf = (s: RTCIceServer) => (Array.isArray(s.urls) ? s.urls : [s.urls]);
   switch (path) {
-    // Only this computer's own addresses (LAN, Tailscale): no server asked.
+    // Only this computer's own addresses (LAN, VPN): no server asked.
     case 'lan':
       return { iceServers: [], iceTransportPolicy: 'all' };
     // STUN only: no relay addresses.
@@ -130,7 +130,7 @@ export const acceptRemoteCandidate = (path: ConnectionPath, line: string): boole
   const { type, address } = candidateFacts(line);
   if (path === 'lan') {
     const net = addressNetwork(address ?? '');
-    return type !== 'relay' && (net === 'lan' || net === 'tailscale' || net === 'local');
+    return type !== 'relay' && (net === 'lan' || net === 'vpn' || net === 'local');
   }
   if (path === 'direct') return type !== 'relay';
   return true;
@@ -158,7 +158,7 @@ export const peerIceServers = (
     : DEFAULT_STUN.map((s) => ({ urls: s.urls }));
 
 /** Which network an address is on, as far as the path of a stream goes. */
-export type AddressNetwork = 'local' | 'lan' | 'tailscale' | 'internet';
+export type AddressNetwork = 'local' | 'lan' | 'vpn' | 'internet';
 
 const ipv4 = (ip: string): number[] | null => {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
@@ -168,20 +168,20 @@ const ipv4 = (ip: string): number[] | null => {
 };
 
 /** LAN: private IPv4 (10/8, 172.16/12, 192.168/16), link-local, IPv6 ULA
- *  and link-local. Tailscale: 100.64.0.0/10 (CGNAT, Tailscale's range) and
- *  fd7a:115c:a1e0::/48. */
+ *  and link-local. VPN: 100.64.0.0/10 (CGNAT, Tailscale's range) and
+ *  fd7a:115c:a1e0::/48; other VPNs on private addresses read as LAN. */
 export const addressNetwork = (address: string): AddressNetwork => {
   const ip = address.trim().replace(/^\[|\]$/g, '').toLowerCase();
   const v4 = ipv4(ip);
   if (v4) {
     const [a, b] = v4;
     if (a === 127) return 'local';
-    if (a === 100 && b >= 64 && b <= 127) return 'tailscale';
+    if (a === 100 && b >= 64 && b <= 127) return 'vpn';
     if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) return 'lan';
     return 'internet';
   }
   if (ip === '::1') return 'local';
-  if (ip.startsWith('fd7a:115c:a1e0:')) return 'tailscale';
+  if (ip.startsWith('fd7a:115c:a1e0:')) return 'vpn';
   if (/^f[cd][0-9a-f]{2}:/.test(ip) || /^fe[89ab][0-9a-f]:/.test(ip)) return 'lan';
   // mDNS names (a browser hides its own addresses) are on the local network.
   if (ip.endsWith('.local')) return 'lan';
@@ -195,10 +195,10 @@ export interface PathEnd {
   url?: string | null;
 }
 
-export type PathKind = 'lan' | 'tailscale' | 'internet' | 'relay';
+export type PathKind = 'lan' | 'vpn' | 'internet' | 'relay';
 
 /** How the stream travels: through a relay (which one, when this end
- *  allocated it), else straight over the LAN, Tailscale or the internet,
+ *  allocated it), else straight over the LAN, a VPN or the internet,
  *  judged by the other end's address. */
 export const connectionPath = (local: PathEnd, remote: PathEnd): { kind: PathKind; via?: string; stun?: boolean } => {
   if (local.candidateType === 'relay' || remote.candidateType === 'relay') {

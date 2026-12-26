@@ -123,7 +123,7 @@ const ms = (v: number) => `${v < 9.95 ? v.toFixed(1) : v.toFixed(0)} ms`;
 const pathWords = (path: NonNullable<CheckResult['path']>): string => {
   const how = {
     lan: t('Directly, over the local network'),
-    tailscale: t('Directly, over Tailscale'),
+    vpn: t('Directly, over a VPN'),
     internet: path.stun ? t('Directly over the internet (through the routers, found with STUN)') : t('Directly over the internet'),
     relay: path.via ? t('Through the relay server %1 (TURN)', path.via) : t('Through a relay server (TURN)'),
   }[path.kind];
@@ -145,7 +145,7 @@ export function describeCheck(r: CheckResult): { verdict: Verdict; summary: stri
     return { label: t('Video in this browser'), text, level: 'info' };
   };
   if (r.pathSetting !== 'auto') {
-    const setting = { lan: t('LAN / Tailscale only'), direct: t('Direct only'), relay: t('Relay only') }[r.pathSetting];
+    const setting = { lan: t('LAN / VPN only'), direct: t('Direct only'), relay: t('Relay only') }[r.pathSetting];
     lines.push({ label: t('Path chosen on this device'), text: setting, level: 'info' });
   }
 

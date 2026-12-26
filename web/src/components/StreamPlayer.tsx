@@ -2334,7 +2334,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         let connectionType = 'Direct';
 
         // The pair in use (Chrome names it on the transport, Firefox marks it):
-        // LAN, Tailscale, the internet, or a relay (iceServers.ts).
+        // LAN, a VPN, the internet, or a relay (iceServers.ts).
         const usedPair = selectedCandidatePair(statsReport.values());
         if (usedPair) {
           const localCandidate = statsReport.get(usedPair.localCandidateId);
@@ -2343,7 +2343,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             const path = connectionPath(localCandidate, remoteCandidate);
             connectionType = path.kind === 'relay'
               ? (path.via ? `Relay (${path.via})` : 'Relay')
-              : path.kind === 'lan' ? 'LAN' : path.kind === 'tailscale' ? 'Tailscale' : path.stun ? 'Internet (STUN)' : 'Internet (direct)';
+              : path.kind === 'lan' ? 'LAN' : path.kind === 'vpn' ? 'VPN' : path.stun ? 'Internet (STUN)' : 'Internet (direct)';
           }
         }
 
@@ -5860,7 +5860,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <div>Encode <span className="stat-value">{encodeStatText(activeEncoderStatus.encoder, activeEncoderStatus.hwType, activeEncoderStatus.gpuInfo)}</span></div>
             <div>Decode <span className="stat-value">{decodeStatText(stats.decoder, stats.decodeLatency)}</span></div>
             <div>Buffer <span className="stat-value">{stats.bufferDelay.toFixed(1)} ms</span></div>
-            <div>Network <span className="stat-value" style={{ color: /^(LAN|Tailscale|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
+            <div>Network <span className="stat-value" style={{ color: /^(LAN|VPN|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
               {stats.connectionType}
             </span></div>
             {stats.jitter >= 30 && (

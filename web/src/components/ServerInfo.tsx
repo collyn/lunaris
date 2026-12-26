@@ -522,7 +522,7 @@ function PublicAccessSection({ token, apiBase }: { token: string; apiBase: () =>
   return (
     <>
       <h3 className="ssd-section">Cloudflare Tunnel</h3>
-      <p className="form-hint server-info-hint">{t('Off by default. A Cloudflare Tunnel brings this server\'s page to a public https:// address without opening a port on the router. Only the page and the signaling go through it: the picture goes directly between the computers, or through a TURN relay the viewer can reach (Admin → TURN/STUN servers). Prefer Tailscale or a VPN when everyone who connects can use one.')}</p>
+      <p className="form-hint server-info-hint">{t('Off by default. A Cloudflare Tunnel brings this server\'s page to a public https:// address without opening a port on the router. Only the page and the signaling go through it: the picture goes directly between the computers, or through a TURN relay the viewer can reach (Admin → TURN/STUN servers). Prefer a VPN when everyone who connects can use one.')}</p>
       <dl className="ssd-card ssd-info">
         <Row label={t('State')}>
           <span className={`server-gateway-state server-gateway-${state.phase === 'connected' ? 'running' : state.phase === 'off' ? 'disabled' : 'failing'}`}>{publicPhaseText(state)}</span>

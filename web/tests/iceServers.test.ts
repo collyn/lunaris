@@ -38,14 +38,14 @@ test('presets come first, then the newest of the rest', () => {
 });
 
 
-test('addresses are told LAN, Tailscale or internet', () => {
+test('addresses are told LAN, VPN or internet', () => {
   assert.equal(addressNetwork('192.168.10.69'), 'lan');
   assert.equal(addressNetwork('10.0.0.5'), 'lan');
   assert.equal(addressNetwork('172.22.0.4'), 'lan');
   assert.equal(addressNetwork('172.32.0.4'), 'internet');
-  assert.equal(addressNetwork('100.101.102.103'), 'tailscale');
+  assert.equal(addressNetwork('100.101.102.103'), 'vpn');
   assert.equal(addressNetwork('100.128.0.1'), 'internet');
-  assert.equal(addressNetwork('fd7a:115c:a1e0::1'), 'tailscale');
+  assert.equal(addressNetwork('fd7a:115c:a1e0::1'), 'vpn');
   assert.equal(addressNetwork('[fe80::1]'), 'lan');
   assert.equal(addressNetwork('fd12:3456::1'), 'lan');
   assert.equal(addressNetwork('2001:db8::1'), 'internet');
@@ -57,7 +57,7 @@ test('addresses are told LAN, Tailscale or internet', () => {
 
 test('the path is the relay, or the network of the other end', () => {
   assert.deepEqual(connectionPath({ candidateType: 'host' }, { candidateType: 'host', address: '192.168.1.5' }), { kind: 'lan' });
-  assert.deepEqual(connectionPath({ candidateType: 'host' }, { candidateType: 'prflx', address: '100.90.1.2' }), { kind: 'tailscale' });
+  assert.deepEqual(connectionPath({ candidateType: 'host' }, { candidateType: 'prflx', address: '100.90.1.2' }), { kind: 'vpn' });
   assert.deepEqual(connectionPath({ candidateType: 'srflx' }, { candidateType: 'srflx', address: '203.0.113.9' }), { kind: 'internet', stun: true });
   assert.deepEqual(connectionPath({ candidateType: 'host' }, { candidateType: 'host', address: '203.0.113.9' }), { kind: 'internet' });
   assert.deepEqual(
