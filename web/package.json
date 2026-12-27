@@ -19,6 +19,7 @@
     "test:h264": "node --test tests/h264Offer.test.ts",
     "test:audio-nack": "node --test tests/audioNack.test.ts",
     "test:av-sync": "node --test tests/avSync.test.ts",
+    "test:viewer-sessions": "node --test tests/viewerSessions.test.ts",
     "test:connection-check": "node --test tests/connectionCheck.test.ts",
     "test:install": "node --test tests/installCommand.test.ts",
     "test:mfa": "node --test tests/mfa.test.ts",

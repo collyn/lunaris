@@ -208,6 +208,11 @@ pub static PENDING_HOST_OS: std::sync::Mutex<Option<String>> = std::sync::Mutex:
 /// The host's game mouse as its capabilities said ("usbip", "installable",
 /// "none"; empty: not said), for `game_mouse_updated`.
 pub static PENDING_GAME_MOUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The sessions on the computer as the server last listed them
+/// (`{"viewers": [...], "can_end": bool}`), for `viewers_updated`.
+pub static PENDING_VIEWERS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The codecs the host said it streams (its capabilities); None: not said.
+pub static HOST_CODECS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 /// The server's answer to `install_game_mouse`: empty when its driver is
 /// installed, else why not; for `game_mouse_install_done`.
 pub static PENDING_GAME_MOUSE_INSTALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -803,6 +808,11 @@ pub mod qobject {
         #[qsignal]
         fn game_mouse_updated(self: Pin<&mut StreamBridge>, availability: QString);
 
+        /// The sessions on the computer shown (`request_viewers`): JSON
+        /// `{"viewers": [{id, name, client, ip?, started_ms, you}], "can_end"}`.
+        #[qsignal]
+        fn viewers_updated(self: Pin<&mut StreamBridge>, json: QString);
+
         /// The end of `install_game_mouse`: `error` empty when it is installed.
         #[qsignal]
         fn game_mouse_install_done(self: Pin<&mut StreamBridge>, error: QString);
@@ -924,6 +934,16 @@ pub mod qobject {
         #[qinvokable]
         fn install_game_mouse(self: Pin<&mut StreamBridge>) -> bool;
 
+        /// Asks the server for the sessions on the computer shown; the
+        /// answer comes as `viewers_updated`. False without a connection.
+        #[qinvokable]
+        fn request_viewers(self: Pin<&mut StreamBridge>) -> bool;
+
+        /// Ends another's session there (administrators); the list comes
+        /// again as `viewers_updated`.
+        #[qinvokable]
+        fn end_viewer(self: Pin<&mut StreamBridge>, viewer_id: QString) -> bool;
+
         /// The id of the computer shown ("" before a stream), for what is
         /// kept per computer (ViewPrefs.gameMouseHosts).
         #[qinvokable]
@@ -1015,6 +1035,12 @@ pub mod qobject {
         /// The screen this session asks the host for ("" for its main one).
         #[qinvokable]
         fn stream_display(self: &StreamBridge) -> QString;
+
+        /// The codecs that can be chosen, as a JSON list ("h264", "h265",
+        /// "av1"): those this app decodes and the host streams (all it
+        /// decodes when the host did not say).
+        #[qinvokable]
+        fn usable_codecs(self: &StreamBridge) -> QString;
 
         #[qinvokable]
         fn request_settings(self: Pin<&mut StreamBridge>);
@@ -1416,6 +1442,21 @@ impl qobject::StreamBridge {
         crate::chat::send_about_host(|target_id| common::SignalingMessage::InstallGameMouse { target_id })
     }
 
+    pub fn request_viewers(self: Pin<&mut Self>) -> bool {
+        crate::chat::send_about_host(|target_id| common::SignalingMessage::ListViewers { target_id })
+    }
+
+    pub fn end_viewer(self: Pin<&mut Self>, viewer_id: cxx_qt_lib::QString) -> bool {
+        let viewer_id = viewer_id.to_string();
+        crate::chat::send_about_host(|target_id| common::SignalingMessage::EndViewer { target_id, viewer_id })
+    }
+
+    pub fn usable_codecs(&self) -> cxx_qt_lib::QString {
+        let host = HOST_CODECS.lock().unwrap().clone();
+        let usable = usable_codecs_of(&crate::decoder::decodable_codecs(), host.as_deref());
+        cxx_qt_lib::QString::from(&serde_json::to_string(&usable).unwrap_or_else(|_| "[]".into()))
+    }
+
     pub fn stream_display(&self) -> cxx_qt_lib::QString {
         let id = ACTIVE_CONFIG
             .lock()
@@ -1764,6 +1805,10 @@ impl qobject::StreamBridge {
                 .host_os_updated(cxx_qt_lib::QString::from(&host_os));
         }
 
+        let viewers = { PENDING_VIEWERS.lock().unwrap().take() };
+        if let Some(json) = viewers {
+            self.as_mut().viewers_updated(cxx_qt_lib::QString::from(&json));
+        }
         let game_mouse = { PENDING_GAME_MOUSE.lock().unwrap().take() };
         if let Some(game_mouse) = game_mouse {
             self.as_mut()
@@ -2622,7 +2667,18 @@ fn parse_sha256_hex(hex: &str) -> Option<[u8; 32]> {
 /// GPU, else H.264. (The host lists every encoder its FFmpeg has, usable or
 /// not, so the encoder must match the GPU; a software H.265 encode would be
 /// slow.) AV1 isn't picked: hardware AV1 decoding here isn't guaranteed.
-fn auto_codec_for_host(encoders: &[String], gpu_info: Option<&str>) -> &'static str {
+/// The codecs both ends have: those decoded here that the host streams
+/// (`host`, None when it did not say).
+fn usable_codecs_of(decodable: &[String], host: Option<&[String]>) -> Vec<String> {
+    decodable.iter().filter(|c| host.is_none_or(|h| h.iter().any(|x| x.eq_ignore_ascii_case(c)))).cloned().collect()
+}
+
+/// Auto: H.265 when the host encodes it on its GPU and streams it
+/// (`codecs`, None when not said), else H.264.
+fn auto_codec_for_host(encoders: &[String], gpu_info: Option<&str>, codecs: Option<&[String]>) -> &'static str {
+    if codecs.is_some_and(|c| !c.iter().any(|x| x.eq_ignore_ascii_case("h265"))) {
+        return "h264";
+    }
     let gpu = gpu_info.unwrap_or_default().to_ascii_lowercase();
     let has = |name: &str| encoders.iter().any(|e| e.eq_ignore_ascii_case(name));
     let nvidia = gpu.contains("nvidia") || gpu.contains("geforce") || gpu.contains("quadro");
@@ -4692,11 +4748,13 @@ async fn run_webrtc_client_task(
                         host_os,
                         sources,
                         game_mouse,
+                        codecs,
                         ..
                     } => {
                         *PENDING_GAME_MOUSE.lock().unwrap() = Some(game_mouse.unwrap_or_default());
+                        *HOST_CODECS.lock().unwrap() = codecs.clone();
                         if auto_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                            let chosen = auto_codec_for_host(&encoders, gpu_info.as_deref());
+                            let chosen = auto_codec_for_host(&encoders, gpu_info.as_deref(), codecs.as_deref());
                             println!("Codec auto: {} (host GPU {:?})", chosen, gpu_info);
                             codec_str = chosen.to_string();
                             outbox_tx.send(request_with_codec(chosen))?;
@@ -4949,6 +5007,10 @@ async fn run_webrtc_client_task(
                     SignalingMessage::ChatMessage { id, text, file, from, from_host, sent_at, .. } => {
                         crate::chat::received(id, text, file, from, from_host, sent_at);
                     }
+                    SignalingMessage::Viewers { viewers, can_end, .. } => {
+                        let json = serde_json::json!({ "viewers": viewers, "can_end": can_end });
+                        *PENDING_VIEWERS.lock().unwrap() = Some(json.to_string());
+                    }
                     SignalingMessage::GameMouseInstalled { error, .. } => {
                         if error.is_none() {
                             *PENDING_GAME_MOUSE.lock().unwrap() = Some(common::GAME_MOUSE_USBIP.to_string());
@@ -4976,6 +5038,10 @@ async fn run_webrtc_client_task(
                         if status == "waiting" {
                             crate::share::set_status("Waiting for the person at the remote computer to accept…");
                         }
+                    }
+                    // An administrator ended this session (the Sessions list).
+                    SignalingMessage::Error { message } if message == common::ENDED_BY_ADMIN => {
+                        return Err(anyhow::anyhow!(message));
                     }
                     SignalingMessage::Error { message } if peer_connection.is_none() => {
                         // e.g. "No agent connected" or the agent could not
@@ -5105,17 +5171,29 @@ mod csc_request_tests {
 
 #[cfg(test)]
 mod chroma_tests {
-    use super::{auto_codec_for_host, is_h264_444_fmtp, split_chroma_codec};
+    use super::{auto_codec_for_host, is_h264_444_fmtp, split_chroma_codec, usable_codecs_of};
 
     #[test]
     fn auto_codec_needs_a_hardware_hevc_encoder_for_the_gpu() {
         let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let all = list(&["h264_nvenc", "hevc_nvenc", "h264_vaapi", "hevc_vaapi", "libx264", "libx265"]);
-        assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070")), "h265");
-        assert_eq!(auto_codec_for_host(&all, Some("Intel Iris Xe Graphics")), "h265");
+        assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070"), None), "h265");
+        assert_eq!(auto_codec_for_host(&all, Some("Intel Iris Xe Graphics"), None), "h265");
         // nvenc compiled in but no NVIDIA GPU, no VAAPI HEVC: software only.
-        assert_eq!(auto_codec_for_host(&list(&["hevc_nvenc", "libx265", "libx264"]), Some("Intel UHD 620")), "h264");
-        assert_eq!(auto_codec_for_host(&all, None), "h264");
+        assert_eq!(auto_codec_for_host(&list(&["hevc_nvenc", "libx265", "libx264"]), Some("Intel UHD 620"), None), "h264");
+        assert_eq!(auto_codec_for_host(&all, None, None), "h264");
+        // A host that says it does not stream H.265 (an AMD Mac).
+        assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070"), Some(&list(&["h264"]))), "h264");
+        assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070"), Some(&list(&["h264", "h265"]))), "h265");
+    }
+
+    #[test]
+    fn the_codecs_offered_are_those_both_ends_have() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let here = list(&["h264", "h265", "av1"]);
+        assert_eq!(usable_codecs_of(&here, None), here);
+        assert_eq!(usable_codecs_of(&here, Some(&list(&["h264", "h265"]))), list(&["h264", "h265"]));
+        assert_eq!(usable_codecs_of(&list(&["h264", "h265"]), Some(&list(&["h264", "av1"]))), list(&["h264"]));
     }
 
     #[test]

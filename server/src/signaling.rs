@@ -782,8 +782,9 @@ pub async fn client_ws_handler(
     }
     let local_ip = addrs.local.map(|a| a.ip());
     let client_ip = security::canonical_ip(security::client_ip(addrs.remote.ip(), &headers)).to_string();
+    let kind = client_kind(user_agent);
     ws.max_message_size(CLIENT_MAX_MESSAGE).on_upgrade(move |socket| {
-        handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), claims.sid, local_ip, Some(client_ip), state)
+        handle_client_socket(socket, claims.sub, claims.host.map(|h| (h, claims.source)), claims.sid, local_ip, Some(client_ip), kind, state)
     })
 }
 
@@ -1180,6 +1181,12 @@ async fn handle_agent_socket(
     send_task.abort();
 }
 
+/// What a viewer connection is, from its User-Agent: "web" for a browser,
+/// "app" for the Lunaris app (which sends none, or its own).
+fn client_kind(user_agent: &str) -> &'static str {
+    if user_agent.contains("Mozilla/") { "web" } else { "app" }
+}
+
 // --- Client Connection Handler ---
 async fn handle_client_socket(
     socket: WebSocket,
@@ -1191,6 +1198,8 @@ async fn handle_client_socket(
     local_ip: Option<IpAddr>,
     // Where the viewer connects from, for the access log.
     client_ip: Option<String>,
+    // "web" or "app" (`client_kind`), for the Sessions list.
+    kind: &'static str,
     state: Arc<SignalingState>,
 ) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
@@ -1217,6 +1226,7 @@ async fn handle_client_socket(
         state.client_sessions.write().unwrap().insert(conn_id_str.clone(), sid);
     }
     state.audit.conn_opened(&conn_id_str, &client_id, client_ip);
+    state.audit.set_client(&conn_id_str, kind);
     info!("Client WebSocket connected: {} (conn: {})", client_id, conn_id_str);
 
     // Spawn a task to handle outbound messages to the client (with heartbeat to prevent idle timeouts)
@@ -1463,7 +1473,7 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                 ));
             }
         }
-        SignalingMessage::CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, mut sources, mut game_mouse } => {
+        SignalingMessage::CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, mut sources, mut game_mouse, mut codecs } => {
             // A connection from a link sees only its link's source (none
             // for a link to the host's own screen).
             let mut shows_a_source = false;
@@ -1482,6 +1492,21 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                     .flatten()
                     .flatten();
             }
+            // An agent that does not say its codecs here said them when it
+            // connected (the host's codec mode bits); 0: not known.
+            if codecs.is_none() && !shows_a_source {
+                let bits = sqlx::query_scalar::<_, Option<i64>>("SELECT server_codec_mode_support FROM hosts WHERE id = ?")
+                    .bind(agent_id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .unwrap_or(0);
+                if bits > 0 {
+                    codecs = Some(common::codecs_of_mode_bits(bits as u32));
+                }
+            }
             info!("Server: CapabilitiesResponse from agent {} for client {} ({} displays, {} encoders)", agent_id, target_id, displays.len(), encoders.len());
             let clients = state.clients.read().unwrap();
             if let Some(client_tx) = clients.get(&target_id) {
@@ -1494,6 +1519,7 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                     host_os,
                     sources,
                     game_mouse,
+                    codecs,
                 });
                 let _ = client_tx.send(msg);
             } else {
@@ -2099,6 +2125,19 @@ async fn handle_client_signaling(
                 }
             }
         }
+        SignalingMessage::ListViewers { target_id } => {
+            let admin = security::manages_host(&state.db, client_id, &target_id).await;
+            let reply = viewers_message(&state, conn_id, &target_id, admin).await;
+            state.send_to_conn(conn_id, ServerToClientMessage::Signaling(reply));
+        }
+        SignalingMessage::EndViewer { target_id, viewer_id } => {
+            let admin = security::manages_host(&state.db, client_id, &target_id).await;
+            if let Err(message) = end_viewer(&state, conn_id, client_id, &target_id, &viewer_id, admin).await {
+                state.send_to_conn(conn_id, ServerToClientMessage::Signaling(SignalingMessage::Error { message: message.to_string() }));
+            }
+            let reply = viewers_message(&state, conn_id, &target_id, admin).await;
+            state.send_to_conn(conn_id, ServerToClientMessage::Signaling(reply));
+        }
         SignalingMessage::InstallGameMouse { target_id } => {
             // A setup that runs for a minute: the answer comes when it ends.
             let state = state.clone();
@@ -2174,6 +2213,82 @@ async fn handle_client_signaling(
         }
         _ => {}
     }
+}
+
+/// The name a viewer is listed under: its user's name, "Guest" for an
+/// invite's guest (or a user gone since).
+async fn viewer_name(state: &SignalingState, user_id: &str) -> String {
+    sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Guest".to_string())
+}
+
+/// The Sessions list for the connection `conn_id`: the stream sessions on
+/// the computer its own session shows (`host_id`, the same source). Empty
+/// when it has no session there. Addresses only for those who manage it
+/// (administrators, its group's manager).
+async fn viewers_message(state: &SignalingState, conn_id: &str, host_id: &str, admin: bool) -> SignalingMessage {
+    let mut viewers = Vec::new();
+    if let Some((host, source)) = state.audit.stream_of(conn_id).filter(|(h, _)| h == host_id) {
+        for open in state.audit.streams_on(&host, source.as_deref()) {
+            viewers.push(common::ViewerMsg {
+                name: viewer_name(state, &open.user_id).await,
+                client: if open.client.is_empty() { "app".to_string() } else { open.client },
+                ip: if admin { open.ip } else { None },
+                started_ms: open.started,
+                you: open.conn_id == conn_id,
+                id: open.conn_id,
+            });
+        }
+    }
+    SignalingMessage::Viewers { target_id: host_id.to_string(), viewers, can_end: admin }
+}
+
+/// One who manages the computer (an administrator, its group's manager)
+/// ends the session `viewer_id` on the computer its own
+/// session shows: as when access is removed, the computer lets it go and
+/// the viewer is told why.
+async fn end_viewer(
+    state: &SignalingState,
+    conn_id: &str,
+    user_id: &str,
+    host_id: &str,
+    viewer_id: &str,
+    admin: bool,
+) -> Result<(), &'static str> {
+    if !admin {
+        return Err("Only an administrator or the manager of this computer's group can end another session.");
+    }
+    if viewer_id == conn_id {
+        return Err("Close this window to end your own session.");
+    }
+    let own = state.audit.stream_of(conn_id).filter(|(h, _)| h == host_id);
+    let theirs = state.audit.stream_of(viewer_id).filter(|(h, _)| h == host_id);
+    if own.is_none() || theirs.is_none() {
+        return Err("That session has ended.");
+    }
+    {
+        let mut map = state.client_to_agent.write().unwrap();
+        if map.get(viewer_id).is_some_and(|h| h == host_id) {
+            map.remove(viewer_id);
+        }
+    }
+    state.audit.stream_ended(viewer_id, crate::audit::reason::ENDED_BY_ADMIN);
+    info!("User {} ended the session of connection {} on host {}", user_id, viewer_id, host_id);
+    if let Some(agent_tx) = state.agents.read().unwrap().get(host_id).cloned() {
+        let _ = agent_tx.send(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { target_id: viewer_id.to_string() }));
+    }
+    state.stream_ended(host_id).await;
+    state.send_to_conn(
+        viewer_id,
+        ServerToClientMessage::Signaling(SignalingMessage::Error { message: common::ENDED_BY_ADMIN.to_string() }),
+    );
+    state.send_to_conn(viewer_id, ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: host_id.to_string() }));
+    Ok(())
 }
 
 /// Whether `user_id` is an active administrator now (from the database).
@@ -2275,6 +2390,11 @@ fn oversized_client_message(sig: &SignalingMessage) -> Option<&'static str> {
             }
         }
     }
+    if let SignalingMessage::EndViewer { target_id, viewer_id } = sig {
+        if long(target_id) || long(viewer_id) {
+            return Some("field");
+        }
+    }
     None
 }
 
@@ -2291,7 +2411,9 @@ fn addressed_host(sig: &SignalingMessage) -> Option<&str> {
         | SignalingMessage::GetAppList { target_id }
         | SignalingMessage::StopActiveStream { target_id }
         | SignalingMessage::GetCapabilities { target_id }
-        | SignalingMessage::InstallGameMouse { target_id } => Some(target_id),
+        | SignalingMessage::InstallGameMouse { target_id }
+        | SignalingMessage::ListViewers { target_id }
+        | SignalingMessage::EndViewer { target_id, .. } => Some(target_id),
         _ => None,
     }
 }
@@ -3407,6 +3529,7 @@ mod tests {
             host_os: Some(host_os.into()),
             sources: vec![],
             game_mouse: game_mouse.map(str::to_string),
+            codecs: None,
         };
         let said = |c1: &mut Inbox<ServerToClientMessage>| match c1.rx_try() {
             Some(ServerToClientMessage::Signaling(SignalingMessage::CapabilitiesResponse { game_mouse, .. })) => game_mouse,
@@ -3428,6 +3551,101 @@ mod tests {
         assert_eq!(said(&mut c1), None);
     }
 
+    /// The Sessions list: the stream sessions on the computer a viewer's own
+    /// session shows (not another source's), addresses for administrators
+    /// only; an administrator ends another's session (the agent lets it go,
+    /// the viewer is told), anyone else is refused.
+    #[tokio::test]
+    async fn the_sessions_on_a_computer_are_listed_and_ended_by_an_administrator() {
+        let state = state().await;
+        user_with_group(&state, "bob", "g", &["h1"]).await;
+        exec(&state, "INSERT INTO users (id, username, password_hash, role, is_active) VALUES ('ann', 'ann', 'x', 'admin', 1)").await;
+        let mut h1 = agent(&state, "h1");
+        let mut inboxes = std::collections::HashMap::new();
+        for (conn, user, ip, kind, source) in [
+            ("c-ann", "ann", "10.0.0.1", "web", None),
+            ("c-bob", "bob", "10.0.0.2", "app", None),
+            ("c-src", "bob", "10.0.0.3", "web", Some("vnc-1")),
+        ] {
+            inboxes.insert(conn, client(&state, conn, user));
+            state.audit.conn_opened(conn, user, Some(ip.into()));
+            state.audit.set_client(conn, kind);
+            state.client_to_agent.write().unwrap().insert(conn.into(), "h1".into());
+            state.audit.stream_started(conn, "h1", source, false);
+        }
+        let list = |inbox: &mut Inbox<ServerToClientMessage>| loop {
+            match inbox.rx_try() {
+                Some(ServerToClientMessage::Signaling(SignalingMessage::Viewers { viewers, can_end, .. })) => return (viewers, can_end),
+                Some(_) => continue,
+                None => panic!("no Viewers"),
+            }
+        };
+        // Bob: both screen sessions, no addresses, no ending.
+        handle_client_signaling(SignalingMessage::ListViewers { target_id: "h1".into() }, "bob", "c-bob", state.clone()).await;
+        let (viewers, can_end) = list(inboxes.get_mut("c-bob").unwrap());
+        assert!(!can_end);
+        let names: Vec<(&str, &str, bool)> = viewers.iter().map(|v| (v.name.as_str(), v.client.as_str(), v.you)).collect();
+        assert_eq!(names, vec![("ann", "web", false), ("bob", "app", true)]);
+        assert!(viewers.iter().all(|v| v.ip.is_none()));
+        // Bob may not end Ann's.
+        handle_client_signaling(SignalingMessage::EndViewer { target_id: "h1".into(), viewer_id: "c-ann".into() }, "bob", "c-bob", state.clone()).await;
+        assert!(matches!(inboxes.get_mut("c-bob").unwrap().rx_try(), Some(ServerToClientMessage::Signaling(SignalingMessage::Error { message })) if message.contains("administrator")));
+        assert!(h1.rx_try().is_none());
+        // (The list again, after the refusal.)
+        assert_eq!(list(inboxes.get_mut("c-bob").unwrap()).0.len(), 2);
+        // Ann sees the addresses and ends Bob's.
+        handle_client_signaling(SignalingMessage::ListViewers { target_id: "h1".into() }, "ann", "c-ann", state.clone()).await;
+        let (viewers, can_end) = list(inboxes.get_mut("c-ann").unwrap());
+        assert!(can_end);
+        assert_eq!(viewers.iter().map(|v| v.ip.clone().unwrap()).collect::<Vec<_>>(), vec!["10.0.0.1", "10.0.0.2"]);
+        handle_client_signaling(SignalingMessage::EndViewer { target_id: "h1".into(), viewer_id: "c-bob".into() }, "ann", "c-ann", state.clone()).await;
+        assert!(matches!(h1.rx_try(), Some(ServerToAgentMessage::Signaling(SignalingMessage::EndSession { target_id })) if target_id == "c-bob"));
+        let bob = inboxes.get_mut("c-bob").unwrap();
+        assert!(matches!(bob.rx_try(), Some(ServerToClientMessage::Signaling(SignalingMessage::Error { message })) if message.contains("administrator ended")));
+        assert!(matches!(bob.rx_try(), Some(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id })) if target_id == "h1"));
+        let (viewers, _) = list(inboxes.get_mut("c-ann").unwrap());
+        assert_eq!(viewers.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["ann"]);
+        assert!(!state.client_to_agent.read().unwrap().contains_key("c-bob"));
+        // The source's session is its own list.
+        handle_client_signaling(SignalingMessage::ListViewers { target_id: "h1".into() }, "bob", "c-src", state.clone()).await;
+        let (viewers, _) = list(inboxes.get_mut("c-src").unwrap());
+        assert_eq!(viewers.len(), 1);
+        assert!(viewers[0].you);
+    }
+
+    /// The codecs a computer streams: as its agent says them, else as its
+    /// codec bits said when it connected; not known: not said.
+    #[tokio::test]
+    async fn capabilities_say_the_codecs() {
+        let state = state().await;
+        user_with_group(&state, "alice", "g", &["h1"]).await;
+        let _h1 = agent(&state, "h1");
+        let mut c1 = client(&state, "c1", "alice");
+        let caps = |codecs: Option<Vec<String>>| SignalingMessage::CapabilitiesResponse {
+            target_id: "c1".into(),
+            displays: vec![],
+            encoders: vec![],
+            gpu_info: None,
+            host_os: Some("macos".into()),
+            sources: vec![],
+            game_mouse: None,
+            codecs,
+        };
+        let said = |c1: &mut Inbox<ServerToClientMessage>| match c1.rx_try() {
+            Some(ServerToClientMessage::Signaling(SignalingMessage::CapabilitiesResponse { codecs, .. })) => codecs,
+            _ => panic!("no capabilities"),
+        };
+        handle_client_signaling(SignalingMessage::GetCapabilities { target_id: "h1".into() }, "alice", "c1", state.clone()).await;
+        exec(&state, "UPDATE hosts SET server_codec_mode_support = 0 WHERE id = 'h1'").await;
+        handle_agent_signaling(caps(None), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1), None);
+        exec(&state, "UPDATE hosts SET server_codec_mode_support = 262145 WHERE id = 'h1'").await;
+        handle_agent_signaling(caps(None), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1), Some(vec!["h264".to_string()]));
+        handle_agent_signaling(caps(Some(vec!["h264".into(), "h265".into()])), "h1", state.clone()).await;
+        assert_eq!(said(&mut c1), Some(vec!["h264".to_string(), "h265".to_string()]));
+    }
+
     /// An agent's answers reach only connections that have a session with
     /// it or asked it something.
     #[tokio::test]
@@ -3444,6 +3662,7 @@ mod tests {
             host_os: None,
             sources: vec![],
             game_mouse: None,
+            codecs: None,
         };
         let sdp = SignalingMessage::Sdp {
             target_id: "c1".into(),
@@ -3697,6 +3916,7 @@ mod tests {
             host_os: None,
             sources: vec![src("s1"), src("s2")],
             game_mouse: None,
+            codecs: None,
         };
         let mut rxs = Vec::new();
         for (conn, scope) in [("c-src", Some(Some("s1"))), ("c-screen", Some(None)), ("c-all", None)] {

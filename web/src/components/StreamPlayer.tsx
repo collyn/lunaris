@@ -34,6 +34,7 @@ import { hostPrefsKey, overrideOf, prefsFor, sourcePrefsKey, updateComputerPrefs
 import { hostMuteCommand, readHostMute, saveHostMute } from '../hostMute';
 import { hostPrivacyCommand, readHostPrivacy, saveHostPrivacy } from '../hostPrivacy';
 import { noticeText } from '../streamNotices';
+import { ENDED_BY_ADMIN, viewersFrom, type ViewerSession } from '../viewerSessions';
 import { VIRTUAL_SCREEN, isVirtualScreen, listedScreenId, namedScreens, otherMonitors, screenLabel, virtualScreenId, type OtherMonitors } from '../virtualScreen';
 
 /** Windows virtual-key codes for the phone keys bar and keyboard keys. */
@@ -638,6 +639,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
     }
   };
   const [restartNote, setRestartNote] = useState<string | null>(null);
+  // The Sessions page (viewerSessions.ts): the sessions on this computer, as
+  // the server last listed them.
+  const [viewers, setViewers] = useState<{ list: ViewerSession[]; canEnd: boolean }>({ list: [], canEnd: false });
+  // An administrator ended this session: its EndSession keeps that reason.
+  const endedByAdminRef = useRef(false);
 
   // The Simple bar's picture quality (quality.ts): from the shown remote
   // screen and this one.
@@ -1942,7 +1948,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             addLog("Session ended by host.");
             cleanup();
             setStatus("Disconnected");
-            setErrorMsg("The remote host ended the streaming session.");
+            setErrorMsg(endedByAdminRef.current ? t(ENDED_BY_ADMIN) : "The remote host ended the streaming session.");
+            break;
+
+          case "Viewers":
+            setViewers(viewersFrom(payload));
             break;
             
           case "SourceStatus": {
@@ -1992,6 +2002,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
 
           case "Error":
             addLog(`Error from signaling: ${payload.message}`);
+            if (payload.message === ENDED_BY_ADMIN) {
+              endedByAdminRef.current = true;
+              setErrorMsg(t(ENDED_BY_ADMIN));
+              setStatus("Error");
+              break;
+            }
             // The host went away (an agent restarting, its network), or a try
             // was answered with an error: the next try.
             if ((payload.message === HOST_GONE_MESSAGE || reconnecting()) && tryReconnect(`server: ${payload.message}`)) break;
@@ -3506,6 +3522,19 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [gameMouseInstalled, setGameMouseInstalled] = useState(false);
   const [gameMouseInstalling, setGameMouseInstalling] = useState(false);
   const gameMouse = gameMouseInstalled ? 'usbip' : gameMouseSaid;
+  /** Asks the server for the sessions on this computer (the Sessions page). */
+  const requestViewers = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ event: 'Signaling', data: { type: 'ListViewers', payload: { target_id: hostId } } }));
+  }, [hostId]);
+  /** Ends another's session (administrators); the server answers with the list. */
+  const endViewer = useCallback((viewerId: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    addLog(`Ending the session ${viewerId}`);
+    ws.send(JSON.stringify({ event: 'Signaling', data: { type: 'EndViewer', payload: { target_id: hostId, viewer_id: viewerId } } }));
+  }, [hostId]);
   /** Installs the game mouse's driver there (administrators), then turns it
    *  on and locks the pointer. */
   const askInstallGameMouse = async () => {
@@ -4827,6 +4856,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }}
           encoders={availableEncoders}
           viewer={viewerSettings}
+          sessions={status === 'Streaming' ? { ...viewers, refresh: requestViewers, end: endViewer } : undefined}
           gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn, install: isAdmin ? () => void askInstallGameMouse() : undefined, installing: gameMouseInstalling } : undefined}
           />
         )}
@@ -5028,6 +5058,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           }}
           encoders={availableEncoders}
           viewer={viewerSettings}
+          sessions={status === 'Streaming' ? { ...viewers, refresh: requestViewers, end: endViewer } : undefined}
           gameMouse={windowsHost && !sourceId ? { available: gameMouse, on: gameMouseOn, setOn: setGameMouseOn, install: isAdmin ? () => void askInstallGameMouse() : undefined, installing: gameMouseInstalling } : undefined}
         />
       )}

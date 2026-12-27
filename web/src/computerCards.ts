@@ -78,7 +78,7 @@ export const newGroup = (random: () => number = Math.random): string => {
 export const shortTypeName = (name: string): string => name.replace(/\s*[(（].*$/, '').trim() || name;
 
 /** The types whose short name is not their name without its brackets. */
-const SHORT_NAMES: Record<string, string> = { lunaris: 'Lunaris', rustdesk: 'RustDesk', sunshine: 'Sunshine', rdp: 'RDP', vnc: 'VNC' };
+const SHORT_NAMES: Record<string, string> = { lunaris: 'Lunaris', rustdesk: 'RustDesk', sunshine: 'Sunshine', rdp: 'RDP', vnc: 'VNC', ard: 'Apple Remote' };
 
 /**
  * The name of a type where there is little room (a tile, a chip): by its

@@ -119,6 +119,10 @@ pub struct GroupInfo {
     pub users: Vec<UserBrief>,
     #[serde(default)]
     pub hosts: Vec<HostBrief>,
+    /// Its manager: the owner of its computers (may end other people's
+    /// sessions on them, and uses them). None: no manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<UserBrief>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -169,6 +173,9 @@ pub struct UpdateGroupRequest {
     pub note: Option<String>,
     pub user_ids: Option<Vec<String>>,
     pub host_ids: Option<Vec<String>>,
+    /// The group's manager: a user's id, "" for none; left out: unchanged.
+    #[serde(default)]
+    pub manager_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -282,6 +289,30 @@ pub struct DisplayInfoMsg {
     pub height: u32,
     pub refresh_rate: f64,
     pub is_primary: bool,
+}
+
+/// What a viewer is told (`SignalingMessage::Error`, then `EndSession`) when
+/// an administrator ends its session from the Sessions list.
+pub const ENDED_BY_ADMIN: &str = "The computer's manager or an administrator ended this session.";
+
+/// One stream session on a computer, for the viewers' Sessions list
+/// (`SignalingMessage::Viewers`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ViewerMsg {
+    /// The session's id (its connection on the server): what `EndViewer` names.
+    pub id: String,
+    /// Who watches: the user's name (a guest's invite name).
+    pub name: String,
+    /// "web" or "app".
+    pub client: String,
+    /// Where from; only administrators are told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    /// When it started (Unix ms).
+    pub started_ms: i64,
+    /// The session of the connection that asked.
+    #[serde(default)]
+    pub you: bool,
 }
 
 /// A computer a host can show besides its own screen. Only the name: what
@@ -813,6 +844,17 @@ pub const SETTINGS_NOT_ALLOWED: &str = "not_allowed";
 pub const SETTINGS_INVALID: &str = "invalid";
 pub const SETTINGS_FAILED: &str = "failed";
 
+/// The codec names ("h264", "h265", "av1") of a host's codec mode bits
+/// (`HostInfo::server_codec_mode_support`, the agent's
+/// `codec_support_bits`: the masks the web reads too).
+pub fn codecs_of_mode_bits(bits: u32) -> Vec<String> {
+    [("h264", 262145u32), ("h265", 1573632), ("av1", 6488064)]
+        .into_iter()
+        .filter(|(_, mask)| bits & mask != 0)
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", content = "payload")]
 pub enum SignalingMessage {
@@ -969,6 +1011,24 @@ pub enum SignalingMessage {
     InstallGameMouse {
         target_id: String,
     },
+    /// From a viewer with a session on `target_id`: the sessions on that
+    /// computer (the same one it shows). Answered with `Viewers`.
+    ListViewers {
+        target_id: String,
+    },
+    /// To that viewer: the sessions, and whether it may end others'
+    /// (administrators).
+    Viewers {
+        target_id: String,
+        viewers: Vec<ViewerMsg>,
+        can_end: bool,
+    },
+    /// From an administrator's viewer: end the session `viewer_id` on
+    /// `target_id`. Answered with `Viewers`, or `Error`.
+    EndViewer {
+        target_id: String,
+        viewer_id: String,
+    },
     /// To that viewer: done (`error` None; the game mouse is then
     /// `GAME_MOUSE_USBIP`) or why not.
     GameMouseInstalled {
@@ -996,6 +1056,12 @@ pub enum SignalingMessage {
         /// mouse is needed there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         game_mouse: Option<String>,
+        /// The video codecs this host can stream ("h264", "h265", "av1"),
+        /// for the viewer's codec list. From the agent, or filled in by the
+        /// server from what the agent said when it connected
+        /// (`server_codec_mode_support`); None: not said (all offered).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codecs: Option<Vec<String>>,
     },
     EncoderStatus {
         target_id: String,

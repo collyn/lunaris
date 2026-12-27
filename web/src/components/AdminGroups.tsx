@@ -15,6 +15,8 @@ interface Group {
   hosts?: { id: string; name: string }[];
   user_count?: number;
   host_count?: number;
+  /** Owner of the group's computers: may end others' sessions on them. */
+  manager?: { id: number | string; username: string };
 }
 
 interface UserItem {
@@ -46,6 +48,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
   const [detailUserIds, setDetailUserIds] = useState<number[]>([]);
   const [detailHostIds, setDetailHostIds] = useState<string[]>([]);
+  const [detailManagerId, setDetailManagerId] = useState('');
   const [detailSaving, setDetailSaving] = useState(false);
   const [detailSaved, setDetailSaved] = useState(false);
 
@@ -154,6 +157,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
     setSelectedGroup(group);
     setDetailUserIds(group.users?.map(u => u.id) || []);
     setDetailHostIds(group.hosts?.map(h => h.id) || []);
+    setDetailManagerId(group.manager ? String(group.manager.id) : '');
     setDetailSaved(false);
   };
 
@@ -172,7 +176,8 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
           name: selectedGroup.name,
           note: selectedGroup.note || '',
           user_ids: detailUserIds,
-          host_ids: detailHostIds
+          host_ids: detailHostIds,
+          manager_id: detailManagerId
         })
       });
       if (response.ok) {
@@ -357,6 +362,14 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
                       </svg>
                       <span>{t('%1 computers', group.hosts?.length ?? group.host_count ?? 0)}</span>
                     </div>
+                    {group.manager && (
+                      <div className="admin-group-stat" title={t('Manager of this group')}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M12 2l3 6 6 .9-4.5 4.3 1 6.3L12 16.6 6.5 19.5l1-6.3L3 8.9 9 8z"/>
+                        </svg>
+                        <span>{group.manager.username}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -385,6 +398,21 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
                   {detailSaving ? <div className="inline-loader"></div> : t('Save Membership')}
                 </button>
               </div>
+            </div>
+            <div className="group-manager-row" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem 0.75rem', margin: '0 0 1rem' }}>
+              <label htmlFor="groupManager" style={{ fontWeight: 600, fontSize: '0.9rem' }}>{t('Manager')}</label>
+              <select
+                id="groupManager"
+                className="admin-select"
+                value={detailManagerId}
+                onChange={e => setDetailManagerId(e.target.value)}
+              >
+                <option value="">{t('No manager')}</option>
+                {allUsers.map(u => <option key={u.id} value={String(u.id)}>{u.username}</option>)}
+              </select>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', flexBasis: '100%' }}>
+                {t("The manager owns this group's computers: uses them, sees who is connected to them and can end those sessions.")}
+              </span>
             </div>
             <div className="group-detail-columns">
               <div className="membership-column">

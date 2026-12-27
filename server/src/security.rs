@@ -441,15 +441,45 @@ pub async fn host_access(db: &SqlitePool, user_id: &str) -> Result<HostAccess, s
         Some((_, false)) | None => Ok(HostAccess::None),
         Some((role, true)) if role == "admin" => Ok(HostAccess::All),
         Some(_) => {
+            // The computers of its groups, and of the groups it manages.
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT DISTINCT hg.host_id FROM host_groups hg
                  INNER JOIN user_groups ug ON hg.group_id = ug.group_id
-                 WHERE ug.user_id = ?",
+                 WHERE ug.user_id = ?
+                 UNION
+                 SELECT hg.host_id FROM host_groups hg
+                 INNER JOIN groups g ON hg.group_id = g.id
+                 WHERE g.manager_id = ?",
             )
+            .bind(user_id)
             .bind(user_id)
             .fetch_all(db)
             .await?;
             Ok(HostAccess::Some(ids.into_iter().collect()))
+        }
+    }
+}
+
+/// Whether `user_id` manages `host_id`: an active administrator, or the
+/// active manager of a group the computer is in (false on database errors).
+pub async fn manages_host(db: &SqlitePool, user_id: &str, host_id: &str) -> bool {
+    match user_status(db, user_id).await {
+        Ok(Some((role, true))) if role == "admin" => return true,
+        Ok(Some((_, true))) => {}
+        _ => return false,
+    }
+    let found: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT 1 FROM host_groups hg INNER JOIN groups g ON hg.group_id = g.id WHERE hg.host_id = ? AND g.manager_id = ? LIMIT 1",
+    )
+    .bind(host_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await;
+    match found {
+        Ok(found) => found.is_some(),
+        Err(e) => {
+            tracing::error!("Database error checking a group's manager: {}", e);
+            false
         }
     }
 }
@@ -487,6 +517,32 @@ pub(crate) mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    /// A group's manager owns its computers: uses them and manages them,
+    /// even when not a member; not other groups' computers, not once
+    /// disabled. Administrators manage every computer.
+    #[tokio::test]
+    async fn a_groups_manager_manages_its_computers() {
+        let db = test_db().await;
+        add_user(&db, "boss", "user", true).await;
+        add_user(&db, "staff", "user", true).await;
+        add_user(&db, "root", "admin", true).await;
+        for h in ["pc1", "pc2", "other"] {
+            sqlx::query("INSERT INTO hosts (id, name, status) VALUES (?, ?, 'offline')").bind(h).bind(h).execute(&db).await.unwrap();
+        }
+        sqlx::query("INSERT INTO groups (id, name, manager_id) VALUES ('cafe', 'Cafe', 'boss'), ('else', 'Else', NULL)").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO host_groups (host_id, group_id) VALUES ('pc1', 'cafe'), ('pc2', 'cafe'), ('other', 'else')").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO user_groups (user_id, group_id) VALUES ('staff', 'cafe')").execute(&db).await.unwrap();
+
+        assert!(manages_host(&db, "boss", "pc1").await && manages_host(&db, "boss", "pc2").await);
+        assert!(!manages_host(&db, "boss", "other").await);
+        assert!(!manages_host(&db, "staff", "pc1").await, "a member is not its manager");
+        assert!(manages_host(&db, "root", "other").await);
+        assert!(may_use_host(&db, "boss", "pc1").await, "the manager uses them without being a member");
+        assert!(!may_use_host(&db, "boss", "other").await);
+        sqlx::query("UPDATE users SET is_active = 0 WHERE id = 'boss'").execute(&db).await.unwrap();
+        assert!(!manages_host(&db, "boss", "pc1").await);
     }
 
     #[test]

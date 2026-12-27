@@ -60,6 +60,8 @@ ApplicationWindow {
     // The host's screens (its capabilities) and the one this session asked
     // for ("" its main one): the session bar's Screen menu.
     property var hostDisplays: []
+    // The codecs that can be chosen (bridge.usableCodecs); [] not known yet.
+    property var usableCodecs: []
     property string askedDisplay: ""
     property string activeEncoderHw: "Unknown"
     property string agentGpuInfo: "Unknown"
@@ -99,6 +101,9 @@ ApplicationWindow {
     // (usbip-win2 is not installed there), "" (not said: an older server and
     // agent; the switch is then offered).
     property string gameMouseAvailability: ""
+    // The Sessions list (bridge viewersUpdated) for the session bar.
+    property var viewerSessions: []
+    property bool viewerSessionsCanEnd: false
     readonly property bool gameMouseOffered: window.agentHostOs === "windows"
     readonly property bool gameMouseInstallable: gameMouseOffered && gameMouseAvailability === "installable"
     readonly property bool gameMouseReady: gameMouseOffered && gameMouseAvailability !== "none" && !gameMouseInstallable
@@ -715,6 +720,16 @@ ApplicationWindow {
             try { list = JSON.parse(displaysJson); } catch (e) { list = []; }
             window.hostDisplays = Array.isArray(list) ? list : [];
             window.askedDisplay = bridge.streamDisplay();
+            var codecs = [];
+            try { codecs = JSON.parse(bridge.usableCodecs()); } catch (e) { codecs = []; }
+            window.usableCodecs = Array.isArray(codecs) ? codecs : [];
+        }
+
+        onViewersUpdated: (json) => {
+            var answer = {};
+            try { answer = JSON.parse(json); } catch (e) { answer = {}; }
+            window.viewerSessions = Array.isArray(answer.viewers) ? answer.viewers : [];
+            window.viewerSessionsCanEnd = answer.can_end === true;
         }
 
         onGameMouseUpdated: (availability) => {
@@ -1542,6 +1557,7 @@ ApplicationWindow {
         settings: streamSettings
         hostOs: window.agentHostOs
         displays: window.hostDisplays
+        usableCodecs: window.usableCodecs
         askedDisplay: window.askedDisplay
         fullScreen: window.visibility === Window.FullScreen
         soundOn: ViewPrefs.audioEnabled
@@ -1555,8 +1571,20 @@ ApplicationWindow {
         vsyncOn: ViewPrefs.vsync
         chatOpen: chatPanel.opened
         chatUnread: chatPanel.unread
+        sessions: window.viewerSessions
+        sessionsCanEnd: window.viewerSessionsCanEnd
 
         onChatToggled: chatPanel.toggle()
+        onSessionsOpened: bridge.requestViewers()
+        onSessionEndRequested: (id) => bridge.endViewer(id)
+
+        // The list is asked for again every 3 s while it is open.
+        Timer {
+            interval: 3000
+            repeat: true
+            running: simpleBar.sub === "sessions" && simpleBar.menu !== ""
+            onTriggered: bridge.requestViewers()
+        }
         onFilesRequested: {
             if (!ViewPrefs.fileTransfer) {
                 window.showToast(I18n.t("File transfer is turned off in the session settings"));

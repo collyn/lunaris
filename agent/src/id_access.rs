@@ -524,7 +524,7 @@ pub(crate) fn to_viewer(sig: SignalingMessage) -> Option<SignalingMessage> {
             webtransport_cert_hash: None,
             webtransport_token: None,
         }),
-        CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, .. } => Some(CapabilitiesResponse {
+        CapabilitiesResponse { target_id, displays, encoders, gpu_info, host_os, codecs, .. } => Some(CapabilitiesResponse {
             target_id,
             displays,
             encoders,
@@ -532,6 +532,7 @@ pub(crate) fn to_viewer(sig: SignalingMessage) -> Option<SignalingMessage> {
             host_os,
             sources: Vec::new(),
             game_mouse: None,
+            codecs,
         }),
         sig @ (IceCandidate { .. }
         | EndSession { .. }

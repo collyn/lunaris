@@ -36,6 +36,9 @@ Item {
     // a stream), and the one this session asked for ("" its main one,
     // "virtual" or "virtual:alone").
     property var displays: []
+    // The codecs that can be chosen ("h264", "h265", "av1"; bridge
+    // usableCodecs); empty: not known yet, all offered.
+    property var usableCodecs: []
     property string askedDisplay: ""
     readonly property bool virtualShown: askedDisplay.indexOf("virtual") === 0
     // A Mac leaves its monitors as they are beside the virtual screen.
@@ -53,6 +56,12 @@ Item {
     // Why the game mouse cannot be turned on ("" when it can): shown under
     // its label; a click then says what to do (main.qml).
     property string gameMouseWhy: ""
+    // The sessions on the computer (bridge viewersUpdated): [{id, name,
+    // client, ip, started_ms, you}], and whether this one may end others'.
+    property var sessions: []
+    property bool sessionsCanEnd: false
+    // The session whose End was pressed once (a second press ends it).
+    property string endAsked: ""
     property bool statsOn: false
     // Linux: V-Sync can be switched (main.qml vsyncSwitchable).
     property bool vsyncOffered: false
@@ -77,6 +86,9 @@ Item {
     signal lockToggled()
     signal localCursorToggled()
     signal gameMouseToggled()
+    // The Sessions list is open (asked for again while it is) / one ends.
+    signal sessionsOpened()
+    signal sessionEndRequested(string id)
     signal statsToggled()
     signal vsyncToggled()
     signal pinnedToggled()
@@ -180,7 +192,10 @@ Item {
         if (name === "bitrate")
             return StreamOptions.bitrates.map(function (b) { return { value: b, label: StreamOptions.bitrateLabel(b), small: "" }; });
         if (name === "codec")
-            return StreamOptions.codecs.map(function (c) { return { value: c.value, label: c.label, small: "" }; });
+            return StreamOptions.codecs.map(function (c) {
+                var usable = c.value === "auto" || usableCodecs.length === 0 || usableCodecs.indexOf(c.value) !== -1;
+                return { value: c.value, label: c.label, small: usable ? "" : I18n.t("Not supported by this computer"), enabled: usable };
+            });
         if (name === "chroma")
             return StreamOptions.chromas.map(function (c) {
                 return { value: c.value, label: c.label,
@@ -236,6 +251,22 @@ Item {
         else settingPicked(name, value);
         // Back to the menu's lines, which show what is chosen now.
         sub = "";
+    }
+
+    // "Web browser · 10.0.0.5 · 5 min ago" (web/src/viewerSessions.ts).
+    function sessionDetail(v) {
+        var parts = [I18n.t(v.client === "web" ? "Web browser" : "Lunaris app")];
+        if (v.ip) parts.push(v.ip);
+        var s = Math.max(0, Math.floor((Date.now() - Number(v.started_ms || 0)) / 1000));
+        if (Number(v.started_ms) > 0)
+            parts.push(s < 60 ? I18n.t("just now") : s < 3600 ? I18n.t("%1 min ago").arg(Math.floor(s / 60))
+                       : s < 86400 ? I18n.t("%1 h ago").arg(Math.floor(s / 3600)) : I18n.t("%1 d ago").arg(Math.floor(s / 86400)));
+        return parts.join(" · ");
+    }
+    function openSessions() {
+        endAsked = "";
+        sub = "sessions";
+        sessionsOpened();
     }
 
     function placeName(pl) {
@@ -606,6 +637,111 @@ Item {
         }
     }
 
+    // The sessions on the computer (`bar.sub` "sessions", in the More
+    // menu): who, from what and where, since when; an administrator ends
+    // another's with End, pressed twice.
+    Component {
+        id: sessionsList
+        Column {
+            spacing: 2
+            MenuRow {
+                objectName: "sessionsBack"
+                width: parent.width
+                back: true
+                label: I18n.t("Sessions")
+                onClicked: bar.sub = ""
+            }
+            Text {
+                visible: bar.sessions.length === 0
+                x: 10
+                width: parent.width - 20
+                text: I18n.t("Loading…")
+                color: Theme.live.textMuted
+                font.pixelSize: 13
+            }
+            Repeater {
+                model: bar.sessions
+                Item {
+                    id: sessionRow
+                    objectName: "session-" + modelData.id
+                    readonly property bool endable: bar.sessionsCanEnd && !modelData.you
+                    width: parent.width
+                    height: sessionTexts.implicitHeight + 16
+                    Column {
+                        id: sessionTexts
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        width: parent.width - 20 - (sessionRow.endable ? endButton.width + 8 : 0)
+                        spacing: 2
+                        Text {
+                            width: parent.width
+                            text: modelData.name + (modelData.you ? " · " + I18n.t("You") : "")
+                            color: Theme.live.textStrong
+                            font.pixelSize: 14
+                            font.weight: modelData.you ? Font.DemiBold : Font.Normal
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            width: parent.width
+                            text: bar.sessionDetail(modelData)
+                            color: Theme.live.textMuted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    Rectangle {
+                        id: endButton
+                        objectName: "endSession-" + modelData.id
+                        readonly property bool asked: bar.endAsked === modelData.id
+                        visible: sessionRow.endable
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        width: endLabel.implicitWidth + 20
+                        height: 28
+                        radius: 6
+                        color: asked ? "#d9534f" : (endArea.containsMouse ? Theme.live.ink(0.1) : Theme.live.ink(0.05))
+                        border.width: 1
+                        border.color: asked ? "#d9534f" : Theme.live.ink(0.15)
+                        Accessible.role: Accessible.Button
+                        Accessible.name: endLabel.text
+                        Text {
+                            id: endLabel
+                            anchors.centerIn: parent
+                            text: endButton.asked ? I18n.t("End?") : I18n.t("End")
+                            color: endButton.asked ? "white" : Theme.live.textStrong
+                            font.pixelSize: 13
+                        }
+                        MouseArea {
+                            id: endArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (endButton.asked) {
+                                    bar.endAsked = "";
+                                    bar.sessionEndRequested(modelData.id);
+                                } else {
+                                    bar.endAsked = modelData.id;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                x: 10
+                width: parent.width - 20
+                visible: bar.sessions.length > 0
+                text: bar.sessionsCanEnd ? I18n.t("Press End twice to end that person's session.")
+                                         : I18n.t("Only an administrator or the manager of this computer's group can end another session.")
+                color: Theme.live.textMuted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
     // The choices of the setting `bar.sub`, in place of the menu's lines.
     Component {
         id: choiceList
@@ -626,6 +762,7 @@ Item {
                     label: modelData.label
                     small: modelData.small
                     checked: bar.currentOf(bar.sub) === modelData.value
+                    enabled: modelData.enabled !== false
                     onClicked: bar.pick(bar.sub, modelData.value)
                 }
             }
@@ -801,80 +938,88 @@ Item {
         id: moreMenu
         Column {
             spacing: 2
-            MenuRow { width: parent.width; label: I18n.t("Sound"); hasSwitch: true; on: bar.soundOn; onClicked: bar.soundToggled() }
-            MenuRow {
+            Loader { width: parent.width; active: bar.sub === "sessions"; visible: active; sourceComponent: sessionsList }
+            Column {
                 width: parent.width
-                visible: !bar.floating
-                label: I18n.t("Keep this bar shown")
-                hasSwitch: true
-                on: bar.pinned
-                onClicked: bar.pinnedToggled()
-            }
-            // "Bar position"
-            Item {
-                width: parent.width
-                height: 40
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: 10
-                    text: I18n.t("Bar position")
-                    color: Theme.live.textStrong
-                    font.pixelSize: 14
+                spacing: 2
+                visible: bar.sub === ""
+                MenuRow { width: parent.width; label: I18n.t("Sound"); hasSwitch: true; on: bar.soundOn; onClicked: bar.soundToggled() }
+                MenuRow {
+                    width: parent.width
+                    visible: !bar.floating
+                    label: I18n.t("Keep this bar shown")
+                    hasSwitch: true
+                    on: bar.pinned
+                    onClicked: bar.pinnedToggled()
                 }
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    spacing: 4
-                    Repeater {
-                        model: ["top", "left", "right", "float"]
-                        Rectangle {
-                            id: placeOption
-                            readonly property bool on: bar.place === modelData
-                            readonly property color ink: on || placeArea.containsMouse ? Theme.live.accentFg : Theme.live.textMuted
-                            width: 32
-                            height: 28
-                            radius: 6
-                            color: on ? Theme.live.accentA(0.12) : "transparent"
-                            border.width: 1
-                            border.color: on ? Theme.live.accentFg : Theme.live.ink(0.12)
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: bar.placeName(modelData)
-                            Accessible.checked: on
-                            // A screen, and where the bar is on it.
-                            Icon {
-                                anchors.centerIn: parent
-                                size: 16
-                                strokeWidth: 2
-                                color: placeOption.ink
-                                path: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"
-                            }
-                            Icon {
-                                anchors.centerIn: parent
-                                size: 16
-                                strokeWidth: modelData === "float" ? 4 : 2.5
-                                color: placeOption.ink
-                                path: modelData === "top" ? "M8.2 7.75h7.6" : modelData === "left" ? "M6.75 9.2v5.6"
-                                    : modelData === "right" ? "M17.25 9.2v5.6" : "M8 9h.01"
-                            }
-                            MouseArea {
-                                id: placeArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: { bar.closeMenus(); bar.placePicked(modelData); }
+                // "Bar position"
+                Item {
+                    width: parent.width
+                    height: 40
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        text: I18n.t("Bar position")
+                        color: Theme.live.textStrong
+                        font.pixelSize: 14
+                    }
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        spacing: 4
+                        Repeater {
+                            model: ["top", "left", "right", "float"]
+                            Rectangle {
+                                id: placeOption
+                                readonly property bool on: bar.place === modelData
+                                readonly property color ink: on || placeArea.containsMouse ? Theme.live.accentFg : Theme.live.textMuted
+                                width: 32
+                                height: 28
+                                radius: 6
+                                color: on ? Theme.live.accentA(0.12) : "transparent"
+                                border.width: 1
+                                border.color: on ? Theme.live.accentFg : Theme.live.ink(0.12)
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: bar.placeName(modelData)
+                                Accessible.checked: on
+                                // A screen, and where the bar is on it.
+                                Icon {
+                                    anchors.centerIn: parent
+                                    size: 16
+                                    strokeWidth: 2
+                                    color: placeOption.ink
+                                    path: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"
+                                }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    size: 16
+                                    strokeWidth: modelData === "float" ? 4 : 2.5
+                                    color: placeOption.ink
+                                    path: modelData === "top" ? "M8.2 7.75h7.6" : modelData === "left" ? "M6.75 9.2v5.6"
+                                        : modelData === "right" ? "M17.25 9.2v5.6" : "M8 9h.01"
+                                }
+                                MouseArea {
+                                    id: placeArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: { bar.closeMenus(); bar.placePicked(modelData); }
+                                }
                             }
                         }
                     }
                 }
-            }
-            MenuSeparator { width: parent.width }
-            MenuRow { width: parent.width; label: I18n.t("Session settings…"); onClicked: { bar.closeMenus(); bar.sessionSettingsRequested(); } }
-            MenuRow {
-                width: parent.width
-                visible: !bar.floating
-                label: I18n.t("Hide this bar")
-                onClicked: { bar.close(); bar.collapsed(); }
+                MenuSeparator { width: parent.width }
+                MenuRow { width: parent.width; label: I18n.t("Session settings…"); onClicked: { bar.closeMenus(); bar.sessionSettingsRequested(); } }
+                MenuRow {
+                    width: parent.width
+                    visible: !bar.floating
+                    label: I18n.t("Hide this bar")
+                    onClicked: { bar.close(); bar.collapsed(); }
+                }
+                MenuSeparator { width: parent.width }
+                MenuRow { objectName: "sessionsLine"; width: parent.width; label: I18n.t("Sessions"); hasArrow: true; value: bar.sessions.length > 0 ? String(bar.sessions.length) : ""; onClicked: bar.openSessions() }
             }
         }
     }

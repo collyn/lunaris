@@ -1,3 +1,4 @@
+import { sessionDetail, type ViewerSession } from '../viewerSessions';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   BITRATES, CHROMAS, CODECS, DISPLAY_MODES, FPS_MATCH_DISPLAY, FPS_OPTIONS, MOUSE_QUEUES, NATIVE_RESOLUTION, RESOLUTIONS,
@@ -105,6 +106,10 @@ type Props = {
   /** Application windows' own settings (the desktop app's windows of one
    *  application): shown when given. */
   appWindow?: { values: AppWindowPrefs; onChange: (values: AppWindowPrefs) => void };
+  /** In a session: the sessions on the computer (sessions.ts). `refresh`
+   *  asks for the list again (while the Sessions page is open); `end` ends
+   *  another's (administrators: `canEnd`). */
+  sessions?: { list: ViewerSession[]; canEnd: boolean; refresh: () => void; end: (id: string) => void };
 };
 
 /** The encoders offered when the remote computer has not said which it has. */
@@ -124,7 +129,7 @@ const encoderChoices = (reported: string[], chosen: string): string[] => {
   return list;
 };
 
-type Category = 'video' | 'apps' | 'display' | 'network' | 'audio' | 'sharing' | 'host' | 'input' | 'controllers';
+type Category = 'video' | 'apps' | 'display' | 'network' | 'audio' | 'sharing' | 'host' | 'sessions' | 'input' | 'controllers';
 
 const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'video', label: 'Video', icon: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></> },
@@ -134,6 +139,7 @@ const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
   { key: 'audio', label: 'Audio', icon: <><path d="M4 9v6h4l5 4V5L8 9H4z" /><path d="M16 9a3.5 3.5 0 0 1 0 6M18.5 6.5a7 7 0 0 1 0 11" /></> },
   { key: 'sharing', label: 'Clipboard & files', icon: <><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2" /></> },
   { key: 'host', label: 'Remote computer', icon: <><rect x="4" y="4" width="16" height="6" rx="1" /><rect x="4" y="14" width="16" height="6" rx="1" /><path d="M8 7h.01M8 17h.01" /></> },
+  { key: 'sessions', label: 'Sessions', icon: <><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0" /><circle cx="17" cy="9" r="2.5" /><path d="M15.5 14.2A5 5 0 0 1 21 19" /></> },
   { key: 'input', label: 'Input', icon: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" /></> },
   { key: 'controllers', label: 'Controllers', icon: <><path d="M7 7h10a5 5 0 0 1 4.9 6l-.8 4a2.5 2.5 0 0 1-4.4 1.1L15 16H9l-1.7 2.1a2.5 2.5 0 0 1-4.4-1.1l-.8-4A5 5 0 0 1 7 7z" /><path d="M7.5 10v3M6 11.5h3M15.5 11h.01M17.5 13h.01" /></> },
 ];
@@ -141,6 +147,44 @@ const CATEGORIES: { key: Category; label: string; icon: ReactNode }[] = [
 const Icon = ({ children }: { children: ReactNode }) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
 );
+
+/** The Sessions page: who watches this computer now; an administrator
+ *  ends another's session. The list is asked for again every 3 s while
+ *  the page is open. */
+const SessionsPage = ({ sessions }: { sessions: NonNullable<Props['sessions']> }) => {
+  const { refresh } = sessions;
+  useEffect(() => {
+    refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+  return (
+    <>
+      <h3 className="ssd-section">{t('Sessions on this computer')}</h3>
+      <div className="ssd-card ssd-sessions">
+        {sessions.list.length === 0 && <div className="ssd-row-hint">{t('Loading…')}</div>}
+        {sessions.list.map(v => (
+          <div className="ssd-row" key={v.id} data-session={v.id}>
+            <div className="ssd-row-text">
+              <div className="ssd-row-title">
+                {v.name}{v.you && <span className="ssd-session-you"> · {t('You')}</span>}
+              </div>
+              <div className="ssd-row-hint">{sessionDetail(v, t)}</div>
+            </div>
+            {sessions.canEnd && !v.you && (
+              <button type="button" className="btn-secondary" onClick={() => {
+                if (window.confirm(t('End the session of %1?', v.name))) sessions.end(v.id);
+              }}>{t('End')}</button>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="ssd-row-hint">{sessions.canEnd
+        ? t('You can end the other sessions; the person is told the manager or an administrator ended it.')
+        : t("Only an administrator or the manager of this computer's group can end another session.")}</p>
+    </>
+  );
+};
 
 /** "Name + explanation" on the left, the control on the right. */
 const Row = ({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) => (
@@ -210,7 +254,7 @@ const useStoredViewer = (): ViewerSettings => {
  */
 export default function StreamSettingsDialog({
   hostName, hostAddress, sourceOnly, monitorsOffOffered = true, privacyOffered = true, hostInfo, gameMouse, values, onChange, onCancel, onSave, saveLabel, footerNote, displays, unsupportedCodecs = [],
-  codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings, appWindow,
+  codecLabels = {}, encoders = [], viewer: viewerProp, onUseDefaults, ownSettings, appWindow, sessions,
 }: Props) {
   const [category, setCategory] = useState<Category>('video');
   // Ask the remote computer to record its microphone too (sent with the
@@ -262,7 +306,7 @@ export default function StreamSettingsDialog({
 
         <div className="ssd-body">
           <nav className="ssd-nav">
-            {CATEGORIES.filter(c => c.key !== 'apps' || appWindow).map(c => (
+            {CATEGORIES.filter(c => (c.key !== 'apps' || appWindow) && (c.key !== 'sessions' || sessions)).map(c => (
               <button key={c.key} type="button" className={`ssd-nav-item${c.key === category ? ' active' : ''}`} onClick={() => setCategory(c.key)}>
                 <Icon>{c.icon}</Icon>
                 <span>{t(c.label)}</span>
@@ -499,6 +543,10 @@ export default function StreamSettingsDialog({
                   </Row>
                 </div>
               </>
+            )}
+
+            {category === 'sessions' && sessions && (
+              <SessionsPage sessions={sessions} />
             )}
 
             {category === 'host' && (

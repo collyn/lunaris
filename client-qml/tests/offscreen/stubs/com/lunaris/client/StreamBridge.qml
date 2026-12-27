@@ -42,6 +42,15 @@ StubBridge {
     property var displaysAsked: []
     property string display: ""
     function streamDisplay() { return stub.display; }
+    // The codecs that can be chosen, as the bridge's JSON list.
+    property var codecsUsable: []
+    function usableCodecs() { return JSON.stringify(stub.codecsUsable); }
+    // The Sessions list: how often it was asked for, the sessions ended.
+    signal viewersUpdated(string json)
+    property int viewersAsked: 0
+    property var viewersEnded: []
+    function requestViewers() { stub.viewersAsked += 1; return true; }
+    function endViewer(id) { stub.viewersEnded = stub.viewersEnded.concat([id]); return true; }
     function setStreamDisplay(id, fps) {
         stub.display = id;
         stub.displaysAsked = stub.displaysAsked.concat([{ id: id, fps: fps }]);

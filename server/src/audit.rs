@@ -98,6 +98,8 @@ pub mod kind {
 pub mod reason {
     /// The viewer closed it.
     pub const CLOSED: &str = "closed";
+    /// An administrator ended it from another viewer's Sessions list.
+    pub const ENDED_BY_ADMIN: &str = "ended_by_admin";
     /// The viewer's connection to the server went away.
     pub const DISCONNECTED: &str = "disconnected";
     /// The computer ended it (the person at it, or the agent).
@@ -160,6 +162,8 @@ enum Job {
 struct Conn {
     user_id: String,
     ip: Option<String>,
+    /// "web" or "app" (`set_client`); "" not said.
+    client: String,
 }
 
 #[derive(Clone)]
@@ -167,6 +171,18 @@ struct Open {
     host_id: String,
     user_id: String,
     started: i64,
+    /// The computer shown through the host (a stream's; None: its screen).
+    source_id: Option<String>,
+}
+
+/// A stream session open now (`Audit::streams_on`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStream {
+    pub conn_id: String,
+    pub user_id: String,
+    pub ip: Option<String>,
+    pub client: String,
+    pub started: i64,
 }
 
 pub struct Audit {
@@ -290,7 +306,42 @@ impl Audit {
 
     /// A client WebSocket of `user_id` from `ip` opened.
     pub fn conn_opened(&self, conn_id: &str, user_id: &str, ip: Option<String>) {
-        self.conns.lock().unwrap().insert(conn_id.to_string(), Conn { user_id: user_id.to_string(), ip });
+        self.conns.lock().unwrap().insert(conn_id.to_string(), Conn { user_id: user_id.to_string(), ip, client: String::new() });
+    }
+
+    /// What the connection `conn_id` is ("web" or "app"), for the Sessions list.
+    pub fn set_client(&self, conn_id: &str, client: &str) {
+        if let Some(conn) = self.conns.lock().unwrap().get_mut(conn_id) {
+            conn.client = client.to_string();
+        }
+    }
+
+    /// The stream sessions open on `host_id` showing `source_id` (None: its
+    /// own screen), oldest first.
+    pub fn streams_on(&self, host_id: &str, source_id: Option<&str>) -> Vec<OpenStream> {
+        let streams = self.streams.lock().unwrap();
+        let conns = self.conns.lock().unwrap();
+        let mut list: Vec<OpenStream> = streams
+            .iter()
+            .filter(|(_, o)| o.host_id == host_id && o.source_id.as_deref() == source_id)
+            .map(|(conn_id, o)| {
+                let conn = conns.get(conn_id);
+                OpenStream {
+                    conn_id: conn_id.clone(),
+                    user_id: o.user_id.clone(),
+                    ip: conn.and_then(|c| c.ip.clone()),
+                    client: conn.map(|c| c.client.clone()).unwrap_or_default(),
+                    started: o.started,
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.conn_id.cmp(&b.conn_id)));
+        list
+    }
+
+    /// The host and source of the stream session of `conn_id`, if it has one.
+    pub fn stream_of(&self, conn_id: &str) -> Option<(String, Option<String>)> {
+        self.streams.lock().unwrap().get(conn_id).map(|o| (o.host_id.clone(), o.source_id.clone()))
     }
 
     /// The connection went away: what it still had ends now.
@@ -331,7 +382,7 @@ impl Audit {
         let started = now_ms();
         self.streams.lock().unwrap().insert(
             conn_id.to_string(),
-            Open { host_id: host_id.to_string(), user_id: user_id.clone(), started },
+            Open { host_id: host_id.to_string(), user_id: user_id.clone(), started, source_id: source_id.map(str::to_string) },
         );
         let mut detail = json!({ "conn": conn_id });
         if let Some(source) = source_id {
@@ -385,7 +436,7 @@ impl Audit {
         let started = now_ms();
         self.files.lock().unwrap().insert(
             conn_id.to_string(),
-            Open { host_id: host_id.to_string(), user_id: user_id.clone(), started },
+            Open { host_id: host_id.to_string(), user_id: user_id.clone(), started, source_id: source_id.map(str::to_string) },
         );
         let mut detail = json!({ "conn": conn_id });
         if let Some(source) = source_id {

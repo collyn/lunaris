@@ -157,6 +157,15 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         .execute(&pool)
         .await?;
     // Tables made by builds before the column (additive).
+    // A group's manager (admin.rs): the owner of its computers, who may end
+    // other people's sessions on them and uses them. Added: no group had one.
+    let group_columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('groups')")
+        .fetch_all(&pool)
+        .await?;
+    if !group_columns.iter().any(|c| c == "manager_id") {
+        sqlx::query("ALTER TABLE groups ADD COLUMN manager_id TEXT;").execute(&pool).await?;
+    }
+
     let session_columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('user_sessions')")
         .fetch_all(&pool)
         .await?;

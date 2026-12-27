@@ -196,6 +196,67 @@ Item {
             shot("top-picture-after");
         }
 
+        // More › Sessions: who watches the computer; asked for when opened
+        // and every 3 s while open; an administrator ends another's with End
+        // pressed twice, never their own; others only see the list.
+        function test_sessions() {
+            var now = Date.now();
+            var list = { viewers: [
+                { id: "c1", name: "ann", client: "web", ip: "10.0.0.1", started_ms: now - 5 * 60000, you: false },
+                { id: "c2", name: "bob", client: "app", ip: "10.0.0.2", started_ms: now, you: true } ], can_end: true };
+            press("simpleMoreButton");
+            press("sessionsLine");
+            compare(bar.sub, "sessions");
+            compare(bridge.viewersAsked, 1);
+            bridge.viewersUpdated(JSON.stringify(list));
+            wait(100);
+            // (Lines made by a Repeater are found from their list.)
+            var row = function (name) { var r = findChild(findChild(app, "sessionsBack").parent, name); verify(r !== null, name); return r; };
+            var ann = row("session-c1");
+            verify(ann !== null);
+            verify(row("endSession-c1").visible);
+            verify(!row("endSession-c2").visible, "not one's own");
+            shot("top-more-sessions");
+            mouseClick(row("endSession-c1"));
+            compare(bridge.viewersEnded.length, 0, "the first press asks");
+            mouseClick(row("endSession-c1"));
+            compare(bridge.viewersEnded, ["c1"]);
+            tryCompare(bridge, "viewersAsked", 2, 4000, "asked again while open");
+            // Not an administrator: no End.
+            list.can_end = false;
+            bridge.viewersUpdated(JSON.stringify(list));
+            wait(100);
+            verify(!row("endSession-c1").visible);
+            mouseClick(findChild(app, "sessionsBack"));
+            compare(bar.sub, "");
+        }
+
+        // A codec the host does not stream (or this app cannot decode) is
+        // shown greyed, with why, and cannot be picked; Auto always can.
+        function test_codecs_the_host_lacks() {
+            var last = function () { return bridge.configs[bridge.configs.length - 1]; };
+            bridge.codecsUsable = ["h264"];
+            bridge.capabilitiesUpdated("[]", "[]", "", "macos", "[]");
+            press("simplePictureButton");
+            press("setting-codec");
+            verify(choice("h264").enabled);
+            verify(choice("auto").enabled);
+            verify(!choice("h265").enabled);
+            verify(!choice("av1").enabled);
+            compare(choice("h265").small, "Not supported by this computer");
+            shot("top-picture-codec-limited");
+            var before = bridge.configs.length;
+            mouseClick(choice("h265"));
+            compare(bridge.configs.length, before, "a codec the host lacks is not taken");
+            pressChoice("h264");
+            compare(last().codec, "h264");
+            // Not said by the host: every codec is offered.
+            bridge.codecsUsable = [];
+            bridge.capabilitiesUpdated("[]", "[]", "", "linux", "[]");
+            press("setting-codec");
+            verify(choice("av1").enabled);
+        }
+
         // The Screen menu: the host's screens, and its virtual screen with a
         // frame rate and what becomes of its monitors (not offered for a Mac).
         function test_screens_and_the_virtual_screen() {

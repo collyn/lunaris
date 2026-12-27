@@ -1316,6 +1316,11 @@ pub(crate) fn codec_support_bits() -> u32 {
     *BITS.get_or_init(probe_codec_support)
 }
 
+/// The codec names of `codec_support_bits` ("h264", "h265", "av1").
+pub(crate) fn codecs_of_bits(bits: u32) -> Vec<String> {
+    common::codecs_of_mode_bits(bits)
+}
+
 fn probe_codec_support() -> u32 {
     let encoders = lunaris_media::encode::list_available_encoders();
     let h264 = codec_supported_for_realtime(&encoders, lunaris_media::VideoCodec::H264, false);
@@ -3001,6 +3006,9 @@ async fn run_session_logic(
                                 .collect(),
                             // The game mouse is this computer's own.
                             game_mouse: if own_screen { crate::game_mouse::availability().map(str::to_string) } else { None },
+                            // What this computer encodes; another computer
+                            // shown may send its own codecs: not said then.
+                            codecs: if own_screen { Some(codecs_of_bits(codec_support_bits())) } else { None },
                         },
                     );
                     if let Err(e) = agent_tx_clone.send(resp) {

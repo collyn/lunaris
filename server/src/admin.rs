@@ -417,6 +417,12 @@ pub async fn delete_user(
         .execute(&mut *tx)
         .await
         .map_err(fail)?;
+    // The groups it managed have no manager now.
+    sqlx::query("UPDATE groups SET manager_id = NULL WHERE manager_id = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(fail)?;
     let deleted = sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&user_id)
         .execute(&mut *tx)
@@ -566,6 +572,14 @@ pub async fn list_groups(
         .fetch_all(&state.db)
         .await
         .map_err(db_err)?;
+        let manager: Option<UserBrief> = sqlx::query_as::<_, (String, String)>(
+            "SELECT u.id, u.username FROM groups g INNER JOIN users u ON u.id = g.manager_id WHERE g.id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(db_err)?
+        .map(|(id, username)| UserBrief { id, username });
 
         groups.push(GroupInfo {
             id,
@@ -581,6 +595,7 @@ pub async fn list_groups(
                 .into_iter()
                 .map(|(id, name)| HostBrief { id, name })
                 .collect(),
+            manager,
         });
     }
 
@@ -632,6 +647,7 @@ pub async fn create_group(
             host_count: 0,
             users: Vec::new(),
             hosts: Vec::new(),
+            manager: None,
         }),
     ))
 }
@@ -757,6 +773,32 @@ pub async fn update_group(
         }
     }
 
+    if let Some(ref manager_id) = payload.manager_id {
+        let manager = manager_id.trim();
+        if !manager.is_empty() {
+            let known: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
+                .bind(manager)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| {
+                    error!("Database error: {}", e);
+                    (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Internal Database Error" })))
+                })?;
+            if known.is_none() {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "That user does not exist" }))));
+            }
+        }
+        sqlx::query("UPDATE groups SET manager_id = ? WHERE id = ?")
+            .bind((!manager.is_empty()).then_some(manager))
+            .bind(&group_id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| {
+                error!("Database error: {}", e);
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to update group" })))
+            })?;
+    }
+
     info!("Admin updated group: {}", group_id);
     {
         let name: Option<String> = sqlx::query_scalar("SELECT name FROM groups WHERE id = ?")
@@ -775,10 +817,19 @@ pub async fn update_group(
         if let Some(hosts) = &payload.host_ids {
             changes["computers"] = serde_json::json!(hosts.len());
         }
+        if let Some(manager) = &payload.manager_id {
+            let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+                .bind(manager.trim())
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
+            changes["manager"] = serde_json::json!(name);
+        }
         state.audit.action(&_admin.user_id, &_admin.username, crate::audit::kind::GROUP_CHANGED, None, changes);
     }
-    if payload.user_ids.is_some() || payload.host_ids.is_some() {
-        // Members or computers left the group: what they lost ends now.
+    if payload.user_ids.is_some() || payload.host_ids.is_some() || payload.manager_id.is_some() {
+        // Members or computers left the group (or its manager changed): what they lost ends now.
         crate::signaling::end_sessions_without_access(&state).await;
     }
 
@@ -830,6 +881,7 @@ pub async fn update_group(
             host_count: host_count.0,
             users: Vec::new(),
             hosts: Vec::new(),
+            manager: None,
         }),
     ))
 }
@@ -1215,10 +1267,10 @@ mod authz_tests {
         };
 
         // u1 leaves the group (a rename alone changes nothing).
-        let rename = UpdateGroupRequest { name: Some("G2".into()), note: None, user_ids: None, host_ids: None };
+        let rename = UpdateGroupRequest { name: Some("G2".into()), note: None, user_ids: None, host_ids: None, manager_id: None };
         assert!(update_group(as_admin("a1"), State(state.clone()), Path("g".into()), Json(rename)).await.is_ok());
         assert!(agent_rx.rx_try().is_none());
-        let members = UpdateGroupRequest { name: None, note: None, user_ids: Some(vec![]), host_ids: None };
+        let members = UpdateGroupRequest { name: None, note: None, user_ids: Some(vec![]), host_ids: None, manager_id: None };
         assert!(update_group(as_admin("a1"), State(state.clone()), Path("g".into()), Json(members)).await.is_ok());
         assert_eq!(ended(&mut agent_rx).as_deref(), Some("c-u1"));
         assert!(agent_rx.rx_try().is_none(), "the admin's session goes on");

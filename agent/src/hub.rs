@@ -180,7 +180,10 @@ pub fn target_of(sig: &SignalingMessage) -> Option<&str> {
         | SourceStatus { target_id, .. }
         | AccessRequest { target_id, .. }
         | InstallGameMouse { target_id }
-        | GameMouseInstalled { target_id, .. } => Some(target_id),
+        | GameMouseInstalled { target_id, .. }
+        | ListViewers { target_id }
+        | Viewers { target_id, .. }
+        | EndViewer { target_id, .. } => Some(target_id),
         // A chat line is for everyone in the chat, not for one connection.
         ChatMessage { .. } | Error { .. } => None,
     }
@@ -209,7 +212,10 @@ pub fn with_target(mut sig: SignalingMessage, target: &str) -> SignalingMessage 
         | SourceStatus { target_id, .. }
         | AccessRequest { target_id, .. }
         | InstallGameMouse { target_id }
-        | GameMouseInstalled { target_id, .. } => *target_id = target.to_string(),
+        | GameMouseInstalled { target_id, .. }
+        | ListViewers { target_id }
+        | Viewers { target_id, .. }
+        | EndViewer { target_id, .. } => *target_id = target.to_string(),
         ChatMessage { .. } | Error { .. } => {}
     }
     sig
