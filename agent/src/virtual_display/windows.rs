@@ -4,9 +4,12 @@
 //! `drivers\vdd-win10` (an older release of it: 26.12.x makes no monitor
 //! there and crashes in WUDFHost, 24.12.24 works).
 //!
+//! - Only the device Lunaris made is touched (`whose.rs`): cloud computers
+//!   have the same driver as their own screen. Where another program uses
+//!   it, nothing is installed.
 //! - `install` (the installer runs `lunaris-agent virtual-display install`
-//!   elevated): makes its root device `Root\MttVDD`, installs the driver on
-//!   it and disables it. The catalog's signer is trusted only while the
+//!   elevated): makes its root device `Root\MttVDD`, disabled, and installs
+//!   the driver on it. The catalog's signer is trusted only while the
 //!   driver is installed (Windows would ask "install this device
 //!   software?" otherwise, and a silent install cannot answer): it is
 //!   removed from Trusted Publishers again unless it was there before.
@@ -28,10 +31,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Registry::*;
 
+use super::whose::{self, Adapter, Known, HARDWARE_ID};
 use super::Mode;
 
-/// The driver's hardware id (its INF's).
-const HARDWARE_ID: &str = "Root\\MttVDD";
 /// Its device's description (the INF's DeviceName), which is also the
 /// adapter's name in EnumDisplayDevices.
 const DEVICE_STRING: &str = "Virtual Display Driver";
@@ -127,10 +129,22 @@ fn hardware_ids(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Vec<String> {
     words.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
-/// The driver's device, when it was made (present or disabled).
-fn find_device() -> Option<Device> {
+/// When a device was first installed here (Unix seconds).
+fn first_installed(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<i64> {
+    // DEVPKEY_Device_FirstInstallDate
+    let key = DEVPROPKEY { fmtid: windows::core::GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29), pid: 101 };
+    let mut kind = Default::default();
+    let mut buf = [0u8; 8];
+    unsafe { SetupDiGetDevicePropertyW(set, data, &key, &mut kind, Some(&mut buf), None, 0) }.ok()?;
+    // FILETIME: 100 ns since 1601.
+    Some((u64::from_le_bytes(buf) / 10_000_000) as i64 - 11_644_473_600)
+}
+
+/// Runs `f` on this computer's display adapters until it gives something.
+/// The set goes to `f`'s device only when it takes it.
+fn on_adapters<T>(mut f: impl FnMut(HDEVINFO, &SP_DEVINFO_DATA, String) -> Option<T>) -> Option<T> {
     unsafe {
-        let set = SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_DISPLAY), PCWSTR::null(), None, SETUP_DI_GET_CLASS_DEVS_FLAGS(0)).ok()?;
+        let set = SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_DISPLAY), PCWSTR::null(), None, DIGCF_PRESENT).ok()?;
         let mut index = 0;
         loop {
             let mut data = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
@@ -139,21 +153,120 @@ fn find_device() -> Option<Device> {
                 return None;
             }
             index += 1;
-            if hardware_ids(set, &data).iter().any(|id| id.eq_ignore_ascii_case(HARDWARE_ID)) {
-                let mut id = vec![0u16; 512];
-                let instance_id = match SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id), None) {
-                    Ok(()) => from_wide(&id),
-                    Err(_) => continue,
-                };
-                return Some(Device { set, data, instance_id });
+            let mut id = vec![0u16; 512];
+            if SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id), None).is_err() {
+                continue;
+            }
+            if let Some(found) = f(set, &data, from_wide(&id)) {
+                return Some(found);
             }
         }
     }
 }
 
-/// Whether the driver's device was made (the installer did it).
+fn adapters() -> Vec<Adapter> {
+    let mut all = Vec::new();
+    on_adapters::<()>(|set, data, instance_id| {
+        all.push(Adapter { instance_id, hardware_ids: hardware_ids(set, data), first_installed: first_installed(set, data) });
+        None
+    });
+    all
+}
+
+fn device(instance_id: &str) -> Option<Device> {
+    on_adapters(|set, data, id| id.eq_ignore_ascii_case(instance_id).then(|| Device { set, data: *data, instance_id: id }))
+}
+
+/// Where the instance id of the device Lunaris made is written down.
+fn device_note() -> PathBuf {
+    config_dir().join("device")
+}
+
+/// The settings' folder the driver is pointed at.
+fn driver_path() -> Option<String> {
+    let key = wide(DRIVER_KEY);
+    let name = wide("VDDPATH");
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size))
+    };
+    (r == ERROR_SUCCESS).then(|| from_wide(&buf))
+}
+
+fn known() -> Known {
+    let unix = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+    Known {
+        recorded: std::fs::read_to_string(device_note()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        path_is_ours: driver_path().is_some_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(&config_dir().to_string_lossy())),
+        folder_made: std::fs::metadata(config_dir()).ok().and_then(|m| m.created().ok()).and_then(unix),
+    }
+}
+
+/// The device Lunaris made (present, disabled or not).
+fn find_device() -> Option<Device> {
+    let adapters = adapters();
+    let id = whose::own(&adapters, &known())?.instance_id.clone();
+    device(&id)
+}
+
+/// The driver no longer reads Lunaris's settings (its own place again).
+fn forget_driver_path() {
+    let key = wide(DRIVER_KEY);
+    let name = wide("VDDPATH");
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    }
+}
+
+/// Versions before 0.12.3 took another program's Virtual Display Driver for
+/// their own: pointed it at their settings and turned it off. It gets its
+/// own settings and runs again.
+fn give_back(adapters: &[Adapter], known: &Known) {
+    if !known.path_is_ours || whose::own(adapters, known).is_some() {
+        return;
+    }
+    let taken = whose::foreign_vdd(adapters, known);
+    if taken.is_empty() {
+        return;
+    }
+    forget_driver_path();
+    for a in taken {
+        let Some(node) = device(&a.instance_id).and_then(|d| devnode(&d).ok()) else { continue };
+        if !running(node) {
+            match enable(node, true) {
+                Ok(()) => eprintln!("Turned {} on again: another program's screen, turned off by an earlier Lunaris.", a.instance_id),
+                Err(e) => eprintln!("{}: {e}", a.instance_id),
+            }
+        }
+    }
+}
+
+/// The version of the driver a device runs with.
+fn driver_version(device: &Device) -> Option<String> {
+    let mut buf = vec![0u8; 512];
+    unsafe { SetupDiGetDeviceRegistryPropertyW(device.set, &device.data, SPDRP_DRIVER, None, Some(&mut buf), None) }.ok()?;
+    let words: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let key = wide(&format!("SYSTEM\\CurrentControlSet\\Control\\Class\\{}", from_wide(&words)));
+    let name = wide("DriverVersion");
+    let mut value = [0u16; 128];
+    let mut size = (value.len() * 2) as u32;
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(value.as_mut_ptr() as *mut _), Some(&mut size))
+    };
+    (r == ERROR_SUCCESS).then(|| from_wide(&value))
+}
+
+/// Another program has this driver too: its settings' place is shared, so
+/// Lunaris's screen stays off.
+fn shared_driver() -> bool {
+    !whose::foreign_vdd(&adapters(), &known()).is_empty()
+}
+
+/// Whether the virtual screen can be shown: Lunaris's device was made (the
+/// installer did it) and no other program uses the driver.
 pub fn installed() -> bool {
-    find_device().is_some()
+    find_device().is_some() && !shared_driver()
 }
 
 fn devnode(device: &Device) -> Result<u32, String> {
@@ -329,6 +442,28 @@ pub fn install() -> Result<(), String> {
     // ProgramData's permissions (every user may create files in it), or be
     // one somebody made before (a link is refused).
     crate::win_service::secure_data_dir()?;
+    let (there, known) = (adapters(), known());
+    give_back(&there, &known);
+    if let Some(other) = whose::foreign_vdd(&there, &known).first() {
+        println!(
+            "The virtual screen is not installed: another program uses the same driver ({}, {}), and its screen is left as it is.",
+            other.instance_id,
+            other.hardware_ids.first().map(String::as_str).unwrap_or("?")
+        );
+        return Ok(());
+    }
+    // Here already with this driver: an update leaves it alone (installing
+    // it again starts the screen for a moment).
+    if let Some(device) = find_device() {
+        let ours = std::fs::read(&inf).ok().and_then(|b| whose::inf_version(&b));
+        if ours.is_some() && ours == driver_version(&device) {
+            if let Err(e) = std::fs::write(device_note(), &device.instance_id) {
+                eprintln!("{}: {e}", device_note().display());
+            }
+            println!("The virtual screen is installed already.");
+            return Ok(());
+        }
+    }
     write_settings(Mode { width: 1920, height: 1080, fps: 60 })?;
     eprintln!("Trusting the driver's signer for the install...");
     let _trust = trust_signer(&dir.join("MttVDD.cat"))?;
@@ -347,8 +482,19 @@ pub fn install() -> Result<(), String> {
                     SetupDiSetDeviceRegistryPropertyW(set, &mut data, SPDRP_HARDWAREID, Some(&bytes))
                 })
                 .and_then(|()| SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&data)));
+            let id = made.as_ref().ok().and_then(|()| {
+                // Off before it has a driver: Windows never sees its screen.
+                let off = CONFIGFLAG_DISABLED.0.to_le_bytes();
+                if let Err(e) = SetupDiSetDeviceRegistryPropertyW(set, &mut data, SPDRP_CONFIGFLAGS, Some(&off)) {
+                    eprintln!("The device could not be made turned off: {e}");
+                }
+                let mut id = vec![0u16; 512];
+                SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id), None).ok().map(|()| from_wide(&id))
+            });
             let _ = SetupDiDestroyDeviceInfoList(set);
             made.map_err(|e| format!("the virtual screen's device could not be made: {e}"))?;
+            let id = id.ok_or("the virtual screen's device has no name")?;
+            std::fs::write(device_note(), id).map_err(|e| format!("{}: {e}", device_note().display()))?;
         }
     }
     let inf_w = wide(&inf.to_string_lossy());
@@ -361,6 +507,7 @@ pub fn install() -> Result<(), String> {
     }
     // Off until a stream shows it.
     let device = find_device().ok_or("the virtual screen's device is gone")?;
+    std::fs::write(device_note(), &device.instance_id).map_err(|e| format!("{}: {e}", device_note().display()))?;
     let node = devnode(&device)?;
     if running(node) {
         enable(node, false)?;
@@ -379,19 +526,26 @@ pub fn install() -> Result<(), String> {
 }
 
 /// `lunaris-agent virtual-display uninstall`: the device and its driver go.
+/// Another program's stay, and so does the driver while one uses it.
 pub fn uninstall() -> Result<(), String> {
+    let (there, known) = (adapters(), known());
+    give_back(&there, &known);
+    let others = !whose::foreign_vdd(&there, &known).is_empty();
     if let Some(device) = find_device() {
         unsafe {
             DiUninstallDevice(HWND::default(), device.set, &device.data, 0, None).map_err(|e| format!("the virtual screen's device could not be removed: {e}"))?;
         }
     }
-    for dir in driver_dirs() {
+    for dir in driver_dirs().into_iter().filter(|_| !others) {
         let inf = wide(&dir.join("MttVDD.inf").to_string_lossy());
         unsafe {
             if let Err(e) = DiUninstallDriverW(None, PCWSTR(inf.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), None) {
                 log::warn!("[virtual display] the driver package stays: {e}");
             }
         }
+    }
+    if known.path_is_ours {
+        forget_driver_path();
     }
     let _ = std::fs::remove_dir_all(config_dir());
     Ok(())
@@ -483,6 +637,9 @@ fn set_mode(name: &str, mode: Mode) -> Result<(), String> {
 /// Turns the screen on at `mode`; its GDI name.
 pub fn turn_on(mode: Mode) -> Result<String, String> {
     let device = find_device().ok_or("The virtual screen is not installed on this computer.")?;
+    if shared_driver() {
+        return Err("Another program on this computer uses the same virtual display driver; Lunaris leaves it alone.".into());
+    }
     let node = devnode(&device)?;
     write_settings(mode)?;
     if running(node) {

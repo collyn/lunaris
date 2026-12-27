@@ -27,6 +27,8 @@ mod macos;
 mod windows;
 #[cfg(any(windows, test))]
 mod settings_xml;
+#[cfg(any(windows, test))]
+mod whose;
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
