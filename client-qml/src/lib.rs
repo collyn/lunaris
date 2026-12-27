@@ -15,6 +15,8 @@ pub mod files;
 pub mod gamepad;
 pub mod home_bridge;
 pub mod hosts;
+pub mod id_app;
+pub mod id_passwords;
 pub mod luma_tap;
 pub mod pointer_in_picture;
 pub mod input;

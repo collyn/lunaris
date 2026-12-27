@@ -3,8 +3,8 @@ import QtTest
 import "../../qml"
 
 // main.qml itself, off screen, with the stand-ins of stubs/: what the window
-// shows without a stream. Not signed in, the sign-in; signed in, the
-// account's computers; a computer opened from its card switches to the
+// shows without a stream. Not signed in, connecting by ID, and the sign-in
+// once it is asked for; signed in, the account's computers; a computer opened from its card switches to the
 // stream as a link does; a stream that ends (or fails) comes back to the
 // computers; the file manager opened from a card gives the list back when
 // it is closed. Pictures to out/.
@@ -24,6 +24,7 @@ Item {
         property var home: null
         property var homeView: null
         property var signInView: null
+        property var idHome: null
 
         readonly property var two: [
             { id: "a", name: "Office PC", status: "Online", os: "windows", version: "0.11.0", addresses: ["10.0.0.2"],
@@ -44,6 +45,7 @@ Item {
             home = findChild(app, "home");
             homeView = findChild(app, "homeView");
             signInView = findChild(app, "signInView");
+            idHome = findChild(app, "idHome");
             verify(bridge !== null && home !== null && homeView !== null && signInView !== null);
             wait(100);
         }
@@ -69,7 +71,49 @@ Item {
             return found;
         }
 
-        function test_without_a_sign_in_the_window_asks_for_one() {
+        function test_the_window_starts_with_the_ids() {
+            verify(!app.isStreamMode);
+            verify(idHome.visible);
+            verify(!signInView.visible);
+            verify(!homeView.visible);
+            compare(home.active, true);
+            verify(findChild(idHome, "idField").input.activeFocus);
+            shot("ids");
+            // To a server's sign-in and back.
+            mouseClick(findChild(idHome, "idServer"));
+            verify(signInView.visible);
+            verify(!idHome.visible);
+            mouseClick(findChild(signInView, "signInBack"));
+            verify(idHome.visible);
+            // Someone signed in goes between their computers and the IDs.
+            signIn();
+            verify(homeView.visible);
+            mouseClick(findChild(homeView, "homeById"));
+            verify(idHome.visible);
+            compare(findChild(idHome, "idServer").text, "My server's computers");
+            mouseClick(findChild(idHome, "idServer"));
+            verify(homeView.visible);
+        }
+
+        function test_a_computer_opened_by_its_id_has_no_chat_and_no_files() {
+            bridge.byId = true;
+            bridge.deeplinkReceived("lunaris://connect");
+            verify(app.isStreamMode);
+            verify(!idHome.visible);
+            verify(!findChild(app, "simpleChatButton").visible);
+            verify(!findChild(app, "simpleFilesButton").visible);
+            verify(!app.filesAllowed);
+            // Its end comes back to the IDs, with the reason.
+            bridge.streamFailed("That computer did not answer.");
+            verify(idHome.visible);
+            compare(findChild(idHome, "idNoticeText").text, "That computer did not answer.");
+            bridge.byId = false;
+            bridge.deeplinkReceived("lunaris://connect");
+            verify(!app.byId);
+        }
+
+        function test_the_sign_in_of_a_server() {
+            app.homeServer = true;
             verify(!app.isStreamMode);
             verify(signInView.visible);
             verify(!homeView.visible);
@@ -199,6 +243,7 @@ Item {
         }
 
         function test_a_link_starts_its_stream_from_the_sign_in_and_comes_back_to_it() {
+            app.homeServer = true;
             verify(signInView.visible);
             bridge.deeplinkReceived("lunaris://connect");
             verify(app.isStreamMode);

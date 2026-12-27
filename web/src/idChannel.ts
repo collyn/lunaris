@@ -1,6 +1,6 @@
-// ID access, the viewer's side (lunaris-space docs/id-protocol.md): a ticket
-// opens the hub's /v1/id/connect, the hub joins this page to the computer,
-// and the v3 handshake (crate id-handshake, as WASM) turns the password into
+// ID access, the viewer's side (lunaris-space docs/id-protocol.md): this
+// page's own key (and, signed in, a ticket) opens the hub's /v1/id/connect,
+// the hub joins this page to the computer, and the v3 handshake (crate id-handshake, as WASM) turns the password into
 // a channel only this page and the computer can read. The stream's signaling
 // (the JSON of /ws/client) then goes in that channel's records; StreamPlayer
 // sees a socket of its own (IdChannel.socket) and does not know the
@@ -16,6 +16,16 @@ export interface IdWasm {
     onPakeReply(text: string): { confirm(): string; channel(): SealChannel; free?(): void };
     free?(): void;
   };
+  /** This page's own key: the ID the computer knows it by. */
+  ViewerKey: new (secret: Uint8Array) => {
+    id(): string;
+    publicKey(): string;
+    /** Signs the hub's challenge for a connection to `computer`. */
+    signConnect(nonce: string, computer: string): string;
+    /** The first message inside the channel: who this is, proven. */
+    card(session: string, computer: string, name: string): string;
+    free?(): void;
+  };
   parseId(input: string): string | undefined;
 }
 
@@ -27,8 +37,10 @@ interface SealChannel {
 
 /**
  * Why a connection did not come about:
- * - from the hub: `ticket`, `offline`, `timeout` (the computer did not answer:
- *   not allowed, or locked for a while), `busy`, `limit`;
+ * - from the hub: `ticket`, `signature`, `offline`, `timeout` (the computer did
+ *   not answer: not allowed, or locked for a while), `busy`, `limit`,
+ *   `account` (the computer lets in Lunadesk accounts only, or is too old to
+ *   let in anyone else);
  * - from the computer: `password`, or another code it refused with;
  * - `key_changed`: the computer's key is not the one kept for this ID (see
  *   ConnectOptions.knownKey);
@@ -108,8 +120,11 @@ function parse(text: string | null): Record<string, unknown> | null {
 export interface ConnectOptions {
   /** The hub's /v1/id/connect address (wss://). */
   hub: string;
-  /** From the app's POST /api/id/ticket. */
-  ticket: string;
+  /** From the app's POST /api/id/ticket, when someone is signed in. */
+  ticket?: string;
+  /** This page's own key (32 bytes kept by the page) and the name shown at
+   *  the computer. Needed without a ticket. */
+  viewer?: { secret: Uint8Array; name: string };
   /** The computer's ID as typed (spaces and dashes are fine). */
   id: string;
   password: string;
@@ -147,7 +162,23 @@ export async function connectById(opts: ConnectOptions): Promise<IdChannel> {
   ws.onclose = () => frames.push(null);
   if (!opened) fail('network');
 
-  ws.send(JSON.stringify({ t: 'connect', ticket: opts.ticket, id }));
+  let key: InstanceType<IdWasm['ViewerKey']> | null = null;
+  if (opts.viewer) {
+    ws.send('{"t":"hello"}');
+    const challenge = parse(asText(await frames.next(STEP_MS)));
+    if (!challenge) fail('network');
+    if (challenge!.t === 'error') fail(typeof challenge!.code === 'string' ? challenge!.code : 'protocol');
+    if (challenge!.t !== 'challenge' || typeof challenge!.nonce !== 'string') fail('protocol');
+    try {
+      key = new opts.wasm.ViewerKey(opts.viewer.secret);
+      const ticket = opts.ticket ? { ticket: opts.ticket } : {};
+      ws.send(JSON.stringify({ t: 'connect', ...ticket, id, key: key.publicKey(), sig: key.signConnect(challenge!.nonce as string, id) }));
+    } catch {
+      fail('protocol');
+    }
+  } else {
+    ws.send(JSON.stringify({ t: 'connect', ticket: opts.ticket, id }));
+  }
   // The hub may wait up to 10 s for the computer.
   const ready = parse(asText(await frames.next(STEP_MS)));
   if (!ready) fail('network');
@@ -196,12 +227,16 @@ export async function connectById(opts: ConnectOptions): Promise<IdChannel> {
     const channel = done!.channel();
     done!.free?.();
     const ice = Array.isArray(ready!.ice) ? (ready!.ice as unknown[]).filter((u): u is string => typeof u === 'string') : [];
-    return new IdChannel(ws, channel, frames, ice, agentKey.toLowerCase());
+    const open = new IdChannel(ws, channel, frames, ice, agentKey.toLowerCase());
+    // Before anything else: the computer waits for it.
+    if (key) open.sendText(key.card(ready!.session as string, id, opts.viewer!.name));
+    return open;
   } catch (e) {
     if (e instanceof IdConnectError) throw e;
     return fail('protocol');
   } finally {
     hs?.free?.();
+    key?.free?.();
   }
 }
 

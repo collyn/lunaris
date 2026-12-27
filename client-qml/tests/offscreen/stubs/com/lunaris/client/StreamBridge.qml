@@ -90,6 +90,9 @@ StubBridge {
     function setKeyboardGrab(grab) { stub.keyboardGrabs = stub.keyboardGrabs.concat([grab]); }
     function setPointerLocked(locked) {}
     function currentHostId() { return "stub-host"; }
+    // Opened by an ID.
+    property bool byId: false
+    function sessionById() { return byId; }
     // The game mouse packets "sent" (true: on).
     property var gameMice: []
     function sendGameMouse(on) { stub.gameMice = stub.gameMice.concat([on]); }

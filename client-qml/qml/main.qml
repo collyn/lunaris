@@ -510,16 +510,23 @@ ApplicationWindow {
     }
 
     // ---- The app's home: the sign-in, then the account's computers ----
-    // Shown whenever no stream is (HomeView or SignInView, at the end of
-    // this file's views); `homeBridge` holds its state.
+    // Shown whenever no stream is, at the end of this file's views:
+    // IdHome (this computer's ID, and another's), or, for a server's
+    // computers, SignInView and HomeView. `homeBridge` holds their state.
     property bool homeSignedIn: false
+    // The server's side is shown: chosen, or someone is signed in to one.
+    property bool homeServer: false
+    // The stream shown was opened by an ID: no chat, no files.
+    property bool byId: false
+    readonly property bool filesAllowed: ViewPrefs.fileTransfer && !byId
     // Set once the window is up without a stream to start at once.
     property bool homeReady: false
     readonly property bool homeShown: !window.isStreamMode
     // The computers are kept up to date only while they are looked at.
     readonly property bool homeActive: homeReady && homeShown && window.visible && !homeFiles.visible
     onHomeActiveChanged: homeBridge.setActive(homeActive)
-    onHomeSignedInChanged: focusHome()
+    onHomeSignedInChanged: { if (homeSignedIn) homeServer = true; focusHome(); }
+    onHomeServerChanged: focusHome()
     function readHome() {
         var state = {};
         try { state = JSON.parse(homeBridge.state()) || {}; } catch (e) { state = {}; }
@@ -527,7 +534,8 @@ ApplicationWindow {
     }
     function focusHome() {
         if (!window.homeShown || homeFiles.visible) return;
-        if (window.homeSignedIn) homeView.forceActiveFocus();
+        if (!window.homeServer) idHome.focusFirst();
+        else if (window.homeSignedIn) homeView.forceActiveFocus();
         else signInView.focusFirst();
     }
     // The stream is over (ended here, failed, or closed by the other side).
@@ -800,6 +808,7 @@ ApplicationWindow {
                 // The files of a computer opened from the home give way.
                 if (homeFiles.visible) homeFiles.close();
                 window.appWindow = bridge.appWindowMode();
+                window.byId = bridge.sessionById();
                 window.isStreamMode = true;
                 // Opened for a game gone full screen (openFullRemote).
                 if (!window.appWindow && bridge.startsFullScreen()) window.visibility = Window.FullScreen;
@@ -1570,6 +1579,7 @@ ApplicationWindow {
         vsyncOffered: window.vsyncSwitchable
         vsyncOn: ViewPrefs.vsync
         chatOpen: chatPanel.opened
+        screenOnly: window.byId
         chatUnread: chatPanel.unread
         sessions: window.viewerSessions
         sessionsCanEnd: window.viewerSessionsCanEnd
@@ -1630,7 +1640,7 @@ ApplicationWindow {
     // Files dropped on the stream go to the remote computer.
     DropArea {
         anchors.fill: parent
-        enabled: window.isStreamMode && !fileManager.visible
+        enabled: window.isStreamMode && !fileManager.visible && !window.byId
         keys: ["text/uri-list"]
         onEntered: (drag) => { dropHint.visible = ViewPrefs.fileTransfer; }
         onExited: dropHint.visible = false
@@ -1684,7 +1694,7 @@ ApplicationWindow {
         z: 955
         enabled: window.isStreamMode
         hostName: streamSettings.hostName
-        filesAllowed: ViewPrefs.fileTransfer
+        filesAllowed: window.filesAllowed
         onBrowseRequested: fileManager.openCurrent()
         onClosed: if (window.isStreamMode) rootContainer.forceActiveFocus()
     }
@@ -1819,11 +1829,21 @@ ApplicationWindow {
     // Without a stream: the app's home. Signed in, the account's computers,
     // each opened with a click; otherwise the sign-in. What went wrong with
     // a link or a stream is said there (HomeBridge.showError).
+    IdHome {
+        id: idHome
+        objectName: "idHome"
+        anchors.fill: parent
+        visible: window.homeShown && !window.homeServer
+        home: homeBridge
+        canGoBack: window.homeSignedIn
+        onServerRequested: window.homeServer = true
+    }
     HomeView {
         id: homeView
         objectName: "homeView"
         anchors.fill: parent
-        visible: window.homeShown && window.homeSignedIn
+        visible: window.homeShown && window.homeServer && window.homeSignedIn
+        onIdRequested: window.homeServer = false
         home: homeBridge
         // The bridge made that computer the one whose files are opened.
         onFilesOpened: homeFiles.openCurrent()
@@ -1832,7 +1852,8 @@ ApplicationWindow {
         id: signInView
         objectName: "signInView"
         anchors.fill: parent
-        visible: window.homeShown && !window.homeSignedIn
+        visible: window.homeShown && window.homeServer && !window.homeSignedIn
+        onBackRequested: window.homeServer = false
         home: homeBridge
     }
     // The files of a computer opened from its card, without a stream (the

@@ -1,5 +1,5 @@
-//! ID access: a viewer signed in to Lunadesk reaches this computer by its ID
-//! and password, through the Lunadesk hub, without a Lunaris server.
+//! ID access: a viewer reaches this computer by its ID and password, through
+//! the Lunadesk hub, without a Lunaris server.
 //!
 //! Protocol: `docs/id-protocol.md` of lunaris-space; what both ends compute
 //! is in the crate `id-handshake`. The agent stays registered at the hub
@@ -16,14 +16,22 @@
 //! (`from_viewer`, `to_viewer`, `input_allowed`, and bridge.rs for the client
 //! ids of `CLIENT_PREFIX`). A session ends after 30 minutes without input.
 //!
-//! Off by default, and changed only here (`lunaris-agent id`): by default
-//! only the accounts added through the owner link may connect. Wrong
-//! passwords lock out the account and the address, then pause ID access,
-//! then turn it off (`Guard`).
+//! Who may ask (the password decides after that): anyone (`guests`, what the
+//! app turns on), any signed-in Lunadesk account, or only the accounts added
+//! through the owner link. A viewer without an account is known by the ID of
+//! its own key, which it proves to the hub and again to this computer
+//! (`Card`); one ID can be blocked.
+//!
+//! Off by default, and changed only here (`lunaris-agent id`). Wrong
+//! passwords lock out who sent them and their address (`Guard`). A password
+//! chosen by a person is also protected from guessing by many: too many
+//! failures leave only the viewers who were in before. Nothing a stranger
+//! does turns ID access off: that would let anyone who knows an ID cut its
+//! owner off.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -62,7 +70,7 @@ const HANDSHAKE_LEAST: Duration = Duration::from_secs(1);
 const AGENT_PING: Duration = Duration::from_secs(25);
 /// An empty record each way at least this often (the hub closes a session
 /// silent for 120 s).
-const KEEPALIVE: Duration = Duration::from_secs(30);
+pub(crate) const KEEPALIVE: Duration = Duration::from_secs(30);
 /// How often an open session looks at the settings again (ID access turned
 /// off, a new password, the account taken off the list: it ends).
 const SETTINGS_CHECK: Duration = Duration::from_secs(10);
@@ -88,14 +96,24 @@ const ADDRESS_FAILS: usize = 5;
 const STRIKE_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOCK_FIRST: Duration = Duration::from_secs(15 * 60);
 const LOCK_MOST: Duration = Duration::from_secs(24 * 3600);
-/// Failures from everyone in an hour that pause ID access for an hour.
+/// Failures from everyone in an hour that pause ID access for an hour, for
+/// those who were never in; only with a chosen password (a generated one has
+/// 60 bits: guessing it is hopeless however many try).
 const HOUR_FAILS: usize = 10;
 const PAUSE: Duration = Duration::from_secs(3600);
-/// Failures from everyone in a day that turn ID access off.
+/// Failures from everyone in a day that pause it for a day, the same way.
 const DAY_FAILS: usize = 50;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Accounts and addresses remembered.
 const TRACKED: usize = 4096;
+/// Viewers remembered as having been in, and those blocked, at most.
+const KNOWN_MOST: usize = 200;
+const BLOCKED_MOST: usize = 1000;
+/// Password checks at once: a stranger who only knocks does not keep the
+/// others waiting. One session is open at a time.
+const CHECKS_AT_ONCE: usize = 3;
+/// The hub's version from which it takes `guests` and `busy` (§4.1).
+const HUB_GUESTS: u64 = 2;
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -207,8 +225,67 @@ pub(crate) fn valid_account(code: &str) -> bool {
     code.len() == 16 && code.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
 }
 
-fn allowed(config: &AgentConfig, account: &str) -> bool {
-    valid_account(account) && (config.id_access_any_account || config.id_access_accounts.iter().any(|a| a == account))
+/// Who asks, as the hub says: a Lunadesk account, the ID of the viewer's own
+/// key, or both.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Caller {
+    account: Option<String>,
+    viewer: Option<String>,
+}
+
+impl Caller {
+    fn read(msg: &Value) -> Option<Caller> {
+        let account = Some(field(msg, "account")).filter(|a| valid_account(a)).map(str::to_string);
+        let viewer = id::parse(field(msg, "viewer"));
+        (account.is_some() || viewer.is_some()).then_some(Caller { account, viewer })
+    }
+
+    /// What its wrong passwords count under: the account when there is one
+    /// (a new key costs nothing, a new account does).
+    fn key(&self) -> &str {
+        self.account.as_deref().or(self.viewer.as_deref()).unwrap_or_default()
+    }
+
+    /// Whether it was in before, with the right password.
+    fn known(&self, config: &AgentConfig) -> bool {
+        config.id_access_known.iter().any(|k| Some(k) == self.viewer.as_ref() || Some(k) == self.account.as_ref())
+    }
+}
+
+impl std::fmt::Display for Caller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.viewer, &self.account) {
+            (Some(viewer), _) => write!(f, "ID {}", id::display(viewer)),
+            (None, Some(account)) => write!(f, "account {}", short(account)),
+            (None, None) => write!(f, "nobody"),
+        }
+    }
+}
+
+fn allowed(config: &AgentConfig, caller: &Caller) -> bool {
+    if caller.viewer.as_ref().is_some_and(|v| config.id_access_blocked.contains(v)) {
+        return false;
+    }
+    (config.id_access_guests && caller.viewer.is_some())
+        || caller.account.as_ref().is_some_and(|a| config.id_access_any_account || config.id_access_accounts.contains(a))
+}
+
+/// Remembers that `caller` was in; whether this was its first time.
+fn remember(path: &str, config: &AgentConfig, caller: &Caller) -> bool {
+    if caller.known(config) {
+        return false;
+    }
+    let Some(key) = caller.viewer.clone().or(caller.account.clone()) else { return true };
+    let saved = crate::pairing::update_config_file(path, config, |c| {
+        c.id_access_known.retain(|k| *k != key);
+        c.id_access_known.push(key.clone());
+        let over = c.id_access_known.len().saturating_sub(KNOWN_MOST);
+        c.id_access_known.drain(..over);
+    });
+    if let Err(e) = saved {
+        warn!("ID access: who connected could not be remembered: {e}");
+    }
+    true
 }
 
 fn load(path: &str) -> Option<AgentConfig> {
@@ -315,14 +392,6 @@ pub(crate) struct Guard {
     paused_until: Option<Instant>,
 }
 
-/// What a failure led to.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Failed {
-    Counted,
-    /// DAY_FAILS in a day: ID access is to be turned off.
-    TurnOff,
-}
-
 fn entry<'a, K: std::hash::Hash + Eq + Clone>(map: &'a mut HashMap<K, Strikes>, key: &K, now: Instant) -> Option<&'a mut Strikes> {
     if !map.contains_key(key) && map.len() >= TRACKED {
         map.retain(|_, s| !s.idle(now));
@@ -334,10 +403,11 @@ fn entry<'a, K: std::hash::Hash + Eq + Clone>(map: &'a mut HashMap<K, Strikes>, 
 }
 
 impl Guard {
-    /// Whether `account` from `ip` may try a password now. Fails closed
-    /// when too many others are remembered.
-    pub(crate) fn may_try(&mut self, account: &str, ip: IpAddr, now: Instant) -> bool {
-        if self.paused_until.is_some_and(|t| now < t) {
+    /// Whether `account` (or viewer ID) from `ip` may try a password now;
+    /// a pause does not hold for one that was in before (`known`). Fails
+    /// closed when too many others are remembered.
+    pub(crate) fn may_try(&mut self, account: &str, ip: IpAddr, known: bool, now: Instant) -> bool {
+        if !known && self.paused(now) {
             return false;
         }
         let ip = addr_key(ip);
@@ -347,13 +417,18 @@ impl Guard {
     }
 
     /// A password check failed (or may still: counted before the answer).
-    pub(crate) fn fail(&mut self, account: &str, ip: IpAddr, now: Instant) -> Failed {
+    /// `chosen`: the password is one a person chose, which many together
+    /// could guess: everyone's failures count.
+    pub(crate) fn fail(&mut self, account: &str, ip: IpAddr, chosen: bool, now: Instant) {
         let ip = addr_key(ip);
         if let Some(s) = entry(&mut self.accounts, &account.to_string(), now) {
             s.fail(now, ACCOUNT_FAILS);
         }
         if let Some(s) = entry(&mut self.addresses, &ip, now) {
             s.fail(now, ADDRESS_FAILS);
+        }
+        if !chosen {
+            return;
         }
         while self.hour.front().is_some_and(|t| now.saturating_duration_since(*t) >= PAUSE) {
             self.hour.pop_front();
@@ -369,13 +444,12 @@ impl Guard {
         }
         if self.day.len() >= DAY_FAILS {
             self.day.clear();
-            return Failed::TurnOff;
+            self.paused_until = Some(now + DAY);
         }
-        Failed::Counted
     }
 
     /// The right password after all: the failure counted in advance goes.
-    pub(crate) fn refund(&mut self, account: &str, ip: IpAddr) {
+    pub(crate) fn refund(&mut self, account: &str, ip: IpAddr, chosen: bool) {
         let ip = addr_key(ip);
         if let Some(s) = self.accounts.get_mut(account) {
             s.refund();
@@ -383,8 +457,10 @@ impl Guard {
         if let Some(s) = self.addresses.get_mut(&ip) {
             s.refund();
         }
-        self.hour.pop_back();
-        self.day.pop_back();
+        if chosen {
+            self.hour.pop_back();
+            self.day.pop_back();
+        }
     }
 
     pub(crate) fn paused(&self, now: Instant) -> bool {
@@ -451,14 +527,6 @@ pub(crate) fn filter_input(conn_id: String, to: mpsc::UnboundedSender<InputItem>
         }
     });
     tx
-}
-
-fn turn_off(path: &str, why: &str) {
-    error!("ID access turned OFF: {why}. Turn it on again with `lunaris-agent id on` after checking who tried");
-    let current = load(path).unwrap_or_default();
-    if let Err(e) = crate::pairing::update_config_file(path, &current, |c| c.id_access_enabled = false) {
-        error!("ID access could not be turned off in {path}: {e}");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -547,7 +615,7 @@ pub(crate) fn to_viewer(sig: SignalingMessage) -> Option<SignalingMessage> {
 // ---------------------------------------------------------------------------
 // The hub
 
-type HubSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type HubSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
@@ -555,7 +623,7 @@ fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
 }
 
-async fn dial(base: &str, path: &str) -> Res<HubSocket> {
+pub(crate) async fn dial(base: &str, path: &str) -> Res<HubSocket> {
     let url = format!("{base}{path}");
     let (ws, _) = tokio::time::timeout(HUB_REPLY, tokio_tungstenite::connect_async_with_config(url, Some(ws_config()), true))
         .await
@@ -563,13 +631,13 @@ async fn dial(base: &str, path: &str) -> Res<HubSocket> {
     Ok(ws)
 }
 
-async fn send_json(ws: &mut HubSocket, value: Value) -> Res<()> {
+pub(crate) async fn send_json(ws: &mut HubSocket, value: Value) -> Res<()> {
     ws.send(WsMessage::Text(value.to_string().into())).await?;
     Ok(())
 }
 
 /// The next text message, within `wait`.
-async fn next_json(ws: &mut HubSocket, wait: Duration) -> Res<Value> {
+pub(crate) async fn next_json(ws: &mut HubSocket, wait: Duration) -> Res<Value> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         let frame = tokio::time::timeout_at(deadline, ws.next()).await.map_err(|_| "the hub did not answer in time")?;
@@ -584,7 +652,7 @@ async fn next_json(ws: &mut HubSocket, wait: Duration) -> Res<Value> {
 }
 
 /// The next binary message, within the deadline.
-async fn next_binary(ws: &mut HubSocket, deadline: tokio::time::Instant) -> Res<Vec<u8>> {
+pub(crate) async fn next_binary(ws: &mut HubSocket, deadline: tokio::time::Instant) -> Res<Vec<u8>> {
     loop {
         match tokio::time::timeout_at(deadline, ws.next()).await.map_err(|_| "the viewer took too long")? {
             Some(Ok(WsMessage::Binary(bytes))) => return Ok(bytes.to_vec()),
@@ -595,12 +663,12 @@ async fn next_binary(ws: &mut HubSocket, deadline: tokio::time::Instant) -> Res<
     }
 }
 
-async fn send_hs(ws: &mut HubSocket, msg: &Hs) -> Res<()> {
+pub(crate) async fn send_hs(ws: &mut HubSocket, msg: &Hs) -> Res<()> {
     ws.send(WsMessage::Binary(msg.to_json().into_bytes().into())).await?;
     Ok(())
 }
 
-fn field<'a>(v: &'a Value, name: &str) -> &'a str {
+pub(crate) fn field<'a>(v: &'a Value, name: &str) -> &'a str {
     v.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -611,7 +679,20 @@ pub(crate) async fn run(hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<Signali
     run_with(crate::pairing::config_path(), hub, inbound_tx).await
 }
 
-/// How often the config is looked at while ID access is off.
+/// Whether the hub has this computer registered now.
+static ONLINE: AtomicBool = AtomicBool::new(false);
+
+/// Clears [`ONLINE`] when the connection to the hub ends.
+struct Online;
+
+impl Drop for Online {
+    fn drop(&mut self) {
+        ONLINE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// How often the config is looked at: while ID access is off, and for what
+/// changes while it is on.
 const OFF_LOOK: Duration = Duration::from_secs(4);
 
 /// The config file ID access runs from (set by [`run_with`]): sessions read
@@ -695,7 +776,7 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
     let sig = id::sign_register(&key.signing, &nonce);
     send_json(
         &mut ws,
-        json!({"t": "register", "id": key.id, "key": hex::encode(&key.public), "sig": hex::encode(&sig), "version": env!("CARGO_PKG_VERSION")}),
+        json!({"t": "register", "id": key.id, "key": hex::encode(&key.public), "sig": hex::encode(&sig), "version": env!("CARGO_PKG_VERSION"), "v": HUB_GUESTS, "guests": config.id_access_guests}),
     )
     .await?;
     let reply = next_json(&mut ws, HUB_REPLY).await?;
@@ -708,8 +789,12 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
     }
     info!("ID access: on, this computer's ID is {} (hub {})", id::display(&key.id), base);
 
-    // A session or a password check under way: one at a time.
-    let busy = Arc::new(AtomicBool::new(false));
+    ONLINE.store(true, Ordering::SeqCst);
+    let _online = Online;
+    let hub_guests = reply.get("v").and_then(Value::as_u64).unwrap_or(0) >= HUB_GUESTS;
+    let mut guests = config.id_access_guests;
+    let room = Arc::new(Room::default());
+    let mut look = tokio::time::interval_at(tokio::time::Instant::now() + OFF_LOOK, OFF_LOOK);
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + AGENT_PING, AGENT_PING);
     loop {
         tokio::select! {
@@ -731,43 +816,36 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
                         let (Some(session), Ok(ip)) = (hex::decode::<16>(field(&msg, "session")), field(&msg, "ip").parse::<IpAddr>()) else {
                             continue;
                         };
-                        let account = field(&msg, "account").to_string();
-                        if !allowed(&now, &account) {
-                            info!("ID access: account {} (from {}) is not allowed here: not answered", short(&account), ip);
+                        let Some(caller) = Caller::read(&msg) else { continue };
+                        if !allowed(&now, &caller) {
+                            info!("ID access: {caller} (from {ip}) is not allowed here: not answered");
                             continue;
                         }
-                        let may = {
-                            let mut g = guard().lock().unwrap();
-                            if g.paused(Instant::now()) {
-                                warn!("ID access: paused after many wrong passwords; account {} from {} not answered", short(&account), ip);
-                                false
-                            } else {
-                                g.may_try(&account, ip, Instant::now())
+                        if !guard().lock().unwrap().may_try(caller.key(), ip, caller.known(&now), Instant::now()) {
+                            info!("ID access: {caller} from {ip} may not try now, after wrong passwords: not answered");
+                            continue;
+                        }
+                        let Some(checking) = Checking::take(&room) else {
+                            info!("ID access: a session is already open, or several are being set up; {caller} from {ip} turned away");
+                            if hub_guests {
+                                send_json(&mut ws, json!({"t": "busy", "session": hex::encode(&session)})).await?;
                             }
+                            continue;
                         };
-                        if !may {
-                            info!("ID access: account {} from {} is locked out after wrong passwords: not answered", short(&account), ip);
-                            continue;
-                        }
-                        if busy.swap(true, Ordering::SeqCst) {
-                            info!("ID access: a session is already open or being set up; account {} from {} not answered", short(&account), ip);
-                            continue;
-                        }
                         let ctx = SessionCtx {
                             path,
                             base: base.clone(),
                             key: key.clone(),
                             session,
-                            account,
+                            caller,
                             ip,
                             hub: hub.clone(),
                             inbound_tx: inbound_tx.clone(),
-                            _busy: Busy(busy.clone()),
                         };
                         tokio::spawn(async move {
-                            let (account, ip) = (short(&ctx.account), ctx.ip);
-                            if let Err(e) = answer(ctx).await {
-                                info!("ID access: session of account {} from {} ended: {}", account, ip, e);
+                            let (caller, ip) = (ctx.caller.clone(), ctx.ip);
+                            if let Err(e) = answer(ctx, checking).await {
+                                info!("ID access: session of {caller} from {ip} ended: {e}");
                             }
                         });
                     }
@@ -794,8 +872,8 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
                     _ => debug!("ID access: unknown message from the hub ignored"),
                 }
             }
-            _ = ping.tick() => {
-                ws.send(WsMessage::Ping(Default::default())).await?;
+            _ = ping.tick() => ws.send(WsMessage::Ping(Default::default())).await?,
+            _ = look.tick() => {
                 let Some(now) = load(path) else { continue };
                 if !now.id_access_enabled {
                     let _ = ws.close(None).await;
@@ -806,17 +884,53 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
                     let _ = ws.close(None).await;
                     return Ok(Stop::Again);
                 }
+                if hub_guests && now.id_access_guests != guests {
+                    guests = now.id_access_guests;
+                    send_json(&mut ws, json!({"t": "guests", "on": guests})).await?;
+                }
             }
         }
     }
 }
 
-/// Clears the busy mark when the session (or its set-up) ends.
-struct Busy(Arc<AtomicBool>);
+/// Password checks under way, and whether a session is open.
+#[derive(Default)]
+struct Room {
+    checks: AtomicUsize,
+    open: AtomicBool,
+}
 
-impl Drop for Busy {
+/// One password check of the room.
+struct Checking(Arc<Room>);
+
+impl Checking {
+    fn take(room: &Arc<Room>) -> Option<Checking> {
+        if room.open.load(Ordering::SeqCst) {
+            return None;
+        }
+        let checking = Checking(room.clone());
+        (room.checks.fetch_add(1, Ordering::SeqCst) < CHECKS_AT_ONCE).then_some(checking)
+    }
+
+    /// The password was right: the room's one session, unless another was
+    /// first.
+    fn open(&self) -> Option<Opened> {
+        (!self.0.open.swap(true, Ordering::SeqCst)).then(|| Opened(self.0.clone()))
+    }
+}
+
+impl Drop for Checking {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.checks.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The room's open session.
+struct Opened(Arc<Room>);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.open.store(false, Ordering::SeqCst);
     }
 }
 
@@ -826,16 +940,15 @@ struct SessionCtx {
     base: String,
     key: ed25519_key::Key,
     session: [u8; 16],
-    account: String,
+    caller: Caller,
     ip: IpAddr,
     hub: Arc<Hub>,
     inbound_tx: mpsc::UnboundedSender<SignalingMessage>,
-    _busy: Busy,
 }
 
 /// One offered session: the answer socket, the password check, then the
 /// session itself.
-async fn answer(ctx: SessionCtx) -> Res<()> {
+async fn answer(ctx: SessionCtx, checking: Checking) -> Res<()> {
     let mut ws = dial(&ctx.base, "/v1/id/answer").await?;
     let sig = id::sign_answer(&ctx.key.signing, &ctx.session);
     send_json(&mut ws, json!({"t": "answer", "id": ctx.key.id, "session": hex::encode(&ctx.session), "sig": hex::encode(&sig)})).await?;
@@ -851,21 +964,43 @@ async fn answer(ctx: SessionCtx) -> Res<()> {
 
     let Some(config) = load(ctx.path) else { return Err("the config could not be read".into()) };
     let password = config.id_access_password.clone();
-    let channel = match handshake(&mut ws, &ctx, &password).await {
-        Ok(channel) => channel,
+    let let_in = async {
+        let (mut channel, opened) = handshake(&mut ws, &ctx, &config, &checking).await?;
+        let name = match &ctx.caller.viewer {
+            Some(viewer) => read_card(&mut ws, &mut channel, &ctx, viewer).await?,
+            None => String::new(),
+        };
+        Res::Ok((channel, opened, name))
+    };
+    let (channel, _opened, name) = match let_in.await {
+        Ok(done) => done,
         Err(e) => {
             let _ = ws.close(None).await;
             return Err(e);
         }
     };
-    serve_session(ws, channel, &ctx, &ice, &password).await;
+    drop(checking);
+    let first_time = remember(ctx.path, &config, &ctx.caller);
+    serve_session(ws, channel, &ctx, &ice, &password, &name, first_time).await;
     Ok(())
+}
+
+/// The first record of a viewer with an ID of its own: its key's signature
+/// for this session (the hub's word is not taken for it), and its name.
+async fn read_card(ws: &mut HubSocket, channel: &mut Channel, ctx: &SessionCtx, viewer: &str) -> Res<String> {
+    let record = next_binary(ws, tokio::time::Instant::now() + HUB_REPLY).await?;
+    let card = id::Card::from_json(&channel.opener.open(&record)?)?;
+    if card.verify(&ctx.session, &ctx.key.id)? != viewer {
+        return Err("the viewer's ID is not the one the hub named".into());
+    }
+    Ok(crate::direct::clean_name(&card.name))
 }
 
 /// The agent's side of the v3 handshake. A wrong password counts against
 /// the account and the address from the moment the answer that depends on
 /// it is sent; only a correct confirmation takes that back.
-async fn handshake(ws: &mut HubSocket, ctx: &SessionCtx, password: &str) -> Res<Channel> {
+async fn handshake(ws: &mut HubSocket, ctx: &SessionCtx, config: &AgentConfig, checking: &Checking) -> Res<(Channel, Opened)> {
+    let (password, chosen) = (config.id_access_password.as_str(), config.id_access_password_chosen);
     let started = tokio::time::Instant::now();
     let deadline = started + HANDSHAKE_TIME;
     let mut rng = SeededRng::new(&crate::pairing::random_bytes(64));
@@ -883,8 +1018,18 @@ async fn handshake(ws: &mut HubSocket, ctx: &SessionCtx, password: &str) -> Res<
     if matches!(pake, Hs::Abort) {
         return Err("the viewer stopped (this computer's key was not the one it expected)".into());
     }
-    if guard().lock().unwrap().fail(&ctx.account, ctx.ip, Instant::now()) == Failed::TurnOff {
-        turn_off(ctx.path, &format!("{DAY_FAILS} wrong passwords within a day"));
+    let may = {
+        // Asked again: others were checked at the same time.
+        let mut g = guard().lock().unwrap();
+        let may = g.may_try(ctx.caller.key(), ctx.ip, ctx.caller.known(config), Instant::now());
+        if may {
+            g.fail(ctx.caller.key(), ctx.ip, chosen, Instant::now());
+        }
+        may
+    };
+    if !may {
+        send_hs(ws, &Hs::Refused { code: refusal::LOCKED.into() }).await?;
+        return Err("locked out after wrong passwords".into());
     }
     let reply = agent.on_pake(&pake, password, &mut rng)?;
     send_hs(ws, &reply).await?;
@@ -893,12 +1038,16 @@ async fn handshake(ws: &mut HubSocket, ctx: &SessionCtx, password: &str) -> Res<
     tokio::time::sleep_until(started + HANDSHAKE_LEAST).await;
     match result {
         Ok(channel) => {
-            guard().lock().unwrap().refund(&ctx.account, ctx.ip);
+            guard().lock().unwrap().refund(ctx.caller.key(), ctx.ip, chosen);
+            let Some(opened) = checking.open() else {
+                send_hs(ws, &Hs::Refused { code: refusal::BUSY.into() }).await?;
+                return Err("another session opened first".into());
+            };
             send_hs(ws, &Hs::Ok).await?;
-            Ok(channel)
+            Ok((channel, opened))
         }
         Err(_) => {
-            warn!("ID access: wrong password from account {} at {}", short(&ctx.account), ctx.ip);
+            warn!("ID access: wrong password from {} at {}", ctx.caller, ctx.ip);
             send_hs(ws, &Hs::Refused { code: refusal::PASSWORD.into() }).await?;
             Err("wrong password".into())
         }
@@ -915,6 +1064,7 @@ struct SessionGone {
 impl Drop for SessionGone {
     fn drop(&mut self) {
         last_input().lock().unwrap().remove(&self.conn_id);
+        crate::viewers::forget_caller(&self.conn_id);
         self.hub.remove_direct_client(&self.conn_id);
         let _ = self.inbound_tx.send(SignalingMessage::EndSession { target_id: self.conn_id.clone() });
     }
@@ -922,12 +1072,18 @@ impl Drop for SessionGone {
 
 /// Signaling inside sealed records, until either side stops, the session
 /// is 12 h old, or the settings no longer let this viewer in.
-async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &[String], password: &str) {
+async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &[String], password: &str, name: &str, first_time: bool) {
     let conn_id = format!("{CLIENT_PREFIX}{}", uuid::Uuid::new_v4());
-    let requester = format!("Lunadesk ID: account {} at {}", short(&ctx.account), ctx.ip);
-    warn!("ID access: {} connected ({})", requester, conn_id);
+    // The ID is proved; the name is what the viewer calls itself.
+    let requester = match (&ctx.caller.viewer, name) {
+        (Some(viewer), "") => format!("ID {}", id::display(viewer)),
+        (Some(viewer), name) => format!("{name} (ID {})", id::display(viewer)),
+        (None, _) => format!("Lunadesk ID: {} at {}", ctx.caller, ctx.ip),
+    };
+    warn!("ID access: {} connected from {} ({}){}", requester, ctx.ip, conn_id, if first_time { ", for the first time" } else { "" });
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
     last_input().lock().unwrap().insert(conn_id.clone(), Instant::now());
+    crate::viewers::note_caller(&conn_id, ctx.caller.viewer.as_deref().unwrap_or_default(), first_time);
     ctx.hub.add_direct_client(conn_id.clone(), tx);
     let _gone = SessionGone { hub: ctx.hub.clone(), inbound_tx: ctx.inbound_tx.clone(), conn_id: conn_id.clone() };
     let Channel { mut sealer, mut opener } = channel;
@@ -1007,8 +1163,8 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                     if now.id_access_password != password {
                         break "the ID password changed";
                     }
-                    if !allowed(&now, &ctx.account) {
-                        break "the account is no longer allowed";
+                    if !allowed(&now, &ctx.caller) {
+                        break "the viewer is no longer allowed";
                     }
                 }
             }
@@ -1031,7 +1187,16 @@ pub enum IdCommand {
         show_password: bool,
     },
     /// Turn ID access on (makes the ID and a password the first time)
-    On,
+    On {
+        /// Anyone who has the ID and the password may connect, without a
+        /// Lunadesk account (the same as `guests on`)
+        #[arg(long)]
+        guests: bool,
+        /// Also start the agent, now and with the system, when it does not
+        /// run (what the app's switch does)
+        #[arg(long)]
+        start: bool,
+    },
     /// Turn ID access off (open ID sessions end within seconds)
     Off,
     /// A new ID password: `random`, or `-` to read one you choose from stdin
@@ -1046,6 +1211,13 @@ pub enum IdCommand {
     Forget { code: String },
     /// Any signed-in Lunadesk account that knows the password may connect: on|off
     AnyAccount { value: String },
+    /// Anyone who has the ID and the password may connect, without a
+    /// Lunadesk account: on|off
+    Guests { value: String },
+    /// Never let the viewer with this ID connect
+    Block { id: String },
+    /// Let a blocked ID connect again (`all`: every one)
+    Unblock { id: String },
     /// Clipboard text in ID sessions: on|off
     Clipboard { value: String },
     /// A new ID (a new key): the old ID stops working
@@ -1105,13 +1277,14 @@ fn names(config: &AgentConfig) -> Vec<String> {
 fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) -> Res<String>) -> Res<String> {
     Ok(match action {
         IdCommand::Status { .. } => String::new(),
-        IdCommand::On => {
+        IdCommand::On { guests, .. } => {
             ensure_ready(config);
             config.id_access_enabled = true;
+            config.id_access_guests |= *guests;
             let id = computer_id(config).unwrap_or_default();
             let mut out = format!("ID access on. ID: {}", id::display(&id));
-            if config.id_access_accounts.is_empty() && !config.id_access_any_account {
-                out.push_str("\nNobody may connect yet: run `lunaris-agent id claim` and open the link while signed in to Lunadesk.");
+            if !config.id_access_guests && config.id_access_accounts.is_empty() && !config.id_access_any_account {
+                out.push_str("\nNobody may connect yet: run `lunaris-agent id guests on` to let in anyone who has the password, or `lunaris-agent id claim` and open the link while signed in to Lunadesk.");
             }
             out
         }
@@ -1184,6 +1357,35 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
                 "Only the accounts on the list may connect.".into()
             }
         }
+        IdCommand::Guests { value } => {
+            config.id_access_guests = on_off(value)?;
+            if config.id_access_guests {
+                "Anyone who has this computer's ID and password may connect now.".into()
+            } else {
+                "Only Lunadesk accounts allowed here may connect now.".into()
+            }
+        }
+        IdCommand::Block { id: who } => {
+            let who = id::parse(who).ok_or("an ID is 12 digits")?;
+            config.id_access_known.retain(|k| *k != who);
+            if !config.id_access_blocked.contains(&who) {
+                if config.id_access_blocked.len() >= BLOCKED_MOST {
+                    config.id_access_blocked.remove(0);
+                }
+                config.id_access_blocked.push(who.clone());
+            }
+            format!("ID {} is blocked.", id::display(&who))
+        }
+        IdCommand::Unblock { id: who } => {
+            if who.trim() == "all" {
+                config.id_access_blocked.clear();
+                "No ID is blocked now.".into()
+            } else {
+                let who = id::parse(who).ok_or("an ID is 12 digits")?;
+                config.id_access_blocked.retain(|b| *b != who);
+                format!("ID {} is not blocked.", id::display(&who))
+            }
+        }
         IdCommand::Clipboard { value } => {
             config.id_access_clipboard = on_off(value)?;
             format!("Clipboard in ID sessions: {} (from the next ID session).", if config.id_access_clipboard { "on" } else { "off" })
@@ -1204,6 +1406,16 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
     })
 }
 
+/// The password as it is read out: a generated one in groups of four, a
+/// chosen one as it is.
+fn shown_password(config: &AgentConfig) -> String {
+    if config.id_access_password_chosen {
+        config.id_access_password.clone()
+    } else {
+        password::display(&config.id_access_password)
+    }
+}
+
 /// The ID access state for the tray's window (approval channel), from the
 /// config file at `path`; the password only when `password`. None when the
 /// file cannot be read.
@@ -1213,10 +1425,13 @@ pub(crate) fn helper_state(path: &str, password: bool) -> Option<approval_channe
         enabled: config.id_access_enabled,
         id: computer_id(&config).unwrap_or_default(),
         password_set: !config.id_access_password.is_empty(),
-        password: (password && !config.id_access_password.is_empty()).then(|| password::display(&config.id_access_password)),
+        password: (password && !config.id_access_password.is_empty()).then(|| shown_password(&config)),
         chosen: config.id_access_password_chosen,
         accounts: config.id_access_accounts.clone(),
         any_account: config.id_access_any_account,
+        guests: config.id_access_guests,
+        online: config.id_access_enabled && ONLINE.load(Ordering::SeqCst),
+        blocked: config.id_access_blocked.clone(),
         clipboard: config.id_access_clipboard,
     })
 }
@@ -1226,7 +1441,9 @@ pub(crate) fn status_line(config: &AgentConfig) -> String {
     if !config.id_access_enabled {
         return "off (`lunaris-agent id on`)".into();
     }
-    let who = if config.id_access_any_account {
+    let who = if config.id_access_guests {
+        "anyone who has the password".to_string()
+    } else if config.id_access_any_account {
         "any signed-in Lunadesk account".to_string()
     } else {
         format!("{} account(s)", config.id_access_accounts.len())
@@ -1249,16 +1466,21 @@ pub fn cli(config_path: &str, action: &IdCommand) -> Res<()> {
         if config.id_access_password.is_empty() {
             println!("Password:   none yet");
         } else if *show_password {
-            println!("Password:   {}", password::display(&config.id_access_password));
+            println!("Password:   {}", shown_password(&config));
         } else {
             println!("Password:   set, {} (--show-password shows it)", if config.id_access_password_chosen { "chosen" } else { "generated" });
         }
-        if config.id_access_any_account {
+        if config.id_access_guests {
+            println!("Who:        anyone who has the ID and the password");
+        } else if config.id_access_any_account {
             println!("Who:        any signed-in Lunadesk account that knows the password");
         } else if config.id_access_accounts.is_empty() {
             println!("Who:        nobody yet (`lunaris-agent id claim`)");
         } else {
             println!("Who:        {}", config.id_access_accounts.join(", "));
+        }
+        if !config.id_access_blocked.is_empty() {
+            println!("Blocked:    {}", config.id_access_blocked.iter().map(|b| id::display(b)).collect::<Vec<_>>().join(", "));
         }
         println!("Clipboard:  {}", if config.id_access_clipboard { "on" } else { "off" });
         println!("Hub:        {}", hub_base(&config));
@@ -1270,6 +1492,25 @@ pub fn cli(config_path: &str, action: &IdCommand) -> Res<()> {
     }
     crate::pairing::save_config(&config, config_path)?;
     println!("{out}");
+    if matches!(action, IdCommand::On { start: true, .. }) {
+        start_agent(config_path)?;
+    }
+    Ok(())
+}
+
+/// Starts the agent of `config_path` now and with the system from then on,
+/// when it does not run: a computer that never joined a server has nothing
+/// that did it before.
+fn start_agent(config_path: &str) -> Res<()> {
+    if matches!(crate::status::read(config_path), crate::status::Seen::Running(_)) {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    println!("{}", crate::autostart::enable_user_start(config_path)?);
+    #[cfg(target_os = "macos")]
+    crate::pairing::enable_macos_login_start();
+    #[cfg(target_os = "windows")]
+    crate::win_service::install_service(config_path)?;
     Ok(())
 }
 
@@ -1362,17 +1603,17 @@ mod tests {
         let mut g = Guard::default();
         let t0 = Instant::now();
         for i in 0..3 {
-            assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), t0), "try {i}");
-            g.fail("aaaaaaaaaaaaaaaa", ip(&format!("10.0.0.{}", i + 1)), t0);
+            assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), false, t0), "try {i}");
+            g.fail("aaaaaaaaaaaaaaaa", ip(&format!("10.0.0.{}", i + 1)), true, t0);
         }
-        assert!(!g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.9"), t0));
-        assert!(g.may_try("bbbbbbbbbbbbbbbb", ip("10.9.9.9"), t0), "others go on");
+        assert!(!g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.9"), false, t0));
+        assert!(g.may_try("bbbbbbbbbbbbbbbb", ip("10.9.9.9"), false, t0), "others go on");
         let t1 = t0 + LOCK_FIRST + Duration::from_secs(1);
-        assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.9"), t1));
+        assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.9"), false, t1));
         for _ in 0..3 {
-            g.fail("aaaaaaaaaaaaaaaa", ip("10.9.9.8"), t1);
+            g.fail("aaaaaaaaaaaaaaaa", ip("10.9.9.8"), true, t1);
         }
-        assert!(!g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.7"), t1 + LOCK_FIRST + Duration::from_secs(1)), "doubled");
+        assert!(!g.may_try("aaaaaaaaaaaaaaaa", ip("10.9.9.7"), false, t1 + LOCK_FIRST + Duration::from_secs(1)), "doubled");
     }
 
     #[test]
@@ -1380,10 +1621,10 @@ mod tests {
         let mut g = Guard::default();
         let t0 = Instant::now();
         for i in 0..5 {
-            g.fail(&format!("acct{i:012}"), ip(&format!("2001:db8::{}", i + 1)), t0);
+            g.fail(&format!("acct{i:012}"), ip(&format!("2001:db8::{}", i + 1)), true, t0);
         }
-        assert!(!g.may_try("zzzzzzzzzzzzzzzz", ip("2001:db8::ffff"), t0));
-        assert!(g.may_try("zzzzzzzzzzzzzzzz", ip("2001:db9::1"), t0));
+        assert!(!g.may_try("zzzzzzzzzzzzzzzz", ip("2001:db8::ffff"), false, t0));
+        assert!(g.may_try("zzzzzzzzzzzzzzzz", ip("2001:db9::1"), false, t0));
     }
 
     #[test]
@@ -1391,28 +1632,78 @@ mod tests {
         let mut g = Guard::default();
         let t0 = Instant::now();
         for _ in 0..10 {
-            g.fail("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), t0);
-            g.refund("aaaaaaaaaaaaaaaa", ip("10.0.0.1"));
+            g.fail("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), true, t0);
+            g.refund("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), true);
         }
-        assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), t0));
+        assert!(g.may_try("aaaaaaaaaaaaaaaa", ip("10.0.0.1"), false, t0));
         assert!(!g.paused(t0));
     }
 
     #[test]
-    fn many_failures_pause_then_turn_off() {
+    fn many_failures_pause_a_chosen_password_for_those_never_in() {
         let mut g = Guard::default();
         let t0 = Instant::now();
         for i in 0..HOUR_FAILS {
-            assert_eq!(g.fail(&format!("a{i:015}"), ip(&format!("10.1.{}.1", i)), t0), Failed::Counted);
+            g.fail(&format!("a{i:015}"), ip(&format!("10.1.{i}.1")), true, t0);
         }
-        assert!(g.paused(t0));
-        assert!(!g.may_try("bbbbbbbbbbbbbbbb", ip("10.2.0.1"), t0));
-        assert!(!g.paused(t0 + PAUSE + Duration::from_secs(1)));
-        let mut last = Failed::Counted;
+        assert!(!g.may_try("bbbbbbbbbbbbbbbb", ip("10.2.0.1"), false, t0));
+        assert!(g.may_try("bbbbbbbbbbbbbbbb", ip("10.2.0.1"), true, t0), "someone who was in before still may");
+        let later = t0 + PAUSE + Duration::from_secs(1);
+        assert!(!g.paused(later));
         for i in HOUR_FAILS..DAY_FAILS {
-            last = g.fail(&format!("a{i:015}"), ip(&format!("10.3.{}.1", i)), t0 + PAUSE * 2);
+            g.fail(&format!("a{i:015}"), ip(&format!("10.3.{i}.1")), true, later);
         }
-        assert_eq!(last, Failed::TurnOff);
+        assert!(g.paused(later + PAUSE * 2), "for a day now");
+        assert!(!g.paused(later + DAY + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn strangers_cannot_pause_a_computer_with_a_generated_password() {
+        let mut g = Guard::default();
+        let t0 = Instant::now();
+        for i in 0..DAY_FAILS * 2 {
+            g.fail(&format!("{i:012}"), ip(&format!("10.{}.{}.1", i / 200, i % 200)), false, t0);
+        }
+        assert!(g.may_try("999999999999", ip("172.16.0.1"), false, t0));
+        assert!(!g.paused(t0));
+    }
+
+    #[test]
+    fn who_may_ask() {
+        let call = |account: Option<&str>, viewer: Option<&str>| Caller { account: account.map(Into::into), viewer: viewer.map(Into::into) };
+        let (guest, signed_in) = (call(None, Some("123456789012")), call(Some("abcdefghijklmnop"), None));
+        let mut c = crate::pairing::new_config();
+        assert!(!allowed(&c, &guest) && !allowed(&c, &signed_in), "nobody by default");
+        c.id_access_any_account = true;
+        assert!(allowed(&c, &signed_in));
+        assert!(!allowed(&c, &guest), "any account is not anyone");
+        apply(&mut c, &IdCommand::On { guests: true, start: false }, |_| unreachable!()).unwrap();
+        assert!(allowed(&c, &guest));
+        apply(&mut c, &IdCommand::Block { id: "123 456 789 012".into() }, |_| unreachable!()).unwrap();
+        assert!(!allowed(&c, &guest));
+        assert!(!allowed(&c, &call(Some("abcdefghijklmnop"), Some("123456789012"))), "blocked, signed in or not");
+        apply(&mut c, &IdCommand::Unblock { id: "123456789012".into() }, |_| unreachable!()).unwrap();
+        assert!(allowed(&c, &guest));
+        // Turned off and on again without the word: as it was set.
+        apply(&mut c, &IdCommand::Guests { value: "off".into() }, |_| unreachable!()).unwrap();
+        apply(&mut c, &IdCommand::On { guests: false, start: false }, |_| unreachable!()).unwrap();
+        assert!(!allowed(&c, &guest));
+        assert_eq!(Caller::read(&json!({"account": "nonsense", "viewer": "12"})), None);
+    }
+
+    #[test]
+    fn one_session_and_a_few_password_checks_at_once() {
+        let room = Arc::new(Room::default());
+        let a = Checking::take(&room).unwrap();
+        let b = Checking::take(&room).unwrap();
+        let c = Checking::take(&room).unwrap();
+        assert!(Checking::take(&room).is_none());
+        drop(c);
+        let open = a.open().unwrap();
+        assert!(b.open().is_none(), "one session");
+        assert!(Checking::take(&room).is_none(), "none is checked during a session");
+        drop((a, b, open));
+        assert!(Checking::take(&room).is_some());
     }
 
     #[test]
@@ -1444,7 +1735,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("agent_config.json").to_string_lossy().into_owned();
         assert!(!clipboard_in(&path), "no file: no clipboard");
-        cli(&path, &IdCommand::On).unwrap();
+        cli(&path, &IdCommand::On { guests: false, start: false }).unwrap();
         assert!(clipboard_in(&path), "on by default");
         // What the CLI changes in the file holds for the next session of the
         // agent already running.
@@ -1462,7 +1753,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("agent_config.json").to_string_lossy().into_owned();
         assert_eq!(helper_state(&path, true), None);
-        cli(&path, &IdCommand::On).unwrap();
+        cli(&path, &IdCommand::On { guests: false, start: false }).unwrap();
         let state = helper_state(&path, false).unwrap();
         assert!(state.enabled && state.password_set && !state.chosen && state.clipboard);
         assert_eq!((state.id.len(), state.password.as_deref()), (12, None), "no password unless asked");
@@ -1474,6 +1765,7 @@ mod tests {
         cli(&path, &IdCommand::Password { value: format!("@{}", file.display()) }).unwrap();
         let state = helper_state(&path, true).unwrap();
         assert!(state.chosen);
+        assert_eq!(state.password.as_deref(), Some("violetquartzlampninety"), "a chosen one is not grouped");
         assert_eq!(crate::pairing::load_config(&path).unwrap().id_access_password, password::normalize("violet quartz lamp ninety").to_string());
         std::fs::write(&file, "short\n").unwrap();
         assert!(cli(&path, &IdCommand::Password { value: format!("@{}", file.display()) }).is_err(), "weak in a file is refused too");
@@ -1484,7 +1776,7 @@ mod tests {
     #[test]
     fn the_cli_turns_on_with_a_generated_password_and_nobody_allowed() {
         let mut config = crate::pairing::new_config();
-        let out = apply(&mut config, &IdCommand::On, |_| unreachable!()).unwrap();
+        let out = apply(&mut config, &IdCommand::On { guests: false, start: false }, |_| unreachable!()).unwrap();
         assert!(config.id_access_enabled);
         assert_eq!(computer_id(&config).unwrap().len(), 12);
         assert_eq!(config.id_access_password.len(), 12);
@@ -1492,12 +1784,13 @@ mod tests {
         assert!(config.id_access_clipboard);
         assert!(out.contains("Nobody may connect yet"));
         let first_id = computer_id(&config);
-        apply(&mut config, &IdCommand::On, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::On { guests: false, start: false }, |_| unreachable!()).unwrap();
         assert_eq!(computer_id(&config), first_id, "the ID stays");
         assert!(apply(&mut config, &IdCommand::Allow { code: "not-a-code".into() }, |_| unreachable!()).is_err());
         apply(&mut config, &IdCommand::Allow { code: "ABCDEFGHIJKLMNOP".into() }, |_| unreachable!()).unwrap();
-        assert!(allowed(&config, "abcdefghijklmnop"));
-        assert!(!allowed(&config, "bbcdefghijklmnop"));
+        let account = |a: &str| Caller { account: Some(a.into()), viewer: None };
+        assert!(allowed(&config, &account("abcdefghijklmnop")));
+        assert!(!allowed(&config, &account("bbcdefghijklmnop")));
         apply(&mut config, &IdCommand::Claim, |_| unreachable!()).unwrap();
         assert!(!config.id_access_claim.is_empty());
         assert!(apply(&mut config, &IdCommand::Password { value: "hunter2".into() }, |_| unreachable!()).is_err());
@@ -1658,7 +1951,7 @@ mod through_a_hub {
 
         let (base, mut sockets) = fake_hub().await;
         let mut config = crate::pairing::new_config();
-        apply(&mut config, &IdCommand::On, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::On { guests: false, start: false }, |_| unreachable!()).unwrap();
         apply(&mut config, &IdCommand::Hub { url: base.clone() }, |_| unreachable!()).unwrap();
         apply(&mut config, &IdCommand::Allow { code: ALLOWED.into() }, |_| unreachable!()).unwrap();
         apply(&mut config, &IdCommand::Allow { code: GUESSER.into() }, |_| unreachable!()).unwrap();
@@ -1790,6 +2083,110 @@ mod through_a_hub {
         crate::pairing::update_config_file(path, &now, |c| c.id_access_enabled = true).unwrap();
         assert!(next_socket(&mut sockets, "/v1/id/agent", OFF_LOOK * 3).await.is_some(), "registers again");
         assert!(!running.is_finished());
+        running.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Copies frames between the viewer's socket and the agent's, as the hub
+    /// does after `ready`.
+    async fn splice(a: Ws, b: Ws) {
+        let ((mut at, mut ar), (mut bt, mut br)) = (a.split(), b.split());
+        loop {
+            tokio::select! {
+                f = ar.next() => match f { Some(Ok(m @ WsMessage::Binary(_))) => { let _ = bt.send(m).await; } _ => break },
+                f = br.next() => match f { Some(Ok(m @ WsMessage::Binary(_))) => { let _ = at.send(m).await; } _ => break },
+            }
+        }
+        let _ = (at.close().await, bt.close().await);
+    }
+
+    /// The app (id_viewer.rs) and the agent, with no account anywhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_app_reaches_the_agent_without_an_account() {
+        use crate::id_viewer::{connect, Me};
+        let dir = std::env::temp_dir().join(format!("lunaris-id-guest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path: &'static str = Box::leak(dir.join("agent_config.json").to_string_lossy().into_owned().into_boxed_str());
+        let (base, mut sockets) = fake_hub().await;
+        let mut config = crate::pairing::new_config();
+        apply(&mut config, &IdCommand::On { guests: true, start: false }, |_| unreachable!()).unwrap();
+        apply(&mut config, &IdCommand::Hub { url: base.clone() }, |_| unreachable!()).unwrap();
+        crate::pairing::save_config(&config, path).unwrap();
+        let (id, password) = (computer_id(&config).unwrap(), config.id_access_password.clone());
+        let key = signing_key(&config).unwrap().public;
+        let hub = Hub::new("test-agent".into());
+        let (inbound_tx, mut inbound) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run_with(path, hub.clone(), inbound_tx));
+        let mut agent = next_socket(&mut sockets, "/v1/id/agent", Duration::from_secs(10)).await.unwrap();
+        send_text(&mut agent, json!({"t": "challenge", "nonce": hex::encode(&random::<32>())})).await;
+        let register = text(&mut agent).await;
+        assert_eq!((register["v"].as_u64(), register["guests"].as_bool()), (Some(2), Some(true)));
+        send_text(&mut agent, json!({"t": "registered", "v": 2})).await;
+
+        // One try of the app; `lie` is the viewer ID the hub tells the agent.
+        let me = || Me { secret: [9; 32], name: "PC\u{202e} of Huy".into() };
+        let my_id = id::id_of(&id::public_key(&id::signing_key(&[9; 32])));
+        let mut connect_once = async |password: String, known: Option<[u8; 32]>, lie: Option<&str>, answered: bool| {
+            let (b, i) = (base.clone(), id.clone());
+            let app = tokio::spawn(async move { connect(&b, &i, &password, &me(), known).await });
+            let mut viewer = next_socket(&mut sockets, "/v1/id/connect", QUIET).await.unwrap();
+            assert_eq!(field(&text(&mut viewer).await, "t"), "hello");
+            let nonce: [u8; 32] = random();
+            send_text(&mut viewer, json!({"t": "challenge", "nonce": hex::encode(&nonce)})).await;
+            let asked = text(&mut viewer).await;
+            let viewer_key = hex::decode::<32>(field(&asked, "key")).unwrap();
+            id::verify_connect(&viewer_key, &nonce, &id, &hex::decode::<64>(field(&asked, "sig")).unwrap()).unwrap();
+            assert_eq!(id::id_of(&viewer_key), my_id);
+            let session: [u8; 16] = random();
+            send_text(&mut agent, json!({"t": "incoming", "session": hex::encode(&session), "viewer": lie.unwrap_or(&my_id), "ip": "192.0.2.77"})).await;
+            if !answered {
+                let said = text(&mut agent).await;
+                assert_eq!((field(&said, "t"), field(&said, "session")), ("busy", hex::encode(&session).as_str()));
+                send_text(&mut viewer, json!({"t": "error", "code": "busy"})).await;
+                return app.await.unwrap();
+            }
+            let mut answer = next_socket(&mut sockets, "/v1/id/answer", QUIET).await.expect("the agent answers");
+            text(&mut answer).await;
+            let ready = json!({"t": "ready", "session": hex::encode(&session), "ice": ["stun:stun.example.org:3478"]});
+            send_text(&mut answer, ready.clone()).await;
+            send_text(&mut viewer, ready).await;
+            tokio::spawn(splice(viewer, answer));
+            app.await.unwrap()
+        };
+
+        assert_eq!(connect_once("wrong".into(), None, None, true).await.err().unwrap().0, "password");
+        assert_eq!(connect_once(password.clone(), Some([1; 32]), None, true).await.err().unwrap().0, "key_changed");
+        // The hub names another viewer than the one whose key signs: no session.
+        let link = connect_once(password.clone(), Some(key), Some("111111111111"), true).await.unwrap();
+        let (_tx, mut rx) = { let (tx, rx) = link.halves(); (Box::pin(tx), Box::pin(rx)) };
+        assert!(tokio::time::timeout(Duration::from_secs(10), rx.next()).await.unwrap().is_none(), "closed");
+        assert!(inbound.try_recv().is_err());
+        assert!(load(path).unwrap().id_access_known.is_empty());
+
+        let link = connect_once(password.clone(), Some(key), None, true).await.unwrap();
+        assert_eq!((link.agent_key, link.ice.clone()), (key, vec!["stun:stun.example.org:3478".to_string()]));
+        let (mut tx, mut rx) = { let (tx, rx) = link.halves(); (Box::pin(tx), Box::pin(rx)) };
+        tx.send(WsMessage::Text(json!({"event": "Signaling", "data": {"type": "RequestSession", "payload": {"host_id": "x"}}}).to_string().into())).await.unwrap();
+        let conn_id = match next_inbound(&mut inbound).await {
+            SignalingMessage::IncomingSession { client_id, requester, .. } => {
+                assert_eq!(requester.unwrap(), format!("PC of Huy (ID {})", id::display(&my_id)));
+                client_id
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(load(path).unwrap().id_access_known, vec![my_id.clone()]);
+        // During a session the agent says it is busy.
+        assert_eq!(connect_once(password.clone(), None, None, false).await.err().unwrap().0, "busy");
+        hub.route(common::AgentMessage::Signaling(SignalingMessage::Error { message: "hello app".into() }));
+        let WsMessage::Text(said) = rx.next().await.unwrap().unwrap() else { panic!() };
+        assert!(said.contains("hello app"));
+        // The app goes: the session ends at the computer.
+        drop(tx);
+        match next_inbound(&mut inbound).await {
+            SignalingMessage::EndSession { target_id } => assert_eq!(target_id, conn_id),
+            other => panic!("{other:?}"),
+        }
         running.abort();
         let _ = std::fs::remove_dir_all(dir);
     }

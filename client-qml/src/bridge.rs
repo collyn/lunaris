@@ -562,6 +562,9 @@ fn describe_stream_error(e: &anyhow::Error) -> String {
     if let Some(direct) = e.downcast_ref::<agent::direct::ConnectError>() {
         return direct.to_string();
     }
+    if let Some(by_id) = e.downcast_ref::<agent::id_viewer::ConnectError>() {
+        return crate::id_app::sentence(by_id).to_string();
+    }
     if let Some(ws) = e.downcast_ref::<WsError>() {
         match ws {
             WsError::Http(resp) => {
@@ -948,6 +951,10 @@ pub mod qobject {
         /// kept per computer (ViewPrefs.gameMouseHosts).
         #[qinvokable]
         fn current_host_id(self: &StreamBridge) -> QString;
+
+        /// The computer was reached by its ID: no chat and no files.
+        #[qinvokable]
+        fn session_by_id(self: &StreamBridge) -> bool;
 
         #[qinvokable]
         fn send_mouse_wheel(self: Pin<&mut StreamBridge>, angle_x: i32, angle_y: i32);
@@ -1492,6 +1499,10 @@ impl qobject::StreamBridge {
         self.as_mut().start_stream();
     }
 
+    pub fn session_by_id(&self) -> bool {
+        ACTIVE_CONFIG.lock().unwrap().as_ref().or_else(|| APP_ARGS.get()).is_some_and(crate::id_app::is_session)
+    }
+
     pub fn current_host_id(&self) -> cxx_qt_lib::QString {
         // Started from the command line, the configuration becomes the
         // active one only when the stream starts: the arguments name the
@@ -2014,7 +2025,8 @@ impl qobject::StreamBridge {
         match args {
             // The files of what is being shown: the computer's own, or the
             // source's (a computer the app added for itself is one).
-            Some(a) if !a.server_url.is_empty() => {
+            // One reached by ID has no file connection yet.
+            Some(a) if !a.server_url.is_empty() && !crate::id_app::is_session(&a) => {
                 crate::files::open(a.server_url, a.token, a.host_id, a.host_name, a.source_id);
                 true
             }
@@ -2212,7 +2224,7 @@ fn is_monitor_id(display: &str) -> bool {
 
 fn another_client(display: &str) -> Option<std::process::Command> {
     let active = ACTIVE_CONFIG.lock().unwrap().clone();
-    let args = active.or_else(|| APP_ARGS.get().cloned())?;
+    let args = active.or_else(|| APP_ARGS.get().cloned()).filter(|a| !crate::id_app::is_session(a))?;
     let exe = std::env::current_exe().ok()?;
     let mut command = std::process::Command::new(exe);
     command
@@ -4373,7 +4385,17 @@ async fn run_webrtc_client_task(
     input_senders: Arc<Mutex<Option<super::input::InputSenders>>>,
     active_decoder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 ) -> Result<(), anyhow::Error> {
-    let (mut ws_write, mut ws_read) = if let Some(address) = direct_address(&server_url, &host_id) {
+    // A computer reached by ID: the hub names the STUN servers.
+    let mut id_ice = None;
+    let (mut ws_write, mut ws_read): (crate::server_cert::WsTx, crate::server_cert::WsRx) = if server_url == crate::id_app::SERVER {
+        println!("Connecting by ID to {}", host_id);
+        let link = crate::id_app::dial(&host_id, &token).await?;
+        if !link.ice.is_empty() {
+            id_ice = Some(vec![common::RtcIceServer { urls: link.ice.clone(), username: None, credential: None }]);
+        }
+        let (tx, rx) = link.halves();
+        (Box::pin(tx), Box::pin(rx))
+    } else if let Some(address) = direct_address(&server_url, &host_id) {
         // Straight to the agent: TLS and a password proof, no password in the URL.
         println!("Connecting directly to {}", address);
         crate::server_cert::halves(agent::direct::connect(address, "/ws/client", &token, &crate::session_info::client_name_query()).await?.ws)
@@ -4851,7 +4873,7 @@ async fn run_webrtc_client_task(
                             }
 
                             let (pc, pc_state) = match setup_peer_connection(
-                                ice_servers,
+                                ice_servers.or_else(|| id_ice.clone()),
                                 outbox_tx.clone(),
                                 host_id.clone(),
                                 sink_wrapper.clone(),

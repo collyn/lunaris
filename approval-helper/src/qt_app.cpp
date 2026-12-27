@@ -418,6 +418,7 @@ void update_tray_icon(bool watched) {
 
 QString manage_people();
 void manage_disconnect(const QString &id);
+QString manage_id(const QString &action, const QString &value);
 
 // While someone controls this computer through Lunadesk ID access (a
 // password only: nobody here was asked), a card at the top of the screen
@@ -425,7 +426,9 @@ void manage_disconnect(const QString &id);
 // TeamViewer and RustDesk. Over every window and never taking the focus;
 // it can be dragged along the top edge. It folds into a small tab (the dot
 // and the time: someone is still seen to be connected) and opens again
-// with a click; a new session shows it whole. Not on Wayland, where a
+// with a click; a new session shows it whole. Someone who comes by this
+// computer's ID for the first time is asked about: scams begin like that.
+// Not on Wayland, where a
 // program cannot place a window or keep it on top: the tray says it there.
 class IdBar : public QWidget {
 public:
@@ -452,6 +455,12 @@ public:
             "  height: 32px; font-size: 13.5px; font-weight: 500; }"
             "#end:hover { background: #e81123; color: #ffffff; }"
             "#end:disabled { color: #71717a; background: transparent; }"
+            "#ask { color: #fafafa; font-size: 14px; font-weight: 600; }"
+            "#why { color: #d4d4d8; font-size: 12.5px; }"
+            "#block, #known { background: rgba(255, 255, 255, 20); color: #fafafa; border: none; border-radius: 8px;"
+            "  padding: 0 14px; font-size: 13px; }"
+            "#block:hover { background: #e81123; }"
+            "#known:hover { background: rgba(255, 255, 255, 40); }"
             "#fold { background: transparent; color: #fafafa; border: none; border-radius: 6px; font-size: 13px; }"
             "#fold:hover { background: rgba(255, 255, 255, 26); }"));
         // Room around the pill for its shadow (clicks pass through there:
@@ -467,7 +476,53 @@ public:
         shadow->setColor(QColor(0, 0, 0, 128));
         card_->setGraphicsEffect(shadow);
         outer->addWidget(card_);
-        auto *row = new QHBoxLayout(card_);
+        auto *column = new QVBoxLayout(card_);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(0);
+        warn_ = new QWidget(card_);
+        auto *warn = new QVBoxLayout(warn_);
+        warn->setContentsMargins(16, 14, 16, 6);
+        warn->setSpacing(6);
+        auto *ask = new QLabel(text("Do you know this person?", "Bạn có quen người này không?"), warn_);
+        ask->setObjectName(QStringLiteral("ask"));
+        warn->addWidget(ask);
+        auto *why = new QLabel(text("They are here for the first time. A bank, the police or a phone company never asks to control your computer.",
+                                    "Họ kết nối vào máy này lần đầu. Ngân hàng, công an hay nhà mạng không bao giờ yêu cầu điều khiển máy của bạn."),
+                               warn_);
+        why->setObjectName(QStringLiteral("why"));
+        why->setWordWrap(true);
+        why->setFixedWidth(500);
+        why->setMinimumHeight(why->heightForWidth(500));
+        warn->addWidget(why);
+        auto *answers = new QHBoxLayout();
+        answers->setSpacing(8);
+        answers->addStretch(1);
+        auto *block = new QPushButton(text("Disconnect and block", "Ngắt và chặn"), warn_);
+        block->setObjectName(QStringLiteral("block"));
+        auto *known = new QPushButton(text("I know them", "Tôi quen"), warn_);
+        known->setObjectName(QStringLiteral("known"));
+        for (QPushButton *b : {block, known}) {
+            b->setCursor(Qt::PointingHandCursor);
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setFixedHeight(32);
+            answers->addWidget(b);
+        }
+        warn->addLayout(answers);
+        warn_->hide();
+        column->addWidget(warn_);
+        QObject::connect(known, &QPushButton::clicked, this, [this] { set_warned(false); });
+        QObject::connect(block, &QPushButton::clicked, this, [this] {
+            // Out at once; the list is the agent's own command (on Windows
+            // an administrator's question), on a thread of its own.
+            manage_disconnect(id_);
+            const QString who = viewer_;
+            std::thread([who] { manage_id(QStringLiteral("block"), who); }).detach();
+            set_warned(false);
+            end_->setEnabled(false);
+        });
+        line_ = new QWidget(card_);
+        column->addWidget(line_);
+        auto *row = new QHBoxLayout(line_);
         row_ = row;
         row->setSpacing(8);
         auto *dot = new QLabel(card_);
@@ -520,11 +575,14 @@ public:
 
     // The session shown: connection id, who (as the agent says) and since
     // when (seconds since 1970). A new session shows the bar whole.
-    void set_person(const QString &id, const QString &name, qint64 since) {
+    // `viewer`: the ID of its own, "" without one; `first`: never here before.
+    void set_person(const QString &id, const QString &name, qint64 since, const QString &viewer, bool first) {
         const bool fresh = id != id_;
         if (fresh) {
             id_ = id;
+            viewer_ = viewer;
             end_->setEnabled(true);
+            set_warned(first && !viewer.isEmpty());
         }
         name_ = name;
         since_ = since;
@@ -568,19 +626,26 @@ protected:
     }
 
 private:
+    // The question of a first visit; not to be folded away unanswered.
+    void set_warned(bool on) {
+        warned_ = on;
+        warn_->setVisible(on);
+        fold_->setVisible(!on && !folded_);
+        fit();
+    }
     void set_folded(bool folded) {
         folded_ = folded;
         title_->setVisible(!folded);
         sep_->setVisible(!folded);
         end_->setVisible(!folded);
-        fold_->setVisible(!folded);
+        fold_->setVisible(!folded && !warned_);
         // Whole: 44 px high like the session bar; folded, a small pill of
         // the dot and the time.
         if (folded)
             row_->setContentsMargins(12, 6, 14, 6);
         else
             row_->setContentsMargins(16, 6, 6, 6);
-        card_->setFixedHeight(folded ? 32 : 44);
+        line_->setFixedHeight(folded ? 32 : 44);
         card_->setProperty("folded", folded);
         card_->style()->unpolish(card_);
         card_->style()->polish(card_);
@@ -629,13 +694,16 @@ private:
 
     static constexpr double kFaint = 0.45;
     QWidget *card_ = nullptr;
+    QWidget *warn_ = nullptr;
+    QWidget *line_ = nullptr;
     QHBoxLayout *row_ = nullptr;
     QLabel *title_ = nullptr;
     QWidget *sep_ = nullptr;
     QLabel *who_ = nullptr;
     QPushButton *end_ = nullptr;
     QPushButton *fold_ = nullptr;
-    QString id_, name_;
+    QString id_, name_, viewer_;
+    bool warned_ = false;
     qint64 since_ = 0;
     QPoint press_, grab_;
     bool grabbing_ = false;
@@ -802,10 +870,24 @@ void show_id_bar(bool on) {
     if (!bar)
         bar = new IdBar();
     bar->set_person(person.value(QStringLiteral("id")).toString(), person.value(QStringLiteral("name")).toString(),
-                    static_cast<qint64>(person.value(QStringLiteral("since")).toDouble()));
+                    static_cast<qint64>(person.value(QStringLiteral("since")).toDouble()),
+                    person.value(QStringLiteral("viewer_id")).toString(), person.value(QStringLiteral("first_time")).toBool());
     if (!bar->isVisible())
         bar->show();
     bar->raise();
+}
+
+// On Wayland there is no bar to ask about someone's first visit (IdBar):
+// the notification says it; empty otherwise.
+QString first_visit_words() {
+    if (QGuiApplication::platformName() != QLatin1String("wayland"))
+        return {};
+    for (const QJsonValue &v : QJsonDocument::fromJson(manage_people().toUtf8()).array()) {
+        if (v.toObject().value(QStringLiteral("first_time")).toBool())
+            return text(", for the first time. Do you know them? A bank or the police never asks to control your computer.",
+                        ", lần đầu tiên. Bạn có quen họ không? Ngân hàng, công an không bao giờ yêu cầu điều khiển máy của bạn.");
+    }
+    return {};
 }
 
 // Who is connected to this computer now, one name per session (an empty
@@ -1159,7 +1241,7 @@ void create_tray() {
                 tray_show_message(text("Someone is connected to this computer", "Có người đang kết nối vào máy này"),
                                   names.size() > 1
                                       ? text("%1 connected. Connected now: %2", "%1 vừa kết nối. Đang kết nối: %2").arg(came, who)
-                                      : text("%1 can see this screen now", "%1 đang xem màn hình này").arg(came),
+                                      : text("%1 can see this screen now", "%1 đang xem màn hình này").arg(came) + first_visit_words(),
                                   6000);
             } else if (!watched && was_watched && connected) {
                 tray_show_message(QStringLiteral("Lunaris"),
@@ -1425,7 +1507,8 @@ QString manage_id_state() {
 // Windows as administrator): `action` is on, off, clipboard-on,
 // clipboard-off, password-random, password (the chosen one in `value`, on
 // standard input or in a file, never on the command line), forget (the
-// account in `value`), or claim (the owner link, opened in the browser).
+// account in `value`), guests-on, guests-off (anyone with the password, no
+// account), block, unblock (the viewer's ID in `value`), or claim (the owner link, opened in the browser).
 // Empty when done; otherwise why not.
 QString manage_id(const QString &action, const QString &value) {
     const QString id = QStringLiteral("id");
@@ -1433,6 +1516,14 @@ QString manage_id(const QString &action, const QString &value) {
         return run_agent({id, action}, QString(), false);
     if (action == QLatin1String("clipboard-on") || action == QLatin1String("clipboard-off"))
         return run_agent({id, QStringLiteral("clipboard"), action.mid(10)}, QString(), false);
+    if (action == QLatin1String("guests-on") || action == QLatin1String("guests-off"))
+        return run_agent({id, QStringLiteral("guests"), action.mid(7)}, QString(), false);
+    if (action == QLatin1String("block") || action == QLatin1String("unblock")) {
+        static const QRegularExpression viewer(QStringLiteral("^[0-9]{12}$"));
+        if (!viewer.match(value).hasMatch())
+            return text("Not an ID", "Không phải ID");
+        return run_agent({id, action, value}, QString(), false);
+    }
     if (action == QLatin1String("password-random"))
         return run_agent({id, QStringLiteral("password"), QStringLiteral("random")}, QString(), false);
     if (action == QLatin1String("password")) {

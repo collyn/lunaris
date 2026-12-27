@@ -16,7 +16,8 @@
 //!                 "qr": "", "link": "", "expiresIn": seconds, "error": "",
 //!                 "fingerprint": "" },
 //!     "hosts": [ hosts.rs `Host` ], "hostsLoading": bool, "hostsError": "",
-//!     "connecting": "<id of the computer being opened>" | "" }
+//!     "connecting": "<id of the computer being opened>" | "",
+//!     "id": { computers reached by ID, and this computer's own: id_app.rs } }
 //! `signIn.qr` is a `data:image/png;base64,…` picture. In the steps
 //! `certificate` and `unencrypted` nothing was sent yet: `server` is the
 //! server the question is about, and the person's yes is `trustCertificate()`
@@ -540,7 +541,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// Runs `work` off the Qt thread.
-fn spawn(work: impl std::future::Future<Output = ()> + Send + 'static) {
+pub(crate) fn spawn(work: impl std::future::Future<Output = ()> + Send + 'static) {
     WORKING.fetch_add(1, Ordering::SeqCst);
     runtime().spawn(async move {
         work.await;
@@ -939,6 +940,18 @@ fn session_for(id: &str) -> Option<crate::bridge::AppArgs> {
     Some(args)
 }
 
+/// A computer is being opened by its ID (id_app.rs), or no more ("").
+pub(crate) fn opening(id: &str) {
+    if !id.is_empty() {
+        home_used();
+        crate::deeplink::cancel_pending();
+    }
+    with(|h| {
+        h.set_connecting(id);
+        h.say("", "");
+    });
+}
+
 /// Opens the stream of the computer `id` in this window, as a trusted link
 /// does (the window's handler of `DeepLinkReceived` starts it).
 fn connect_to(id: &str) -> bool {
@@ -976,6 +989,7 @@ fn tick() {
     if !ACTIVE.load(Ordering::SeqCst) {
         return;
     }
+    crate::id_app::tick();
     let due = REFRESH.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now());
     if due {
         refresh_hosts(false);
@@ -1055,6 +1069,28 @@ pub mod home_qobject {
         #[qinvokable]
         fn open_files(self: Pin<&mut HomeBridge>, id: QString) -> bool;
 
+        /// Computers reached by ID (id_app.rs). `id_connect`: "" when it is
+        /// being opened, else why not; `password` "" uses the remembered one.
+        #[qinvokable]
+        fn id_connect(self: Pin<&mut HomeBridge>, id: QString, password: QString, remember: bool) -> QString;
+        /// The window asks for the password of `id.askAgain`.
+        #[qinvokable]
+        fn id_asked_again(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn id_rename(self: Pin<&mut HomeBridge>, id: QString, name: QString);
+        #[qinvokable]
+        fn id_forget(self: Pin<&mut HomeBridge>, id: QString);
+        /// The first screen's answer: `help` = someone is to help here.
+        #[qinvokable]
+        fn id_welcomed(self: Pin<&mut HomeBridge>, help: bool);
+        /// This computer can be controlled by its ID and password, or not.
+        #[qinvokable]
+        fn id_share(self: Pin<&mut HomeBridge>, on: bool);
+        #[qinvokable]
+        fn id_let_anyone(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn id_new_password(self: Pin<&mut HomeBridge>);
+
         /// A sentence for the person where the home is shown (a stream
         /// that failed, a link that could not be used); "" takes it away.
         #[qinvokable]
@@ -1072,7 +1108,8 @@ use std::pin::Pin;
 impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
-        let version = with(|h| h.version());
+        // Both only grow.
+        let version = with(|h| h.version()) + crate::id_app::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1080,8 +1117,43 @@ impl home_qobject::HomeBridge {
     }
 
     pub fn state(&self) -> QString {
-        QString::from(&with(|h| h.state_json(Instant::now())).to_string())
+        let (mut state, signed_in) = with(|h| (h.state_json(Instant::now()), h.account().is_some()));
+        state["id"] = crate::id_app::state(signed_in);
+        QString::from(&state.to_string())
     }
+
+    pub fn id_connect(self: Pin<&mut Self>, id: QString, password: QString, remember: bool) -> QString {
+        QString::from(crate::id_app::connect(&id.to_string(), &password.to_string(), remember).err().unwrap_or(""))
+    }
+
+    pub fn id_asked_again(self: Pin<&mut Self>) {
+        crate::id_app::asked_again();
+    }
+
+    pub fn id_rename(self: Pin<&mut Self>, id: QString, name: QString) {
+        crate::id_app::rename(&id.to_string(), &name.to_string());
+    }
+
+    pub fn id_forget(self: Pin<&mut Self>, id: QString) {
+        crate::id_app::forget(&id.to_string());
+    }
+
+    pub fn id_welcomed(self: Pin<&mut Self>, help: bool) {
+        crate::id_app::welcomed(help);
+    }
+
+    pub fn id_share(self: Pin<&mut Self>, on: bool) {
+        crate::id_app::share(on);
+    }
+
+    pub fn id_let_anyone(self: Pin<&mut Self>) {
+        crate::id_app::let_anyone();
+    }
+
+    pub fn id_new_password(self: Pin<&mut Self>) {
+        crate::id_app::new_password();
+    }
+
 
     pub fn set_active(self: Pin<&mut Self>, active: bool) {
         set_active(active);

@@ -191,6 +191,17 @@ pub struct AgentConfig {
     /// Any signed-in Lunadesk account that knows the password may connect.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub id_access_any_account: bool,
+    /// Anyone who has the ID and the password may connect, without a
+    /// Lunadesk account (known by the ID of its own key).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_access_guests: bool,
+    /// Viewers that were in with the right password (IDs, or account codes),
+    /// the newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub id_access_known: Vec<String>,
+    /// IDs of viewers never let in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub id_access_blocked: Vec<String>,
     /// Clipboard text both ways in ID sessions (also needs `allow_clipboard`).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub id_access_clipboard: bool,

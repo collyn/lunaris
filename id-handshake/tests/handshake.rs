@@ -128,6 +128,9 @@ fn test_vectors() {
             "register_sig": hex::encode(&id::sign_register(&key, &nonce)),
             "answer_session": hex::encode(&session),
             "answer_sig": hex::encode(&id::sign_answer(&key, &session)),
+            "connect_computer": "123456789012",
+            "connect_sig": hex::encode(&id::sign_connect(&key, &nonce, "123456789012")),
+            "card_sig": hex::encode(&id::Card::new(&key, &session, "123456789012", "").sig.0),
         },
         "context": {
             "agent_nonce": hex::encode(&[0x44; 32]),

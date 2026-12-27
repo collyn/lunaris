@@ -147,6 +147,9 @@ Item {
         home.cancelSignIn();
     }
 
+    // Back to connecting by ID, which needs no server (IdHome.qml).
+    signal backRequested()
+
     // Puts the cursor where typing goes on (the app calls it when it shows
     // this view).
     function focusFirst() {
@@ -185,6 +188,16 @@ Item {
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
+
+    SecondaryButton {
+        objectName: "signInBack"
+        z: 1
+        x: 12
+        y: 12
+        visible: view.step === "idle"
+        text: I18n.t("Back")
+        onClicked: { view.cancel(); view.backRequested(); }
+    }
 
     Flickable {
         id: scroller

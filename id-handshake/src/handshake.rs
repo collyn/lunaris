@@ -64,6 +64,8 @@ pub mod refusal {
     pub const NOT_ALLOWED: &str = "not_allowed";
     pub const VERSION: &str = "version";
     pub const PASSWORD: &str = "password";
+    /// Another session opened while this password was checked.
+    pub const BUSY: &str = "busy";
 }
 
 pub fn context(id: &str, key: &[u8; 32], agent_nonce: &Nonce, viewer_nonce: &Nonce, session: &SessionId) -> Digest {

@@ -15,6 +15,12 @@ turn-stream = { path = "../turn-stream" }
 # The direct connection to an agent (agent::direct) and the key positions
 # of the scan codes sent (agent::connector::sunshine::keymap).
 agent = { path = "../agent" }
+# Connecting by ID (id_app.rs): IDs, and this computer's own ID state.
+id-handshake = { path = "../id-handshake" }
+approval-channel = { path = "../approval-channel" }
+# The passwords of computers reached by ID, kept in the system's own store
+# of secrets (id_passwords.rs); one store below per system.
+keyring-core = "1.1"
 tokio = { version = "1.0", features = ["full"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls", "rustls-tls-native-roots"] }
 webrtc = "0.21.1"
@@ -61,6 +67,15 @@ cxx-qt-lib = { version = "0.6", features = ["qt_gui", "qt_qml"] }
 [target.'cfg(unix)'.dependencies]
 # Also the single-instance socket's peer check (SO_PEERCRED / getpeereid).
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1.1"
 
 [build-dependencies]
 cxx-qt-build = "0.6"

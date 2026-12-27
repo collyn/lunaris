@@ -33,6 +33,8 @@ FocusScope {
     /// The bridge made the computer `id` the one whose files are opened:
     /// the window shows the file manager.
     signal filesOpened(string id)
+    // The screen that connects by ID (IdHome.qml).
+    signal idRequested()
 
     /// "all" | "favourites" | "recent"
     property string show: "all"
@@ -176,6 +178,7 @@ FocusScope {
                 anchors.rightMargin: view.margin - 4
                 spacing: 10
                 Rectangle {
+                    visible: !view.compact
                     implicitWidth: 34; implicitHeight: 34
                     radius: Theme.radiusSm
                     color: Theme.accentA(0.14)
@@ -204,11 +207,25 @@ FocusScope {
                     }
                 }
                 IconButton {
+                    objectName: "homeByIdSmall"
+                    visible: view.compact
+                    iconName: "link"
+                    tip: I18n.t("Connect by ID")
+                    implicitWidth: 34; implicitHeight: 34
+                    onClicked: view.idRequested()
+                }
+                IconButton {
                     objectName: "homeRefresh"
                     iconName: "refresh"
                     tip: I18n.t("Refresh")
                     implicitWidth: 34; implicitHeight: 34
                     onClicked: if (view.home) view.home.refreshHosts()
+                }
+                SecondaryButton {
+                    objectName: "homeById"
+                    visible: !view.compact
+                    text: I18n.t("Connect by ID")
+                    onClicked: view.idRequested()
                 }
                 SecondaryButton {
                     objectName: "homeSignOut"

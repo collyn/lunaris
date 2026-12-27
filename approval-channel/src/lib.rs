@@ -247,6 +247,15 @@ pub struct IdState {
     /// Any signed-in Lunadesk account that knows the password may connect.
     #[serde(default)]
     pub any_account: bool,
+    /// Anyone who has the ID and the password may connect.
+    #[serde(default)]
+    pub guests: bool,
+    /// The hub has this computer registered now: it can be reached.
+    #[serde(default)]
+    pub online: bool,
+    /// Viewer IDs never let in.
+    #[serde(default)]
+    pub blocked: Vec<String>,
     #[serde(default)]
     pub clipboard: bool,
 }
@@ -309,6 +318,13 @@ pub struct Viewer {
     /// When it came (Unix seconds).
     #[serde(default)]
     pub since: u64,
+    /// A viewer that came by this computer's ID: the ID of its own (12
+    /// digits; empty when it has none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub viewer_id: String,
+    /// It is here for the first time: the person here is warned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_time: bool,
 }
 
 const DISCONNECT_PREFIX: &str = "@lunaris-viewer-disconnect ";
@@ -778,42 +794,99 @@ where
     }
 }
 
-/// Agent side: offers the channel for the helper in the background (in a
-/// tokio runtime); `answerer` holds the agent's questions.
+/// The agent's two channels, each with the same security: the helper's (one
+/// helper at a time), and the app's, which only reads this computer's ID
+/// state and is open beside the helper's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door {
+    Helper,
+    App,
+}
+
+/// Agent side of the app's channel: answers [`id_ask_line`]s, nothing else,
+/// until the app goes away.
+async fn serve_app<R, W>(reader: R, mut writer: W, answerer: &dyn Answerer) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut reader = BufReader::new(reader);
+    while let Some(line) = read_line_capped(&mut reader, MAX_LINE).await? {
+        let Some(password) = parse_id_ask_line(&line) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question about the ID"));
+        };
+        let state = answerer.id_state(password).unwrap_or_default();
+        writer.write_all(format!("{}\n", id_line(&state)).as_bytes()).await?;
+        writer.flush().await?;
+    }
+    Ok(())
+}
+
+/// App side: this computer's ID state from the agent that runs here (the
+/// password only when `password`); an error when none runs, or one from
+/// before the app could ask.
+pub async fn ask_id(password: bool) -> io::Result<IdState> {
+    let (r, mut w) = connect_door(Door::App).await?;
+    w.write_all(format!("{}\n", id_ask_line(password)).as_bytes()).await?;
+    w.flush().await?;
+    let line = tokio::time::timeout(Duration::from_secs(5), read_line_capped(&mut BufReader::new(r), MAX_LINE))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the agent did not answer"))??;
+    line.and_then(|l| parse_id_line(&l)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not the ID state"))
+}
+
+/// Agent side: offers the channels for the helper and the app in the
+/// background (in a tokio runtime); `answerer` holds the agent's questions.
 pub fn spawn_listener(answerer: std::sync::Arc<dyn Answerer>) {
+    let for_app = answerer.clone();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    tokio::spawn(async move {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let done = unix::listen(Door::App, for_app).await;
+        #[cfg(target_os = "windows")]
+        let done = pipe::listen(Door::App, for_app).await;
+        if let Err(e) = done {
+            warn!("The app cannot ask for this computer's ID: {}", e);
+        }
+    });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tokio::spawn(async move {
-        if let Err(e) = unix::listen(answerer).await {
+        if let Err(e) = unix::listen(Door::Helper, answerer).await {
             warn!("Approval helper: {}; only the password lets anyone in", e);
         }
     });
     #[cfg(target_os = "windows")]
     tokio::spawn(async move {
-        if let Err(e) = pipe::listen(answerer).await {
+        if let Err(e) = pipe::listen(Door::Helper, answerer).await {
             warn!("Approval helper: {}; only the password lets anyone in", e);
         }
     });
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    drop(answerer);
+    drop((answerer, for_app));
 }
 
 /// Helper side: connects to the agent on this computer, checked (see the
 /// module); the two ends of the channel.
 pub async fn connect() -> io::Result<(Box<dyn AsyncRead + Unpin + Send>, Box<dyn AsyncWrite + Unpin + Send>)> {
+    connect_door(Door::Helper).await
+}
+
+async fn connect_door(door: Door) -> io::Result<(Box<dyn AsyncRead + Unpin + Send>, Box<dyn AsyncWrite + Unpin + Send>)> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let stream = unix::connect().await?;
+        let stream = unix::connect(door).await?;
         let (r, w) = stream.into_split();
         Ok((Box::new(r), Box::new(w)))
     }
     #[cfg(target_os = "windows")]
     {
-        let client = pipe::connect()?;
+        let client = pipe::connect(door)?;
         let (r, w) = tokio::io::split(client);
         Ok((Box::new(r), Box::new(w)))
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
+        let _ = door;
         Err(io::Error::new(io::ErrorKind::Unsupported, "no approval helper on this system"))
     }
 }
@@ -950,18 +1023,27 @@ mod unix {
         Ok(listener)
     }
 
-    pub async fn listen(answerer: Arc<dyn Answerer>) -> io::Result<()> {
+    /// The socket of `door`: the app's is `app.sock` beside the helper's.
+    pub(super) fn door_path(door: Door) -> Option<PathBuf> {
+        let helper = socket_path()?;
+        Some(match door {
+            Door::Helper => helper,
+            Door::App => helper.with_file_name("app.sock"),
+        })
+    }
+
+    pub async fn listen(door: Door, answerer: Arc<dyn Answerer>) -> io::Result<()> {
         if euid() == 0 {
             info!("Approval helper: the agent runs as root, so nobody here is asked; only the password lets anyone in");
             return Ok(());
         }
-        let Some(path) = socket_path() else {
+        let Some(path) = door_path(door) else {
             info!("Approval helper: no XDG_RUNTIME_DIR, so nobody here is asked; only the password lets anyone in");
             return Ok(());
         };
         let listener = bind(&path).await?;
         info!("Approval helper: waiting on {}", path.display());
-        serve(listener, euid(), answerer).await
+        serve(door, listener, euid(), answerer).await
     }
 
     /// Whether the other end of `stream` runs as `uid`.
@@ -969,13 +1051,27 @@ mod unix {
         stream.peer_cred().map(|c| c.uid() == uid).unwrap_or(false)
     }
 
-    /// Accepts helpers running as `uid`, one at a time.
-    pub(super) async fn serve(listener: UnixListener, uid: u32, answerer: Arc<dyn Answerer>) -> io::Result<()> {
+    /// Accepts helpers running as `uid`, one at a time (the app's channel:
+    /// a few at once).
+    pub(super) async fn serve(door: Door, listener: UnixListener, uid: u32, answerer: Arc<dyn Answerer>) -> io::Result<()> {
         let busy = Arc::new(AtomicBool::new(false));
+        let apps = Arc::new(tokio::sync::Semaphore::new(8));
         loop {
             let (stream, _) = listener.accept().await?;
             if !peer_is(&stream, uid) {
                 warn!("Approval helper: refused a connection from another user");
+                continue;
+            }
+            if door == Door::App {
+                let Ok(place) = apps.clone().try_acquire_owned() else { continue };
+                let answerer = answerer.clone();
+                tokio::spawn(async move {
+                    let _place = place;
+                    let (r, w) = stream.into_split();
+                    if let Err(e) = serve_app(r, w, &*answerer).await {
+                        warn!("The app's channel: {}", e);
+                    }
+                });
                 continue;
             }
             if busy.swap(true, Ordering::SeqCst) {
@@ -996,8 +1092,8 @@ mod unix {
         }
     }
 
-    pub async fn connect() -> io::Result<UnixStream> {
-        let path = socket_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no XDG_RUNTIME_DIR"))?;
+    pub async fn connect(door: Door) -> io::Result<UnixStream> {
+        let path = door_path(door).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no XDG_RUNTIME_DIR"))?;
         connect_to(&path, euid()).await
     }
 
@@ -1196,7 +1292,7 @@ mod pipe {
 
     /// A new instance of the pipe; `first`: none may exist yet (someone
     /// else holding the name is an error, not a pipe shared with them).
-    fn create(first: bool, answerer: Option<&str>) -> io::Result<NamedPipeServer> {
+    fn create(door: Door, first: bool, answerer: Option<&str>) -> io::Result<NamedPipeServer> {
         let sd = Descriptor::new(&sddl_for(answerer)?)?;
         let mut sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -1211,7 +1307,7 @@ mod pipe {
                 .write_dac(true)
                 // The one answering and the next one, told to go away.
                 .max_instances(8)
-                .create_with_security_attributes_raw(pipe_name(), &mut sa as *mut _ as *mut c_void)
+                .create_with_security_attributes_raw(door_name(door), &mut sa as *mut _ as *mut c_void)
         }
     }
 
@@ -1267,22 +1363,30 @@ mod pipe {
         Ok(())
     }
 
-    pub async fn listen(answerer_state: Arc<dyn Answerer>) -> io::Result<()> {
+    /// The pipe of `door`: the app's has the suffix `-app`.
+    fn door_name(door: Door) -> String {
+        match door {
+            Door::Helper => pipe_name(),
+            Door::App => format!("{}-app", pipe_name()),
+        }
+    }
+
+    pub async fn listen(door: Door, answerer_state: Arc<dyn Answerer>) -> io::Result<()> {
         // Created at once (also before anyone logs on, then for SYSTEM
         // only) so the name is the agent's; someone else holding it is
         // told, and tried again.
         let mut allowed = answerer();
         let mut server = loop {
-            match create(true, allowed.as_deref()) {
+            match create(door, true, allowed.as_deref()) {
                 Ok(s) => break s,
                 Err(e) => {
-                    warn!("Approval helper: cannot create {} ({}); trying again", pipe_name(), e);
+                    warn!("Approval helper: cannot create {} ({}); trying again", door_name(door), e);
                     tokio::time::sleep(Duration::from_secs(10)).await;
                     allowed = answerer();
                 }
             }
         };
-        info!("Approval helper: waiting on {}", pipe_name());
+        info!("Approval helper: waiting on {}", door_name(door));
         let busy = Arc::new(AtomicBool::new(false));
         loop {
             tokio::select! {
@@ -1304,7 +1408,7 @@ mod pipe {
             // failure here waits and tries again instead of ending the
             // listener for good.
             let next = loop {
-                match create(false, allowed.as_deref()) {
+                match create(door, false, allowed.as_deref()) {
                     Ok(next) => break next,
                     Err(e) => {
                         warn!("Approval helper: cannot open the next pipe instance ({}); trying again", e);
@@ -1316,6 +1420,18 @@ mod pipe {
             if let Err(e) = client_allowed(&connected, allowed.as_deref()) {
                 warn!("Approval helper: refused a client ({})", e);
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            if door == Door::App {
+                let state = answerer_state.clone();
+                tokio::spawn(async move {
+                    let (r, w) = tokio::io::split(connected);
+                    // The pipe has few instances: one kept open and silent goes.
+                    let served = tokio::time::timeout(Duration::from_secs(60), serve_app(r, w, &*state)).await;
+                    if let Ok(Err(e)) = served {
+                        warn!("The app's channel: {}", e);
+                    }
+                });
                 continue;
             }
             if busy.swap(true, Ordering::SeqCst) {
@@ -1382,8 +1498,8 @@ mod pipe {
         Ok(())
     }
 
-    pub fn connect() -> io::Result<NamedPipeClient> {
-        let name = wide_z(&pipe_name());
+    pub fn connect(door: Door) -> io::Result<NamedPipeClient> {
+        let name = wide_z(&door_name(door));
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
@@ -1727,7 +1843,7 @@ mod tests {
         // With the people a new agent sends (an older helper reads the names).
         let people = Viewers {
             names: vec!["alice".into()],
-            people: Some(vec![Viewer { id: "c1".into(), name: "alice".into(), since: 1_765_000_000 }]),
+            people: Some(vec![Viewer { id: "c1".into(), name: "alice".into(), since: 1_765_000_000, ..Default::default() }]),
         };
         assert_eq!(
             viewers_line(&people),
@@ -1872,6 +1988,32 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_app_reads_the_id_beside_the_helper_and_may_do_nothing_else() {
+            let base = tmp("app");
+            let path = base.join("lunaris").join("app.sock");
+            let questions = Arc::new(Questions::default());
+            let listener = unix::bind(&path).await.unwrap();
+            let server = tokio::spawn(unix::serve(Door::App, listener, uid(), questions.clone()));
+            let mut open = Vec::new();
+            for _ in 0..2 {
+                let (r, mut w) = unix::connect_to(&path, uid()).await.unwrap().into_split();
+                w.write_all(format!("{}\n", id_ask_line(false)).as_bytes()).await.unwrap();
+                let mut lines = BufReader::new(r).lines();
+                assert!(parse_id_line(&lines.next_line().await.unwrap().unwrap()).is_some());
+                open.push((lines, w));
+            }
+            assert!(!questions.attended(), "the app is not who answers");
+            // An answer, or a restart, is not the app's to give.
+            for line in [answer_line(1, true), RESTART_LINE.to_string()] {
+                let (mut lines, mut w) = open.pop().unwrap();
+                w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+                assert!(lines.next_line().await.unwrap().is_none(), "closed");
+            }
+            server.abort();
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+
+        #[tokio::test]
         async fn peer_checks() {
             let base = tmp("peer");
             let path = base.join("lunaris").join("approval.sock");
@@ -1880,7 +2022,7 @@ mod tests {
 
             // Served for another user: this one is dropped at once.
             let listener = unix::bind(&path).await.unwrap();
-            let server = tokio::spawn(unix::serve(listener, uid().wrapping_add(1), questions.clone()));
+            let server = tokio::spawn(unix::serve(Door::Helper, listener, uid().wrapping_add(1), questions.clone()));
             let mut stream = unix::connect_to(&path, uid()).await.unwrap();
             assert_eq!(stream.read(&mut buf).await.unwrap(), 0);
             assert!(!questions.attended());
@@ -1888,7 +2030,7 @@ mod tests {
 
             let _ = std::fs::remove_file(&path);
             let listener = unix::bind(&path).await.unwrap();
-            let server = tokio::spawn(unix::serve(listener, uid(), questions.clone()));
+            let server = tokio::spawn(unix::serve(Door::Helper, listener, uid(), questions.clone()));
             // The same user: answers; a second helper meanwhile is dropped.
             let mut first = unix::connect_to(&path, uid()).await.unwrap();
             let mut ready = vec![0u8; READY_LINE.len() + 1];

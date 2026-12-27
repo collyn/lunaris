@@ -22,6 +22,12 @@ const fakeWasm = (rightPassword = 'good'): IdWasm => ({
     const d = s.replace(/[\s-]/g, '');
     return /^\d{12}$/.test(d) ? d : undefined;
   },
+  ViewerKey: class {
+    id() { return '482913067251'; }
+    publicKey() { return 'cd'.repeat(32); }
+    signConnect(nonce: string, computer: string) { return `sig(${nonce},${computer})`; }
+    card(session: string, computer: string, name: string) { return `card(${session},${computer},${name})`; }
+  } as unknown as IdWasm['ViewerKey'],
   ViewerHandshake: class {
     private password: string;
     constructor(_id: string, password: string) {
@@ -110,6 +116,48 @@ test('the ticket and the ID, digits only, go to the hub; the session opens', asy
   assert.ok(channel.open);
   channel.close();
   assert.equal(channel.open, false);
+});
+
+/** The hub of today, then the computer: `hello` in text is the hub's. */
+function guestHub(answer?: string) {
+  const rest = computer('{"t":"ok"}', answer);
+  return (sent: string | Uint8Array, ws: FakeSocket) => {
+    if (typeof sent === 'string' && JSON.parse(sent).t === 'hello') ws.say(JSON.stringify({ t: 'challenge', nonce: '11'.repeat(32) }));
+    else rest(sent, ws);
+  };
+}
+
+async function asViewer(script: ReturnType<typeof computer>, ticket?: string) {
+  let socket: FakeSocket | null = null;
+  const channel = await connectById({
+    hub: 'wss://x', ...(ticket ? { ticket } : {}), id: '123 456 789 012', password: 'good', wasm: fakeWasm(),
+    viewer: { secret: new Uint8Array(32), name: 'Chrome, Windows' },
+    openSocket: () => { socket = new FakeSocket(script); return socket as unknown as WebSocket; },
+  });
+  return { channel, socket: socket! as FakeSocket };
+}
+
+test('without an account: the page signs the hub\'s challenge, and its card is the first record', async () => {
+  const { channel, socket } = await asViewer(guestHub());
+  assert.deepEqual(JSON.parse(socket.sent[0] as string), { t: 'hello' });
+  assert.deepEqual(JSON.parse(socket.sent[1] as string), {
+    t: 'connect', id: '123456789012', key: 'cd'.repeat(32), sig: `sig(${'11'.repeat(32)},123456789012)`,
+  });
+  const record = socket.sent.at(-1) as Uint8Array;
+  assert.equal(dec.decode(record.subarray(1)), `card(${'ab'.repeat(16)},123456789012,Chrome, Windows)`);
+  channel.close();
+});
+
+test('signed in: the ticket goes beside the key', async () => {
+  const { channel, socket } = await asViewer(guestHub(), 'tk');
+  assert.equal(JSON.parse(socket.sent[1] as string).ticket, 'tk');
+  channel.close();
+});
+
+test('a computer for accounts only, or a hub that takes no guests: said so', async () => {
+  assert.equal(await code(asViewer(guestHub('{"t":"error","code":"account"}'))), 'account');
+  // A hub from before this closes on `hello`.
+  assert.equal(await code(asViewer((_sent, ws) => ws.close())), 'network');
 });
 
 test('not an ID: nothing is sent', async () => {

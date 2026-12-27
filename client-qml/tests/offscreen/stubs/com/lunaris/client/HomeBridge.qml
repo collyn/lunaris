@@ -10,8 +10,13 @@ QtObject {
     property var st: ({
         server: "", signedIn: false, username: "", role: "", busy: false, error: "", notice: "",
         signIn: { step: "idle", code: "", qr: "", link: "", expiresIn: 0, error: "", fingerprint: "" },
-        hosts: [], hostsLoading: false, hostsError: "", connecting: ""
+        hosts: [], hostsLoading: false, hostsError: "", connecting: "",
+        id: { welcome: false, askAgain: "", recent: [],
+              here: { agent: "here", busy: false, error: "", enabled: false, online: false, id: "482 913 067 251",
+                      password: "k7m4 x9qp 2rdz", chosen: false, guests: true, accounts: 0 } }
     })
+    /// What `idConnect` answers ("" = it is being opened).
+    property string idAnswer: ""
     /// What `staysOpen()` answers: the app goes back to its home when a
     /// stream ends (false: it was started for that one stream and quits).
     property bool stays: true
@@ -43,5 +48,15 @@ QtObject {
     function setFavourite(id, on) { note(["setFavourite", id, on]); }
     function wake(id) { note(["wake", id]); }
     function connectTo(id) { note(["connectTo", id]); return true; }
+    function putId(part) { var i = JSON.parse(JSON.stringify(st.id)); for (var k in part) i[k] = part[k]; put({ id: i }); }
+    function putHere(part) { var h = JSON.parse(JSON.stringify(st.id.here)); for (var k in part) h[k] = part[k]; putId({ here: h }); }
+    function idConnect(id, password, remember) { note(["idConnect", id, password, remember]); return idAnswer; }
+    function idAskedAgain() { note(["idAskedAgain"]); var i = JSON.parse(JSON.stringify(st.id)); i.askAgain = ""; var s = JSON.parse(JSON.stringify(st)); s.id = i; st = s; }
+    function idRename(id, name) { note(["idRename", id, name]); }
+    function idForget(id) { note(["idForget", id]); }
+    function idWelcomed(help) { note(["idWelcomed", help]); }
+    function idShare(on) { note(["idShare", on]); }
+    function idLetAnyone() { note(["idLetAnyone"]); }
+    function idNewPassword() { note(["idNewPassword"]); }
     function openFiles(id) { note(["openFiles", id]); return true; }
 }

@@ -3,7 +3,7 @@
 //! was refused, and what the agent says of the computer it shows (its
 //! displays and the delay to it).
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     hostname::get()
         .ok()
         .and_then(|h| h.into_string().ok())

@@ -322,7 +322,7 @@ mod tests {
         on_viewers(Viewers::default());
         assert_eq!(viewers(), None);
         // A new agent lists its sessions; only a listed one is disconnected.
-        let bob = Viewer { id: "c2".into(), name: "bob".into(), since: 1_765_000_000 };
+        let bob = Viewer { id: "c2".into(), name: "bob".into(), since: 1_765_000_000, ..Default::default() };
         on_viewers(Viewers { names: vec!["bob".into()], people: Some(vec![bob]) });
         assert_eq!(people_json().as_deref(), Some(r#"[{"id":"c2","name":"bob","since":1765000000}]"#));
         assert!(!id_session_open());
@@ -330,7 +330,7 @@ mod tests {
         disconnect("c2");
         assert_eq!(rx.recv().await, Some(HelperRequest::Disconnect("c2".into())));
         // Someone through ID access: the bar at the top of the screen.
-        let by_id = Viewer { id: "id-0f3c".into(), name: "Lunadesk ID: account abcd… at 192.0.2.1".into(), since: 1_765_000_001 };
+        let by_id = Viewer { id: "id-0f3c".into(), name: "Lunadesk ID: account abcd… at 192.0.2.1".into(), since: 1_765_000_001, ..Default::default() };
         on_viewers(Viewers { names: vec![by_id.name.clone()], people: Some(vec![by_id]) });
         assert!(id_session_open());
         on_viewers(Viewers::default());

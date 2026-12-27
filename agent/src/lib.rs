@@ -35,6 +35,7 @@ mod game_mouse;
 mod gamepad;
 mod hub;
 pub mod id_access;
+pub mod id_viewer;
 mod media_hub;
 mod gnome_dock;
 #[cfg(target_os = "macos")]
@@ -43,6 +44,7 @@ mod mac_update;
 mod mac_permissions;
 mod input;
 pub mod lunadesk;
+pub mod own_command;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;
@@ -313,7 +315,7 @@ enum Command {
         /// stdin; `server-token`: `-` (read from stdin)
         value: String,
     },
-    /// ID access: viewers signed in to Lunadesk reach this computer by its
+    /// ID access: people reach this computer through Lunadesk by its
     /// ID and password (off by default; only accounts allowed here)
     Id {
         #[command(subcommand)]

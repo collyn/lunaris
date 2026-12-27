@@ -95,7 +95,14 @@ Window {
         "Lunaris Agent %1 is available": "Đã có Lunaris Agent %1",
         "Open \"Manage Lunaris Agent\" from this icon to update.": "Mở \"Quản lý Lunaris Agent\" từ biểu tượng này để cập nhật.",
         "Remote by ID": "Remote bằng ID",
-        "Let Lunadesk accounts you allow control this computer with its ID and password, from lunadesk.net, without a Lunaris server.": "Cho phép tài khoản Lunadesk bạn cấp quyền điều khiển máy này bằng ID và mật khẩu, ngay trên lunadesk.net, không cần máy chủ Lunaris.",
+        "Let someone control this computer with its ID and password, from the Lunaris app or lunadesk.net.": "Cho người khác điều khiển máy này bằng ID và mật khẩu, từ app Lunaris hoặc lunadesk.net.",
+        "Anyone with the password": "Bất kỳ ai có mật khẩu",
+        "No Lunadesk account is needed: only the password protects this computer.": "Không cần tài khoản Lunadesk: chỉ có mật khẩu bảo vệ máy này.",
+        "Anyone who has the ID and the password may connect now.": "Ai có ID và mật khẩu đều kết nối được.",
+        "Only the Lunadesk accounts allowed here may connect now.": "Chỉ các tài khoản Lunadesk được cho phép mới kết nối được.",
+        "Blocked": "Đã chặn",
+        "Unblock": "Bỏ chặn",
+        "The ID is not blocked any more.": "Đã bỏ chặn ID.",
         "It may not connect when either computer is behind a strict NAT (there is no relay).": "Có thể không kết nối được khi một trong hai máy nằm sau NAT chặt (không có máy chuyển tiếp).",
         "ID": "ID",
         "Copy": "Sao chép",
@@ -662,7 +669,7 @@ Window {
                             text: win.t("The agent does not say its ID here. Update the agent, or run `lunaris-agent id status` as administrator.") }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
                             visible: win.idInfo !== null && !win.idOn
-                            text: win.t("Let Lunadesk accounts you allow control this computer with its ID and password, from lunadesk.net, without a Lunaris server.") }
+                            text: win.t("Let someone control this computer with its ID and password, from the Lunaris app or lunadesk.net.") }
 
                         // The ID and the password.
                         Text { visible: win.idOn && win.idInfo.id !== ""; text: win.t("ID"); color: Theme.textMuted; font.pixelSize: 12 }
@@ -726,8 +733,18 @@ Window {
                         // Who may connect.
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border; visible: win.idOn }
                         Text { visible: win.idOn; text: win.t("Who may connect"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                        RowLayout { Layout.fillWidth: true; spacing: 12; visible: win.idOn && win.idInfo.guests !== undefined
+                            ColumnLayout { Layout.fillWidth: true; spacing: 2
+                                Text { text: win.t("Anyone with the password"); color: Theme.textStrong; font.pixelSize: 13 }
+                                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: 12
+                                    text: win.t("No Lunadesk account is needed: only the password protects this computer.") }
+                            }
+                            Toggle { checked: win.idOn && win.idInfo.guests === true
+                                onFlipped: win.idChange(win.idInfo.guests ? "guests-off" : "guests-on", "",
+                                    win.idInfo.guests ? win.t("Only the Lunadesk accounts allowed here may connect now.") : win.t("Anyone who has the ID and the password may connect now.")) }
+                        }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 12
-                            visible: win.idOn && (win.idInfo.any_account || win.idInfo.accounts.length === 0)
+                            visible: win.idOn && win.idInfo.guests !== true && (win.idInfo.any_account || win.idInfo.accounts.length === 0)
                             color: win.idInfo !== null && win.idInfo.any_account ? Theme.warning : Theme.textMuted
                             text: win.idInfo !== null && win.idInfo.any_account
                                 ? win.t("Any signed-in Lunadesk account that knows the password may connect: only the password protects this computer.")
@@ -753,9 +770,23 @@ Window {
                         }
                         RowLayout { Layout.fillWidth: true; spacing: 8; visible: win.idOn
                             Btn { label: win.idOn && win.idInfo.accounts.length === 0 ? win.t("Allow my Lunadesk account") : win.t("Allow another account")
-                                kind: win.idOn && win.idInfo.accounts.length === 0 && !win.idInfo.any_account ? "primary" : "secondary"; on: !win.busy
+                                kind: win.idOn && win.idInfo.accounts.length === 0 && !win.idInfo.any_account && win.idInfo.guests !== true ? "primary" : "secondary"; on: !win.busy
                                 onClicked: win.idChange("claim", "", win.t("The link opened in your browser. Confirm there within 10 minutes, signed in to the Lunadesk account that may connect.")) }
                             Item { Layout.fillWidth: true }
+                        }
+
+                        // The IDs never let in.
+                        Text { visible: win.idOn && (win.idInfo.blocked || []).length > 0; text: win.t("Blocked"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.Medium }
+                        Repeater {
+                            model: win.idOn ? (win.idInfo.blocked || []) : []
+                            delegate: RowLayout {
+                                id: blockedRow
+                                required property string modelData
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text { Layout.fillWidth: true; font.family: "monospace"; text: win.groupId(blockedRow.modelData); color: Theme.textStrong; font.pixelSize: 13 }
+                                Btn { on: !win.busy; label: win.t("Unblock"); onClicked: win.idChange("unblock", blockedRow.modelData, win.t("The ID is not blocked any more.")) }
+                            }
                         }
 
                         // Clipboard text.

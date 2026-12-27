@@ -3,12 +3,17 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
+use serde::{Deserialize, Serialize};
+
+use crate::hex::Hex;
 use crate::{sha256, Error, Nonce, SessionId};
 
 pub const ID_DIGITS: usize = 12;
 const ID_LABEL: &[u8] = b"lunadesk-id-v1";
 const REGISTER_LABEL: &[u8] = b"lunadesk-id-register-v1";
 const ANSWER_LABEL: &[u8] = b"lunadesk-id-answer-v1";
+const CONNECT_LABEL: &[u8] = b"lunadesk-id-connect-v1";
+const CARD_LABEL: &[u8] = b"lunadesk-id-viewer-card-v1";
 
 /// The 12-digit ID of a public key.
 pub fn id_of(public_key: &[u8; 32]) -> String {
@@ -62,6 +67,54 @@ pub fn sign_answer(key: &SigningKey, session: &SessionId) -> [u8; 64] {
     key.sign(&answer_message(session, &id_of(&public_key(key)))).to_bytes()
 }
 
+/// The viewer's signature in `connect` (§4.3): its key asks for the
+/// computer `computer` now (the hub's nonce).
+pub fn sign_connect(key: &SigningKey, nonce: &Nonce, computer: &str) -> [u8; 64] {
+    key.sign(&[CONNECT_LABEL, &nonce[..], computer.as_bytes()].concat()).to_bytes()
+}
+
+/// What the hub checks on `connect`.
+pub fn verify_connect(public_key: &[u8; 32], nonce: &Nonce, computer: &str, signature: &[u8; 64]) -> Result<(), Error> {
+    verify(public_key, &[CONNECT_LABEL, &nonce[..], computer.as_bytes()].concat(), signature)
+}
+
+/// Who the viewer is, said to the computer itself in the first record of a
+/// session (§5.4): the hub's word for it is not needed. The name is only
+/// what the viewer calls itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub key: Hex<32>,
+    pub sig: Hex<64>,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CardMessage {
+    id_viewer: Card,
+}
+
+impl Card {
+    pub fn new(key: &SigningKey, session: &SessionId, computer: &str, name: &str) -> Card {
+        let sig = key.sign(&[CARD_LABEL, &session[..], computer.as_bytes()].concat()).to_bytes();
+        Card { key: Hex(public_key(key)), sig: Hex(sig), name: name.to_string() }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&CardMessage { id_viewer: self.clone() }).expect("a card serializes")
+    }
+
+    pub fn from_json(text: &[u8]) -> Result<Card, Error> {
+        serde_json::from_slice::<CardMessage>(text).map(|m| m.id_viewer).map_err(|_| Error::Protocol)
+    }
+
+    /// The viewer's ID, when its key signed this session with `computer`.
+    pub fn verify(&self, session: &SessionId, computer: &str) -> Result<String, Error> {
+        verify(&self.key.0, &[CARD_LABEL, &session[..], computer.as_bytes()].concat(), &self.sig.0)?;
+        Ok(id_of(&self.key.0))
+    }
+}
+
 pub(crate) fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), Error> {
     let key = VerifyingKey::from_bytes(public_key).map_err(|_| Error::Signature)?;
     key.verify_strict(message, &Signature::from_bytes(signature)).map_err(|_| Error::Signature)
@@ -101,6 +154,23 @@ mod tests {
         assert_eq!(parse("12345678901a"), None);
         assert_eq!(parse("１２３４５６７８９０１２"), None, "only ASCII digits");
         assert_eq!(display("123456789012"), "123 456 789 012");
+    }
+
+    #[test]
+    fn a_viewer_is_known_by_its_key_for_one_computer_and_one_session() {
+        let key = signing_key(&[6u8; 32]);
+        let pk = public_key(&key);
+        let sig = sign_connect(&key, &[1; 32], "123456789012");
+        assert_eq!(verify_connect(&pk, &[1; 32], "123456789012", &sig), Ok(()));
+        assert_eq!(verify_connect(&pk, &[2; 32], "123456789012", &sig), Err(Error::Signature));
+        assert_eq!(verify_connect(&pk, &[1; 32], "123456789013", &sig), Err(Error::Signature));
+
+        let card = Card::from_json(Card::new(&key, &[4; 16], "123456789012", "PC \"A\"").to_json().as_bytes()).unwrap();
+        assert_eq!(card.name, "PC \"A\"");
+        assert_eq!(card.verify(&[4; 16], "123456789012"), Ok(id_of(&pk)));
+        assert_eq!(card.verify(&[5; 16], "123456789012"), Err(Error::Signature));
+        assert_eq!(card.verify(&[4; 16], "123456789013"), Err(Error::Signature));
+        assert_eq!(Card::from_json(br#"{"type":"Signaling"}"#), Err(Error::Protocol));
     }
 
     #[test]

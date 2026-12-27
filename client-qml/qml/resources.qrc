@@ -23,6 +23,7 @@
     <file>GamepadTester.qml</file>
     <file>FileManager.qml</file>
     <file>HomeView.qml</file>
+    <file>IdHome.qml</file>
     <file>ResizeEdges.qml</file>
     <file>SignInView.qml</file>
     <file>icon.png</file>

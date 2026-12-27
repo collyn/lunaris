@@ -32,7 +32,10 @@ export declare class IdChannel {
 
 export interface ConnectOptions {
   hub: string;
-  ticket: string;
+  /** When someone is signed in; else `viewer` is needed. */
+  ticket?: string;
+  /** This page's own key (32 bytes) and the name shown at the computer. */
+  viewer?: { secret: Uint8Array; name: string };
   id: string;
   password: string;
   /** The key kept from an earlier session with this ID: another one fails with `key_changed`. */

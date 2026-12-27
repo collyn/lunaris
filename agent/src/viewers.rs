@@ -20,6 +20,18 @@ static TOKEN: AtomicU64 = AtomicU64::new(0);
 /// Where disconnections go: the session logic running now.
 static DISCONNECT: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 
+/// ID sessions (id_access.rs): connection id, the viewer's own ID, whether
+/// it is here for the first time. Noted before the session is listed.
+static CALLERS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+pub(crate) fn note_caller(client: &str, viewer_id: &str, first_time: bool) {
+    lock(&CALLERS).push((client.to_string(), viewer_id.to_string(), first_time));
+}
+
+pub(crate) fn forget_caller(client: &str) {
+    lock(&CALLERS).retain(|c| c.0 != client);
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -49,7 +61,8 @@ pub fn joined(client: &str, name: Option<&str>) {
     let now = {
         let mut viewers = lock(&VIEWERS);
         viewers.retain(|v| v.id != client);
-        viewers.push(Viewer { id: client.to_string(), name, since: now_s() });
+        let (viewer_id, first_time) = lock(&CALLERS).iter().find(|c| c.0 == client).map(|c| (c.1.clone(), c.2)).unwrap_or_default();
+        viewers.push(Viewer { id: client.to_string(), name, since: now_s(), viewer_id, first_time });
         snapshot(&viewers)
     };
     publish(now);

@@ -32,6 +32,47 @@ pub fn display_id(id: &str) -> String {
     id::display(id)
 }
 
+/// The key of the viewer's own ID, kept by the page: it says who asks, and
+/// opens nothing by itself.
+#[wasm_bindgen]
+pub struct ViewerKey {
+    key: ed25519_dalek::SigningKey,
+}
+
+#[wasm_bindgen]
+impl ViewerKey {
+    /// `secret`: 32 random bytes, the same each time.
+    #[wasm_bindgen(constructor)]
+    pub fn new(secret: &[u8]) -> Result<ViewerKey, JsError> {
+        let secret: &[u8; 32] = secret.try_into().map_err(|_| JsError::new("the key needs 32 bytes"))?;
+        Ok(Self { key: id::signing_key(secret) })
+    }
+
+    /// The viewer's own ID (12 digits).
+    pub fn id(&self) -> String {
+        id::id_of(&id::public_key(&self.key))
+    }
+
+    /// The public key (hex).
+    #[wasm_bindgen(js_name = publicKey)]
+    pub fn public_key(&self) -> String {
+        hex::encode(&id::public_key(&self.key))
+    }
+
+    /// `sig` of `connect` for the hub's nonce (hex).
+    #[wasm_bindgen(js_name = signConnect)]
+    pub fn sign_connect(&self, nonce: &str, computer: &str) -> Result<String, JsError> {
+        let nonce = hex::decode::<32>(nonce).ok_or_else(|| JsError::new("bad nonce"))?;
+        Ok(hex::encode(&id::sign_connect(&self.key, &nonce, computer)))
+    }
+
+    /// The session's first record: who this viewer is.
+    pub fn card(&self, session: &str, computer: &str, name: &str) -> Result<String, JsError> {
+        let session = hex::decode::<16>(session).ok_or_else(|| JsError::new("bad session id"))?;
+        Ok(id::Card::new(&self.key, &session, computer, name).to_json())
+    }
+}
+
 #[wasm_bindgen]
 pub struct ViewerHandshake {
     viewer: Viewer,

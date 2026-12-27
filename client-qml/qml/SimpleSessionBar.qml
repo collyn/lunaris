@@ -68,6 +68,8 @@ Item {
     property bool vsyncOn: false
     // The chat panel (ChatPanel.qml): shown, and the lines not read yet.
     property bool chatOpen: false
+    // Reached by its ID: there is no chat and no file connection.
+    property bool screenOnly: false
     property int chatUnread: 0
 
     signal chatToggled()
@@ -1094,6 +1096,7 @@ Item {
 
             BarButton {
                 objectName: "simpleChatButton"
+                visible: !bar.screenOnly
                 glyph: "M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z"
                 label: I18n.t("Chat")
                 active: bar.chatOpen
@@ -1103,6 +1106,7 @@ Item {
 
             BarButton {
                 objectName: "simpleFilesButton"
+                visible: !bar.screenOnly
                 glyph: "M12 16V4 M7 9l5-5 5 5 M4 16v4h16v-4"
                 label: I18n.t("Send files")
                 onClicked: { bar.closeMenus(); bar.filesRequested(); }
