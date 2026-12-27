@@ -168,20 +168,30 @@ Item {
         // locked one cursor is drawn, where the host says (the Windows
         // desktop), and none while the host's is hidden (a game that draws
         // its own into the picture).
+        // What the bridge does with each of the host's positions: the
+        // position, then the locked pointer's (locked_pointer.rs: the host's,
+        // moved on by the moves it has not applied yet; none here).
+        function hostCursor(x, y, visible, kind, inWindowMoveSize) {
+            bridge.hostCursorUpdated(x, y, visible, kind, inWindowMoveSize);
+            bridge.lockedCursorMoved(x, y);
+        }
+
         function test_the_game_mouse_draws_the_hosts_pointer_where_it_is() {
             bridge.hostOsUpdated("windows");
             app.isStreamMode = true;
             app.gameMouseOn = true;
             app.isPointerLocked = true;
-            bridge.hostCursorUpdated(100, 50, true, "arrow", false);
+            hostCursor(100, 50, true, "arrow", false);
             verify(!app.shouldHidePredictedCursor());
             verify(pointers().drawn, "the host's pointer is drawn");
             compare(app.localCursorX, 100);
             compare(app.localCursorY, 50);
-            // A locked move is not predicted: the host says where it went.
-            bridge.localCursorDelta(40, 40);
-            compare(app.localCursorX, 100);
-            bridge.hostCursorUpdated(300, 200, true, "arrow", false);
+            // A locked move is drawn on the hand at once (the bridge adds it
+            // to the host's position), then put back where the host says.
+            bridge.lockedCursorMoved(140, 90);
+            compare(app.localCursorX, 140);
+            compare(app.localCursorY, 90);
+            hostCursor(300, 200, true, "arrow", false);
             compare(app.localCursorX, 300);
             compare(app.localCursorY, 200);
             // A window dragged with the pointer locked: Windows draws its
@@ -189,13 +199,13 @@ Item {
             // do not pass the stream's mouse area (hostCursorMouseDown stays
             // false): one pointer, the one in the picture.
             verify(!app.hostCursorMouseDown);
-            bridge.hostCursorUpdated(300, 200, true, "arrow", true);
+            hostCursor(300, 200, true, "arrow", true);
             verify(app.shouldHidePredictedCursor());
             verify(!pointers().drawn, "the pointer in the picture only");
-            bridge.hostCursorUpdated(320, 210, true, "arrow", false);
+            hostCursor(320, 210, true, "arrow", false);
             verify(pointers().drawn, "drawn again after the drag");
             // In a game: hidden on the host, so none drawn.
-            bridge.hostCursorUpdated(300, 200, false, "arrow", false);
+            hostCursor(300, 200, false, "arrow", false);
             verify(!pointers().drawn, "the game's pointer only");
             app.isPointerLocked = false;
             app.gameMouseOn = false;
