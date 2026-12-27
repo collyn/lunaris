@@ -1,0 +1,15 @@
+{
+    "port-config": {
+        "protocol-file": "app/lunaris-server.sc"
+    },
+    "data-share": {
+        "shares": [
+            {
+                "name": "lunaris",
+                "permission": {
+                    "rw": ["LunarisServer"]
+                }
+            }
+        ]
+    }
+}

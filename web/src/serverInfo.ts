@@ -47,8 +47,8 @@ export function parseSelfUpdate(v: unknown): SelfUpdate | undefined {
   return out;
 }
 
-export type InstallKind = 'docker' | 'windows' | 'deb' | 'package' | 'service' | 'manual';
-const INSTALL_KINDS: InstallKind[] = ['docker', 'windows', 'deb', 'package', 'service', 'manual'];
+export type InstallKind = 'docker' | 'windows' | 'deb' | 'synology' | 'package' | 'service' | 'manual';
+const INSTALL_KINDS: InstallKind[] = ['docker', 'windows', 'deb', 'synology', 'package', 'service', 'manual'];
 
 export type GatewayState = 'disabled' | 'not_found' | 'unsupported' | 'starting' | 'running' | 'failing';
 
@@ -172,7 +172,12 @@ export function updateSteps(kind: InstallKind, arch: string, version: string): U
     }
     case 'docker':
       return [
-        { text: 'In the folder with the Lunaris source and docker-compose.yml, take the new version and build the image again (the data volume stays):', command: `git fetch --tags && git checkout v${v}\ndocker compose up -d --build` },
+        { text: 'With the published image (ghcr.io/collyn/lunaris-server), in the folder of its docker-compose.yml: take the new image and start it again (the data stays). On a Synology NAS, Container Manager does the same from Image, Update:', command: 'docker compose pull\ndocker compose up -d' },
+        { text: 'Built from the Lunaris source instead: take the new version and build the image again:', command: `git fetch --tags && git checkout v${v}\ndocker compose up -d --build` },
+      ];
+    case 'synology':
+      return [
+        { text: 'In DSM, Package Center: with the Lunaris package source, Lunaris Server shows Update; or download the package (%1) and install it with Manual Install. The data in the lunaris shared folder stays.' },
       ];
     case 'windows':
       return [
@@ -188,6 +193,12 @@ export function updateSteps(kind: InstallKind, arch: string, version: string): U
       ];
   }
 }
+
+/** The Synology package of `version`, for the Synology step's link. */
+export const synologyPackageUrl = (version: string): string => {
+  const v = version.replace(/^v/, '');
+  return `${DOWNLOAD}/v${v}/lunaris-server-${v}-synology.spk`;
+};
 
 /** The Windows installer of `version`, for the Windows step's link. */
 export const windowsInstallerUrl = (version: string): string =>

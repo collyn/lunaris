@@ -63,7 +63,9 @@ test('how to update follows how the server was installed', async () => {
   const service = updateSteps('service', 'x86_64', '0.8.1')[0].command!;
   assert.match(service, /v0\.8\.1\/lunaris-server-linux-x86_64\.tar\.gz \| tar xz/);
   assert.match(service, /sudo \.\/lunaris-server-linux-x86_64\/lunaris-server install/);
-  assert.match(updateSteps('docker', 'x86_64', '0.8.1')[0].command!, /git checkout v0\.8\.1\ndocker compose up -d --build/);
+  assert.match(updateSteps('docker', 'x86_64', '0.8.1')[0].command!, /docker compose pull\ndocker compose up -d/);
+  assert.match(updateSteps('docker', 'x86_64', '0.8.1')[1].command!, /git checkout v0\.8\.1\ndocker compose up -d --build/);
+  assert.equal(updateSteps('synology', 'aarch64', '0.8.1')[0].command, undefined);
   assert.equal(updateSteps('windows', 'x86_64', '0.8.1')[0].command, undefined);
   assert.equal(windowsInstallerUrl('0.8.1'), 'https://github.com/collyn/lunaris/releases/download/v0.8.1/lunaris-server-installer-windows.exe');
   assert.deepEqual(parseServerInfo({ version: '0.8.1', install: { kind: 'service', arch: 'aarch64' } })!.install, { kind: 'service', arch: 'aarch64' });

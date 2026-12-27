@@ -93,7 +93,8 @@ sudo apt install -y /tmp/lunaris-server.deb
 sudo cat /var/lib/lunaris/setup_code.txt
 \`\`\`
 
-Docker (amd64, arm64): \`docker pull ghcr.io/$owner/lunaris-server:${version}\`; on a Synology NAS: [Synology](https://github.com/$repo/blob/main/docs/synology.md).
+Synology NAS (DSM 7): $(link "the package" "lunaris-server-${version}-synology.spk") for Package Center, or the package source \`https://$owner.github.io/${repo#*/}/index.json\`: [Synology](https://github.com/$repo/blob/main/docs/synology.md).
+Docker (amd64, arm64): \`docker pull ghcr.io/$owner/lunaris-server:${version}\`.
 Other ways: [Installing the server](https://github.com/$repo/blob/main/docs/server.md).
 Already on 0.9.9 or newer: **Administration → Server → Update now** on the Lunaris page.
 

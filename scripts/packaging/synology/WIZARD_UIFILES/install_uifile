@@ -1,0 +1,22 @@
+[
+    {
+        "step_title": "Lunaris Server",
+        "items": [
+            {
+                "type": "password",
+                "desc": "The server keeps its data (accounts, computers, keys) in the shared folder <b>lunaris</b>, made now if there is none. Choose the password of its first administrator, <b>admin</b> (at least 10 characters). Left empty, the page asks for a one-time code instead, which is in the file <b>lunaris/setup_code.txt</b> (File Station). When the folder already has a server's data, nothing is changed and its accounts stay.",
+                "subitems": [
+                    {
+                        "key": "wizard_admin_password",
+                        "desc": "Password of admin",
+                        "defaultValue": "",
+                        "validator": {
+                            "allowBlank": true,
+                            "minLength": 10
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+]

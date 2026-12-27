@@ -1,0 +1,16 @@
+{
+    ".url": {
+        "com.lunaris.server": {
+            "type": "url",
+            "title": "Lunaris",
+            "desc": "Remote desktop: the computers, their users and their sessions",
+            "icon": "images/lunaris_{0}.png",
+            "protocol": "http",
+            "port": "8090",
+            "url": "/",
+            "allUsers": true,
+            "grantPrivilege": "all",
+            "advanceGrantPrivilege": true
+        }
+    }
+}

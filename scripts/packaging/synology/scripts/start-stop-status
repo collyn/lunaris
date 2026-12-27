@@ -1,0 +1,77 @@
+#!/bin/sh
+# Lunaris Server on DSM 7: started, stopped and checked by Package Center,
+# as the package's own user (conf/privilege). The data is in the shared
+# folder "lunaris" (conf/resource); the log and the process id in the
+# package's var folder.
+PKG="LunarisServer"
+TARGET="/var/packages/$PKG/target"
+VAR="/var/packages/$PKG/var"
+DATA="/var/packages/$PKG/shares/lunaris"
+PID_FILE="$VAR/lunaris-server.pid"
+LOG_FILE="$VAR/lunaris-server.log"
+FIRST_ADMIN="$VAR/first-admin-password"
+
+program() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo "$TARGET/bin/lunaris-server-x86_64" ;;
+        aarch64|arm64) echo "$TARGET/bin/lunaris-server-aarch64" ;;
+        *) echo "" ;;
+    esac
+}
+
+running() {
+    [ -s "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
+}
+
+start() {
+    running && return 0
+    BIN="$(program)"
+    if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+        echo "Lunaris Server does not run on this processor ($(uname -m)): x86-64 or 64-bit ARM only." >>"$LOG_FILE"
+        return 1
+    fi
+    if [ ! -d "$DATA" ]; then
+        echo "The shared folder lunaris is missing ($DATA)." >>"$LOG_FILE"
+        return 1
+    fi
+    # The log of the previous runs: one older copy kept beside it.
+    if [ -f "$LOG_FILE" ] && [ "$(wc -c <"$LOG_FILE")" -gt 10485760 ]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1"
+    fi
+    export LUNARIS_DATA_DIR="$DATA" SERVER_PORT="${SERVER_PORT:-8090}" LUNARIS_HTTPS_PORT="${LUNARIS_HTTPS_PORT:-8443}" RUST_LOG="${RUST_LOG:-info}"
+    # The password chosen when installing: read by the first start only
+    # (the server makes `admin` with it when it has no accounts yet).
+    if [ -f "$FIRST_ADMIN" ]; then
+        LUNARIS_ADMIN_PASSWORD="$(cat "$FIRST_ADMIN")"
+        export LUNARIS_ADMIN_PASSWORD
+    fi
+    cd "$DATA" || return 1
+    nohup "$BIN" run >>"$LOG_FILE" 2>&1 &
+    echo $! >"$PID_FILE"
+    unset LUNARIS_ADMIN_PASSWORD
+    rm -f "$FIRST_ADMIN"
+    sleep 1
+    running
+}
+
+stop() {
+    running || { rm -f "$PID_FILE"; return 0; }
+    PID="$(cat "$PID_FILE")"
+    kill -TERM "$PID" 2>/dev/null
+    for _ in $(seq 1 20); do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep 1
+    done
+    kill -0 "$PID" 2>/dev/null && kill -KILL "$PID" 2>/dev/null
+    rm -f "$PID_FILE"
+    return 0
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    status) if running; then exit 0; else exit 3; fi ;;
+    log) echo "$LOG_FILE" ;;
+    *) exit 1 ;;
+esac

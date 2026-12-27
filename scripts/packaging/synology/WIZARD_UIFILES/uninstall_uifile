@@ -1,0 +1,10 @@
+[
+    {
+        "step_title": "Lunaris Server",
+        "items": [
+            {
+                "desc": "The server's data (accounts, computers, keys, the database) stays in the shared folder <b>lunaris</b>: installing Lunaris Server again carries on from it. To remove it too, delete that folder in Control Panel, Shared Folder."
+            }
+        ]
+    }
+]

@@ -1,0 +1,9 @@
+#!/bin/sh
+# The first administrator's password from the install wizard (empty: the
+# setup page and its one-time code), for the server's first start.
+VAR="${SYNOPKG_PKGVAR:-/var/packages/LunarisServer/var}"
+if [ -n "$wizard_admin_password" ]; then
+    umask 077
+    printf '%s' "$wizard_admin_password" >"$VAR/first-admin-password"
+fi
+exit 0

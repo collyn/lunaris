@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
 import { SettingsLayout, type SettingsCategory } from './SettingsLayout';
 import { useLunadesk, type Lunadesk } from '../lunadesk';
-import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, updateSteps, updating, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
+import { addressAfterPortChange, DEFAULT_LINKS, parseGateway, parseServerInfo, portsError, synologyPackageUrl, updateSteps, updating, webVersion, windowsInstallerUrl, type GatewayInfo, type ServerInfo } from '../serverInfo';
 
 /** GET /api/server/info (server/src/server_info.rs). */
 const useServerInfo = (token: string | null, apiBase: () => string) => {
@@ -703,6 +703,9 @@ const HowToUpdate = ({ info }: { info: ServerInfo }) => {
               {t(step.text, version)}
               {info.install!.kind === 'windows' && (
                 <> <a href={windowsInstallerUrl(version)} target="_blank" rel="noreferrer noopener">lunaris-server-installer-windows.exe</a></>
+              )}
+              {info.install!.kind === 'synology' && (
+                <> <a href={synologyPackageUrl(version)} target="_blank" rel="noreferrer noopener">{synologyPackageUrl(version).split('/').pop()}</a></>
               )}
             </p>
             {step.command && (

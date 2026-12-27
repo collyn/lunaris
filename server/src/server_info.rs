@@ -21,14 +21,17 @@ fn data_dir_text() -> String {
 }
 
 /// How this server was installed, for the Server page's "How to update":
-/// "docker", "windows", "deb" (the Debian package), "package" (another
-/// package in /usr/bin), "service" (`lunaris-server install`, in
-/// /usr/local/bin) or "manual" (run from where it was unpacked).
+/// "docker", "windows", "deb" (the Debian package), "synology" (the
+/// Synology package, in its @appstore folder), "package" (another package in
+/// /usr/bin), "service" (`lunaris-server install`, in /usr/local/bin) or
+/// "manual" (run from where it was unpacked).
 fn install_kind_of(windows: bool, in_docker: bool, exe: &str, deb_installed: bool) -> &'static str {
     if windows {
         "windows"
     } else if in_docker {
         "docker"
+    } else if exe.contains("/@appstore/LunarisServer/") || exe.starts_with("/var/packages/LunarisServer/") {
+        "synology"
     } else if exe == "/usr/bin/lunaris-server" {
         if deb_installed { "deb" } else { "package" }
     } else if exe == "/usr/local/bin/lunaris-server" {
@@ -207,6 +210,7 @@ mod install_kind_tests {
         assert_eq!(install_kind_of(true, false, "C:\\Program Files\\Lunaris Server\\lunaris-server.exe", false), "windows");
         assert_eq!(install_kind_of(false, true, "/usr/local/bin/lunaris-server", false), "docker");
         assert_eq!(install_kind_of(false, false, "/usr/bin/lunaris-server", true), "deb");
+        assert_eq!(install_kind_of(false, false, "/volume1/@appstore/LunarisServer/bin/lunaris-server-x86_64", false), "synology");
         assert_eq!(install_kind_of(false, false, "/usr/bin/lunaris-server", false), "package");
         assert_eq!(install_kind_of(false, false, "/usr/local/bin/lunaris-server", false), "service");
         assert_eq!(install_kind_of(false, false, "/home/a/lunaris-server-linux-x86_64/lunaris-server", false), "manual");

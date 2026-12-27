@@ -294,9 +294,11 @@ pub(crate) fn init_logging(log_file: Option<&std::path::Path>) {
                     .with_writer(std::sync::Mutex::new(f)),
             )
             .init(),
+        // Colours only on a terminal: not in a log file (a Synology
+        // package's, Docker's, journald's), where they show as codes.
         None => tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_subscriber::fmt::layer().with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none()))
             .init(),
     }
 }

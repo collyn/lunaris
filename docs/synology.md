@@ -1,21 +1,66 @@
 # Lunaris Server on a Synology NAS
 
-The server runs in Docker from the published image
-`ghcr.io/collyn/lunaris-server` (amd64 and arm64), set up with Container
-Manager. Nothing is compiled on the NAS.
+Two ways, both for DSM 7 on a 64-bit NAS (x86-64, the "+" models, or 64-bit
+ARM such as the Realtek RTD1296 and RTD1619B of the j and value series;
+32-bit ARM models are not supported):
 
-## What it needs
+- **Package Center** (recommended): the *Lunaris Server* package, with its
+  icon in DSM's main menu, started and stopped by DSM, updated from Package
+  Center.
+- **Docker** (Container Manager): the published image
+  `ghcr.io/collyn/lunaris-server`.
 
-- DSM 7.2 or newer with **Container Manager** (Package Center). On DSM 7.0
-  and 7.1 the **Docker** package works too, from SSH (below).
-- A NAS with an x86-64 processor (most "+" models) or a 64-bit ARM one
-  (e.g. Realtek RTD1296, RTD1619B: the j and value series). 32-bit ARM models
-  are not supported.
-- These ports free on the NAS: TCP 8090 (web page, agents) and 8443 (HTTPS),
-  UDP 3478 and 49160-49260 (the built-in TURN relay). DSM itself uses
-  5000/5001. Other ports: change them in the compose file.
+Either needs these ports free on the NAS: TCP 8090 (web page, agents) and
+8443 (HTTPS), UDP 3478 and 49160-49260 (the built-in TURN relay). DSM itself
+uses 5000/5001.
 
-## Install
+## Package Center
+
+### Install
+
+1. **Package Center → Settings → General**: *Trust Level*, allow
+   **Any publisher** (the package is not signed by Synology; DSM asks once
+   per install or update to agree to a third-party package).
+2. **Package Center → Settings → Package Sources → Add**: name `Lunaris`,
+   location `https://collyn.github.io/lunaris/index.json`.
+3. **Package Center → Community**: *Lunaris Server* → **Install**.
+   - The wizard asks the password of the first administrator, `admin` (at
+     least 10 characters). Left empty, the page asks for a one-time code
+     instead, in **File Station → lunaris/setup_code.txt**.
+   - The data (accounts, computers, keys, the database) goes in the shared
+     folder **lunaris**, made on the volume of the package.
+
+Without the package source: download `lunaris-server-<version>-synology.spk`
+from the [releases](https://github.com/collyn/lunaris/releases) and use
+**Package Center → Manual Install**.
+
+### Use
+
+The **Lunaris** icon in DSM's main menu opens the server's page
+(`http://<NAS address>:8090`) in a new tab. Package Center starts, stops and
+shows the log of the server (*Lunaris Server → Action → View Log*).
+
+### Update
+
+Package Center checks the package source about once a day and shows
+**Update** on *Lunaris Server* when there is a new release (or install the
+new `.spk` with Manual Install). The `lunaris` shared folder stays.
+
+### Uninstall
+
+The data stays in the `lunaris` shared folder: installing again carries on
+from it. To remove it too, delete that folder (**Control Panel → Shared
+Folder**).
+
+### Firewall
+
+If DSM's firewall is on (**Control Panel → Security → Firewall**), the rules
+can pick the application *Lunaris Server* (web page and agents, TURN relay)
+instead of port numbers.
+
+## Docker (Container Manager)
+
+### Install
 
 1. **File Station**: in the `docker` shared folder (Container Manager makes
    it), create the folder `lunaris`, and in it `data`.
@@ -36,23 +81,13 @@ Manager. Nothing is compiled on the NAS.
 The container uses the NAS's network (`network_mode: host`): the TURN relay
 finds the NAS's address by itself, and Wake-on-LAN packets reach the LAN.
 
-## Firewall
+### Firewall
 
 If DSM's firewall is on (**Control Panel → Security → Firewall**), allow
 TCP 8090 and 8443, and UDP 3478 and 49160-49260, from the networks that
 connect.
 
-## From the internet
-
-- **Lunadesk** (Administration → Server → Access from the internet): a public
-  address without opening ports on the router.
-- Or forward the ports above on the router, or put the page behind DSM's
-  reverse proxy (**Control Panel → Login Portal → Advanced → Reverse
-  Proxy**: HTTPS on a name of yours to `http://localhost:8090`, with the
-  *WebSocket* custom headers). The proxy connects from the NAS itself, which
-  the server trusts for the client's address.
-
-## Update
+### Update
 
 - **Container Manager → Image**: when `ghcr.io/collyn/lunaris-server` shows
   *Update available*, choose **Update**; the project restarts with the new
@@ -68,7 +103,7 @@ offered in Docker.
 To stay on one release line, write it instead of `latest` (e.g.
 `ghcr.io/collyn/lunaris-server:0.12`, the newest 0.12.x).
 
-## Without Container Manager (SSH)
+### Without Container Manager (SSH)
 
 ```sh
 sudo mkdir -p /volume1/docker/lunaris/data && cd /volume1/docker/lunaris
@@ -77,11 +112,22 @@ sudo docker compose up -d        # Docker package on DSM 7.0/7.1: sudo docker-co
 sudo cat data/setup_code.txt
 ```
 
+## From the internet
+
+- **Lunadesk** (Administration → Server → Access from the internet): a public
+  address without opening ports on the router.
+- Or forward the ports above on the router, or put the page behind DSM's
+  reverse proxy (**Control Panel → Login Portal → Advanced → Reverse
+  Proxy**: HTTPS on a name of yours to `http://localhost:8090`, with the
+  *WebSocket* custom headers). The proxy connects from the NAS itself, which
+  the server trusts for the client's address.
+
 ## Notes
 
-- The server gateway (reaching RustDesk, Sunshine, RDP and VNC computers
-  through the server) needs the agent beside the server, which this image
-  does not carry. Add those computers through an agent on a computer of the
-  same network instead.
-- Backups: the `docker/lunaris/data` folder is all there is to keep (Hyper
-  Backup, snapshots).
+- The package and the Docker image carry the server only. The server
+  gateway (reaching RustDesk, Sunshine, RDP and VNC computers through the
+  server) needs the agent beside the server: add those computers through an
+  agent on a computer of the same network instead.
+- Backups: the data folder is all there is to keep (Hyper Backup,
+  snapshots): the `lunaris` shared folder for the package,
+  `docker/lunaris/data` for Docker.
