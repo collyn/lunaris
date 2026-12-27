@@ -978,6 +978,62 @@ jobs:
   # docs/synology.md): the static binaries of build-server-linux, nothing
   # compiled. Built and tried on every run; pushed to ghcr.io for a tag,
   # once the release is made.
+      # The same files in Lunadesk's R2 bucket (lunadesk-releases), which the
+      # Lunadesk Worker hands out as download links:
+      #   lunaris/v<version>/<file>   every release file, SHA256SUMS(.sig) too
+      #   lunaris/latest.json         {"version", "tag", "files": [{name, size, sha256}]}
+      # latest.json goes up last, so it never names a file that is not there.
+      # The files stay signed (SHA256SUMS.sig), whoever serves them. Needs
+      # the repository secrets CLOUDFLARE_API_TOKEN ("Workers R2 Storage:
+      # Edit") and CLOUDFLARE_ACCOUNT_ID; without them the step only warns:
+      # the GitHub release is already out.
+      - name: Copy to R2 (Lunadesk downloads)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BUCKET: lunadesk-releases
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set: the release is not copied to R2."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          type_of() {
+            case "$1" in
+              *.json) echo application/json ;;
+              SHA256SUMS|*.sig) echo text/plain ;;
+              *.zip) echo application/zip ;;
+              *.tar.gz) echo application/gzip ;;
+              *.deb) echo application/vnd.debian.binary-package ;;
+              *.rpm) echo application/x-rpm ;;
+              *) echo application/octet-stream ;;
+            esac
+          }
+          put() {
+            for try in 1 2 3; do
+              npx --yes wrangler@4 r2 object put "$BUCKET/$1" --file "$2" --content-type "$3" --remote && return 0
+              sleep $((try * 10))
+            done
+            return 1
+          }
+          cd release-files
+          for f in *; do
+            [ -f "$f" ] || continue
+            put "lunaris/v$version/$f" "$f" "$(type_of "$f")"
+          done
+          python3 - "$version" > "$RUNNER_TEMP/latest.json" <<'PY'
+          import hashlib, json, os, sys
+          files = []
+          for name in sorted(os.listdir(".")):
+              if os.path.isfile(name):
+                  data = open(name, "rb").read()
+                  files.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+          print(json.dumps({"version": sys.argv[1], "tag": "v" + sys.argv[1], "files": files}, indent=2))
+          PY
+          put "lunaris/v$version/release.json" "$RUNNER_TEMP/latest.json" application/json
+          put "lunaris/latest.json" "$RUNNER_TEMP/latest.json" application/json
+
   server-image:
     name: Server image (amd64, arm64)
     needs: [build-server-linux, release]
