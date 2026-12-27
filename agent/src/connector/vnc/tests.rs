@@ -29,7 +29,7 @@ fn connector() -> VncConnector {
 }
 
 fn config(security: Vec<u8>, password: &str) -> Config {
-    Config { version: b"RFB 003.008\n", security, password: password.into(), width: 320, height: 240 }
+    Config { version: b"RFB 003.008\n", security, username: String::new(), password: password.into(), width: 320, height: 240 }
 }
 
 async fn next_any(session: &mut Session) -> Event {
@@ -294,6 +294,103 @@ async fn security_errors_are_clear() {
     let server = FakeServer::start(config(vec![], "")).await;
     let error = connector().connect(&target(server.port, "", false), &viewer()).await.err().unwrap().to_string();
     assert_eq!(error, "The VNC server refused the connection: go away");
+}
+
+fn mac_target(port: u16, username: &str, password: &str) -> Target {
+    let mut t = target(port, password, false);
+    t.connector = super::ARD_ID.into();
+    t.values.insert("username".to_string(), username.to_string());
+    t
+}
+
+fn ard() -> super::ArdConnector {
+    super::ArdConnector { encoders: EncoderChoice::Software }
+}
+
+/// A Mac's Screen Sharing (Apple Remote Desktop, offered with Apple's own
+/// types and VNC Authentication): the account goes through, encrypted, and
+/// is preferred to the VNC password; a wrong one is said in words.
+#[tokio::test]
+async fn apple_remote_desktop() {
+    let mac = |password: &str| Config {
+        version: b"RFB 003.889\n",
+        username: "huy nguyễn".into(),
+        ..config(vec![rfb::SECURITY_ARD, 33, 36, 35, rfb::SECURITY_VNC_AUTH], password)
+    };
+    let server = FakeServer::start(mac("mật khẩu 1")).await;
+    server.updates.send(fake_server::update(&[fake_server::raw(0, 0, 2, 2, &[0; 16])])).unwrap();
+    let mut session = ard().connect(&mac_target(server.port, "huy nguyễn", "mật khẩu 1"), &viewer()).await.unwrap();
+    assert!(matches!(next(&mut session).await, Event::Displays { .. }));
+    assert!(matches!(next(&mut session).await, Event::Video { key: true, .. }));
+    assert_eq!(server.log.lock().unwrap().auth_ok, Some(true));
+    assert_eq!(server.log.lock().unwrap().shared_flag, Some(1));
+    // A wrong password.
+    let server = FakeServer::start(mac("right")).await;
+    let error = ard().connect(&mac_target(server.port, "huy nguyễn", "wrong"), &viewer()).await.err().unwrap().to_string();
+    assert_eq!(error, "The Mac's account name or password is not correct (Authentication)");
+    assert_eq!(server.log.lock().unwrap().ard_account, Some(("huy nguyễn".into(), "wrong".into())));
+    // Only Apple's types, no account name: what to enter.
+    let server = FakeServer::start(Config { security: vec![rfb::SECURITY_ARD, 33], ..mac("right") }).await;
+    let error = ard().connect(&mac_target(server.port, "", "right"), &viewer()).await.err().unwrap().to_string();
+    assert!(error.contains("name and password of one of its accounts"), "{error}");
+    // A server that is no Mac.
+    let server = FakeServer::start(config(vec![rfb::SECURITY_VNC_AUTH, rfb::SECURITY_NONE], "pw")).await;
+    let error = ard().connect(&mac_target(server.port, "huy", "pw"), &viewer()).await.err().unwrap().to_string();
+    assert!(error.starts_with("That computer does not offer Apple Remote Desktop (VNC Authentication, None)"), "{error}");
+    // A VNC source saved with a Mac's account still goes through.
+    let server = FakeServer::start(mac("pw")).await;
+    let mut old = mac_target(server.port, "huy nguyễn", "pw");
+    old.connector = "vnc".into();
+    connector().connect(&old, &viewer()).await.unwrap();
+    assert_eq!(server.log.lock().unwrap().auth_ok, Some(true));
+}
+
+#[test]
+fn apple_remote_desktop_description() {
+    let d = ard().describe();
+    assert_eq!(d.id, "ard");
+    let fields: Vec<(&str, bool)> = d.fields.iter().map(|f| (f.key.as_str(), f.required)).collect();
+    assert_eq!(fields, vec![("host", true), ("port", false), ("username", true), ("password", true), ("view_only", false)]);
+    assert_eq!(d.fields[1].default, "5900");
+}
+
+/// The answer's layout: 128 bytes of encrypted account, then this side's
+/// public key as long as the prime; the fields end with a zero and the
+/// rest is the filler; a key of 1 or p-1 from the Mac is refused.
+#[test]
+fn apple_remote_desktop_answer() {
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
+    use md5::Digest;
+    use num_bigint::BigUint;
+    let prime: Vec<u8> = (0..fake_server::ARD_PRIME.len()).step_by(2).map(|i| u8::from_str_radix(&fake_server::ARD_PRIME[i..i + 2], 16).unwrap()).collect();
+    let p = BigUint::from_bytes_be(&prime);
+    let mac_private = BigUint::from(123_456_789u64);
+    let offer = rfb::ArdOffer { generator: 2, prime: prime.clone(), server_key: BigUint::from(2u32).modpow(&mac_private, &p).to_bytes_be() };
+    let filler = [0xAAu8; 128];
+    let answer = rfb::ard_response(&offer, "ab", "xyz", &[7u8; 16], &filler).unwrap();
+    assert_eq!(answer.len(), 128 + 128);
+    let ours = BigUint::from_bytes_be(&answer[128..]);
+    assert_eq!(ours, BigUint::from(2u32).modpow(&BigUint::from_bytes_be(&[7u8; 16]), &p));
+    let mut secret = ours.modpow(&mac_private, &p).to_bytes_be();
+    while secret.len() < 128 {
+        secret.insert(0, 0);
+    }
+    let key: [u8; 16] = md5::Md5::digest(&secret).into();
+    let cipher = aes::Aes128::new(&key.into());
+    let mut plain = answer[..128].to_vec();
+    for block in plain.chunks_exact_mut(16) {
+        let mut b: [u8; 16] = block.try_into().unwrap();
+        cipher.decrypt_block((&mut b).into());
+        block.copy_from_slice(&b);
+    }
+    assert_eq!(&plain[..3], b"ab\0");
+    assert!(plain[3..64].iter().all(|b| *b == 0xAA));
+    assert_eq!(&plain[64..68], b"xyz\0");
+    assert!(plain[68..].iter().all(|b| *b == 0xAA));
+    for bad in [BigUint::from(1u32), &p - 1u32] {
+        let offer = rfb::ArdOffer { server_key: bad.to_bytes_be(), ..offer.clone() };
+        assert!(matches!(rfb::ard_response(&offer, "a", "b", &[7u8; 16], &filler), Err(rfb::HandshakeError::BadKey)));
+    }
 }
 
 #[tokio::test]

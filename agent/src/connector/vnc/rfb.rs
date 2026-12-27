@@ -44,6 +44,9 @@ pub const ENCODINGS: [i32; 6] = [
 pub const SECURITY_INVALID: u8 = 0;
 pub const SECURITY_NONE: u8 = 1;
 pub const SECURITY_VNC_AUTH: u8 = 2;
+/// Apple Remote Desktop: the Mac account's name and password, sent
+/// encrypted with a key both sides agree on (Diffie-Hellman), `ard_response`.
+pub const SECURITY_ARD: u8 = 30;
 
 /// §7.4: PIXEL_FORMAT, 16 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +119,19 @@ pub enum HandshakeError {
     Unsupported(Vec<u8>),
     /// The server asks for a password and none is set.
     PasswordNeeded,
+    /// A Mac asks for an account (Apple Remote Desktop) and its name or
+    /// password is not set.
+    AccountNeeded,
     /// §7.1.2 / §7.1.3: the server's own reason.
     Refused(String),
     WrongPassword(String),
+    /// Apple Remote Desktop: the Mac did not take the account.
+    WrongAccount(String),
+    /// Apple Remote Desktop: what the Mac sent for the key is not usable.
+    BadKey,
+    /// Apple Remote Desktop asked for, and the server does not offer it
+    /// (the types it offers).
+    NotApple(Vec<u8>),
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -128,7 +141,7 @@ impl std::fmt::Display for HandshakeError {
             HandshakeError::NotRfb => f.write_str("That address does not answer as a VNC server"),
             HandshakeError::Unsupported(types) => write!(
                 f,
-                "The VNC server asks for a kind of security Lunaris does not support ({}); only \"None\" and \"VNC password\" are supported. Allow one of them on the server",
+                "The VNC server asks for a kind of security Lunaris does not support ({}); only \"None\", \"VNC password\" and Apple Remote Desktop (a Mac's account) are supported. Allow one of them on the server",
                 types.iter().map(|t| security_name(*t)).collect::<Vec<_>>().join(", ")
             ),
             HandshakeError::PasswordNeeded => f.write_str("The VNC server asks for a password: enter it in this computer's settings"),
@@ -136,6 +149,17 @@ impl std::fmt::Display for HandshakeError {
             HandshakeError::Refused(reason) => write!(f, "The VNC server refused the connection: {reason}"),
             HandshakeError::WrongPassword(reason) if reason.is_empty() => f.write_str("The VNC password is not correct"),
             HandshakeError::WrongPassword(reason) => write!(f, "The VNC password is not correct ({reason})"),
+            HandshakeError::AccountNeeded => {
+                f.write_str("The Mac asks for the name and password of one of its accounts: enter them in this computer's settings")
+            }
+            HandshakeError::WrongAccount(reason) if reason.is_empty() => f.write_str("The Mac's account name or password is not correct"),
+            HandshakeError::WrongAccount(reason) => write!(f, "The Mac's account name or password is not correct ({reason})"),
+            HandshakeError::BadKey => f.write_str("The Mac sent a key Lunaris cannot use (Apple Remote Desktop)"),
+            HandshakeError::NotApple(types) => write!(
+                f,
+                "That computer does not offer Apple Remote Desktop ({}): for a Mac, turn on Screen Sharing; for another computer, use the VNC connector",
+                types.iter().map(|t| security_name(*t)).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 }
@@ -242,9 +266,117 @@ pub fn vnc_auth_response(challenge: &[u8; 16], password: &str) -> [u8; 16] {
     out
 }
 
+/// Longest Diffie-Hellman prime taken from a Mac, in bytes (macOS sends
+/// 128: 1024 bits). A guard against a length that would take all memory.
+const ARD_MAX_KEY: usize = 1024;
+
+/// What a Mac sends first for Apple Remote Desktop (security type 30):
+/// the Diffie-Hellman generator, the prime and its own public key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArdOffer {
+    pub generator: u16,
+    pub prime: Vec<u8>,
+    pub server_key: Vec<u8>,
+}
+
+/// Apple Remote Desktop authentication, as Apple's Screen Sharing server
+/// speaks it (no RFC; the same steps as libvncclient's and gtk-vnc's ARD
+/// clients, read for the behaviour only): a Diffie-Hellman exchange on
+/// the Mac's prime and generator; the shared secret's MD5 is an AES-128
+/// key; the account name and password, each in a 64-byte field ended by
+/// a zero and filled with random bytes, are encrypted with it (ECB, the
+/// 128 bytes as 8 blocks). The answer is that ciphertext, then this
+/// side's public key, as long as the prime.
+///
+/// `private` is this side's secret exponent and `filler` the 128 random
+/// bytes the fields are filled with; both come from the system's random
+/// source (`ard_answer`), and the tests give their own.
+pub fn ard_response(offer: &ArdOffer, username: &str, password: &str, private: &[u8], filler: &[u8; 128]) -> Result<Vec<u8>, HandshakeError> {
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
+    use md5::Digest;
+    use num_bigint::BigUint;
+    let len = offer.prime.len();
+    let prime = BigUint::from_bytes_be(&offer.prime);
+    let two = BigUint::from(2u32);
+    let server_key = BigUint::from_bytes_be(&offer.server_key);
+    // A prime this small or a public key of 0, 1 or p-1 gives a secret
+    // anyone can guess.
+    if len < 16 || offer.generator < 2 || server_key < two || server_key >= &prime - 1u32 {
+        return Err(HandshakeError::BadKey);
+    }
+    let private = BigUint::from_bytes_be(private);
+    let public = BigUint::from(offer.generator).modpow(&private, &prime);
+    let secret = server_key.modpow(&private, &prime);
+    let key: [u8; 16] = md5::Md5::digest(fixed_width(&secret, len)).into();
+
+    let mut credentials = *filler;
+    let (name_field, password_field) = credentials.split_at_mut(64);
+    for (field, text) in [(name_field, username), (password_field, password)] {
+        let bytes = text.as_bytes();
+        // 63 bytes and the zero that ends them.
+        if bytes.len() > 63 {
+            return Err(HandshakeError::WrongAccount("the name or the password is longer than 63 bytes".into()));
+        }
+        field[..bytes.len()].copy_from_slice(bytes);
+        field[bytes.len()] = 0;
+    }
+    let cipher = aes::Aes128::new(&key.into());
+    for block in credentials.chunks_exact_mut(16) {
+        let mut b: [u8; 16] = block.try_into().unwrap();
+        cipher.encrypt_block((&mut b).into());
+        block.copy_from_slice(&b);
+    }
+    let mut answer = credentials.to_vec();
+    answer.extend(fixed_width(&public, len));
+    Ok(answer)
+}
+
+/// The number big-endian in exactly `len` bytes (zeros in front).
+fn fixed_width(n: &num_bigint::BigUint, len: usize) -> Vec<u8> {
+    let bytes = n.to_bytes_be();
+    let mut out = vec![0u8; len.saturating_sub(bytes.len())];
+    out.extend_from_slice(&bytes[bytes.len().saturating_sub(len)..]);
+    out
+}
+
+/// `ard_response` with a fresh secret exponent and filler from the
+/// system's random source.
+fn ard_answer(offer: &ArdOffer, username: &str, password: &str) -> Result<Vec<u8>, HandshakeError> {
+    use ring::rand::SecureRandom;
+    let random = ring::rand::SystemRandom::new();
+    let mut private = vec![0u8; offer.prime.len()];
+    let mut filler = [0u8; 128];
+    random.fill(&mut private).map_err(|_| HandshakeError::BadKey)?;
+    random.fill(&mut filler).map_err(|_| HandshakeError::BadKey)?;
+    ard_response(offer, username, password, &private, &filler)
+}
+
+async fn read_ard_offer<R: AsyncRead + Unpin>(r: &mut R) -> Result<ArdOffer, HandshakeError> {
+    let generator = r.read_u16().await?;
+    let len = r.read_u16().await? as usize;
+    if len == 0 || len > ARD_MAX_KEY {
+        return Err(HandshakeError::BadKey);
+    }
+    let mut prime = vec![0u8; len];
+    r.read_exact(&mut prime).await?;
+    let mut server_key = vec![0u8; len];
+    r.read_exact(&mut server_key).await?;
+    Ok(ArdOffer { generator, prime, server_key })
+}
+
 /// The handshake up to ServerInit (§7.1 to §7.3), the share flag set (the
 /// computer's other viewers stay connected).
-pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, password: &str) -> Result<(Version, ServerInit), HandshakeError> {
+///
+/// `apple`: only Apple Remote Desktop, with the Mac's account (the
+/// Apple Remote Desktop connector). Otherwise the VNC password or None;
+/// an account name given (a VNC source saved with one) still answers a
+/// Mac with it.
+pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    apple: bool,
+    username: &str,
+    password: &str,
+) -> Result<(Version, ServerInit), HandshakeError> {
     // §7.1.1 ProtocolVersion: "RFB xxx.yyy\n".
     let mut server_version = [0u8; 12];
     stream.read_exact(&mut server_version).await?;
@@ -265,13 +397,26 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, passwo
         }
         let mut types = vec![0u8; count as usize];
         stream.read_exact(&mut types).await?;
-        // A password given: VNC Authentication when offered; else None.
-        let choice = if !password.is_empty() && types.contains(&SECURITY_VNC_AUTH) {
+        // An account name given: Apple Remote Desktop when offered; a
+        // password: VNC Authentication when offered; else None.
+        let choice = if apple {
+            if !types.contains(&SECURITY_ARD) {
+                return Err(HandshakeError::NotApple(types));
+            }
+            if username.is_empty() || password.is_empty() {
+                return Err(HandshakeError::AccountNeeded);
+            }
+            SECURITY_ARD
+        } else if !username.is_empty() && types.contains(&SECURITY_ARD) {
+            SECURITY_ARD
+        } else if !password.is_empty() && types.contains(&SECURITY_VNC_AUTH) {
             SECURITY_VNC_AUTH
         } else if types.contains(&SECURITY_NONE) {
             SECURITY_NONE
         } else if types.contains(&SECURITY_VNC_AUTH) {
             return Err(HandshakeError::PasswordNeeded);
+        } else if types.contains(&SECURITY_ARD) {
+            return Err(HandshakeError::AccountNeeded);
         } else {
             return Err(HandshakeError::Unsupported(types));
         };
@@ -283,6 +428,9 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, passwo
         let t = stream.read_u32().await?;
         match t {
             0 => return Err(HandshakeError::Refused(read_string(stream).await?)),
+            30 if !username.is_empty() && !password.is_empty() => SECURITY_ARD,
+            30 => return Err(HandshakeError::AccountNeeded),
+            other if apple => return Err(HandshakeError::NotApple(vec![other.min(255) as u8])),
             1 => SECURITY_NONE,
             2 if password.is_empty() => return Err(HandshakeError::PasswordNeeded),
             2 => SECURITY_VNC_AUTH,
@@ -296,16 +444,27 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, passwo
         stream.read_exact(&mut challenge).await?;
         stream.write_all(&vnc_auth_response(&challenge, password)).await?;
         stream.flush().await?;
+    } else if chosen == SECURITY_ARD {
+        let offer = read_ard_offer(stream).await?;
+        let answer = ard_answer(&offer, username, password)?;
+        stream.write_all(&answer).await?;
+        stream.flush().await?;
     }
 
-    // §7.1.3 SecurityResult: always after VNC Authentication; after None
+    // §7.1.3 SecurityResult: always after VNC Authentication (and Apple
+    // Remote Desktop); after None
     // only from version 3.8 on.
-    if chosen == SECURITY_VNC_AUTH || version == Version::V3_8 {
+    let authenticated = chosen == SECURITY_VNC_AUTH || chosen == SECURITY_ARD;
+    if authenticated || version == Version::V3_8 {
         let result = stream.read_u32().await?;
         if result != 0 {
             // A reason follows only from 3.8 on.
             let reason = if version == Version::V3_8 { read_string(stream).await.unwrap_or_default() } else { String::new() };
-            return Err(if chosen == SECURITY_VNC_AUTH { HandshakeError::WrongPassword(reason) } else { HandshakeError::Refused(reason) });
+            return Err(match chosen {
+                SECURITY_VNC_AUTH => HandshakeError::WrongPassword(reason),
+                SECURITY_ARD => HandshakeError::WrongAccount(reason),
+                _ => HandshakeError::Refused(reason),
+            });
         }
     }
 
@@ -427,9 +586,21 @@ const MAX_PIXELS: usize = 16384 * 16384;
 /// Reads one server message. `zlib` is the connection's ZRLE stream
 /// (§7.7.6: one zlib stream for all ZRLE rectangles of a connection).
 pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R, zlib: &mut flate2::Decompress) -> io::Result<ServerMessage> {
+    read_message_announced(r, zlib, || {}).await
+}
+
+/// `read_message`, with `update_started` called as soon as a
+/// FramebufferUpdate begins to arrive, before its rectangles are read: the
+/// next update can be asked for while this one is still on its way.
+pub async fn read_message_announced<R: AsyncRead + Unpin>(
+    r: &mut R,
+    zlib: &mut flate2::Decompress,
+    update_started: impl FnOnce(),
+) -> io::Result<ServerMessage> {
     let kind = r.read_u8().await?;
     match kind {
         0 => {
+            update_started();
             let _pad = r.read_u8().await?;
             let count = r.read_u16().await?;
             let mut rects = Vec::with_capacity(count as usize);

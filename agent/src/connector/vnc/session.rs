@@ -40,6 +40,10 @@ const MASK_WHEEL_RIGHT: u8 = 1 << 6;
 pub struct Options {
     pub host: String,
     pub port: u16,
+    /// Apple Remote Desktop only (the "ard" connector).
+    pub apple: bool,
+    /// A Mac's account (Apple Remote Desktop); "" for other servers.
+    pub username: String,
     pub password: String,
     pub view_only: bool,
 }
@@ -57,6 +61,8 @@ impl Options {
         Ok(Options {
             host,
             port,
+            apple: target.connector == super::ARD_ID,
+            username: target.get("username").trim().to_string(),
             password: target.get("password").to_string(),
             view_only: target.get("view_only").trim() == "on",
         })
@@ -65,6 +71,8 @@ impl Options {
 
 /// What the reading task tells the session's loop.
 enum FromServer {
+    /// An update began to arrive: the server took the request before it.
+    UpdateStarted,
     UpdateDone,
     Cursor { hot_x: u16, hot_y: u16, w: u16, h: u16, rgba: Vec<u8> },
     Resized { w: u16, h: u16 },
@@ -82,7 +90,7 @@ pub async fn connect(target: &Target, viewer: &Viewer, choice: EncoderChoice) ->
     };
     let _ = stream.set_nodelay(true);
     let began = std::time::Instant::now();
-    let (version, init) = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rfb::handshake(&mut stream, &options.password)).await {
+    let (version, init) = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rfb::handshake(&mut stream, options.apple, &options.username, &options.password)).await {
         Ok(Ok(result)) => result,
         Ok(Err(e)) => anyhow::bail!("{e}"),
         Err(_) => anyhow::bail!("The VNC server did not finish the handshake"),
@@ -128,9 +136,10 @@ pub async fn connect(target: &Target, viewer: &Viewer, choice: EncoderChoice) ->
         y: 0,
         held: BTreeMap::new(),
         view_only: options.view_only,
-        update_pending: true,
+        unanswered: 1,
         next_request: None,
         last_request: Instant::now(),
+        waited: Duration::ZERO,
     };
     tokio::spawn(run(state, reader, commands_rx, from_server_rx, rtt_fd));
     Ok(Session { events: events_rx, commands: commands_tx })
@@ -139,7 +148,11 @@ pub async fn connect(target: &Target, viewer: &Viewer, choice: EncoderChoice) ->
 async fn read_loop(mut reader: BufReader<tokio::net::tcp::OwnedReadHalf>, video: Arc<RawVideo>, out: mpsc::Sender<FromServer>) {
     let mut zlib = flate2::Decompress::new(true);
     loop {
-        let message = match rfb::read_message(&mut reader, &mut zlib).await {
+        let started = || {
+            // A full channel: the next request waits for UpdateDone instead.
+            let _ = out.try_send(FromServer::UpdateStarted);
+        };
+        let message = match rfb::read_message_announced(&mut reader, &mut zlib, started).await {
             Ok(m) => m,
             Err(e) => {
                 let reason = if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -197,9 +210,14 @@ struct State {
     /// release must name the same one).
     held: BTreeMap<u32, u32>,
     view_only: bool,
-    update_pending: bool,
+    /// Requests the server has not begun to answer. The next one is sent
+    /// when this is 0, so one is waiting at the server while an update is
+    /// still on its way here (the picture is not held up by a round trip).
+    unanswered: u32,
     next_request: Option<Instant>,
     last_request: Instant,
+    /// Time from requests to the start of their updates, this period.
+    waited: Duration,
 }
 
 impl State {
@@ -326,6 +344,9 @@ async fn run(
     let mut latency_tick = tokio::time::interval(Duration::from_secs(1));
     let mut latency_told: Option<u32> = None;
     let (mut input_messages, mut updates) = (0u64, 0u64);
+    let mut stats_tick = tokio::time::interval(Duration::from_secs(10));
+    stats_tick.tick().await;
+    let mut period_updates = 0u64;
     let reason = loop {
         let request_at = state.next_request;
         tokio::select! {
@@ -376,9 +397,18 @@ async fn run(
             message = from_server.recv() => {
                 let Some(message) = message else { break "The VNC connection ended".to_string() };
                 match message {
+                    FromServer::UpdateStarted => {
+                        if state.unanswered > 0 {
+                            state.unanswered -= 1;
+                            state.waited += state.last_request.elapsed();
+                        }
+                        state.schedule_request();
+                    }
                     FromServer::UpdateDone => {
                         updates += 1;
-                        state.update_pending = false;
+                        period_updates += 1;
+                        // (Its start may not have been told: a full channel.)
+                        state.unanswered = 0;
                         state.schedule_request();
                     }
                     FromServer::Cursor { hot_x, hot_y, w, h, rgba } => {
@@ -402,14 +432,25 @@ async fn run(
                     FromServer::Failed(reason) => break reason,
                 }
             }
-            _ = async { tokio::time::sleep_until(request_at.unwrap()).await }, if request_at.is_some() && !state.update_pending => {
+            _ = async { tokio::time::sleep_until(request_at.unwrap()).await }, if request_at.is_some() && state.unanswered == 0 => {
                 state.next_request = None;
-                state.update_pending = true;
+                state.unanswered = 1;
                 state.last_request = Instant::now();
                 let (w, h) = (state.width, state.height);
                 if let Err(e) = state.send(&rfb::update_request(true, 0, 0, w, h)).await {
                     break format!("The VNC connection failed ({e})");
                 }
+            }
+            _ = stats_tick.tick() => {
+                if period_updates > 0 {
+                    info!(
+                        "VNC: {} updates in 10 s, the server begins one {:.1} ms after it is asked",
+                        period_updates,
+                        state.waited.as_secs_f64() * 1000.0 / period_updates as f64
+                    );
+                }
+                period_updates = 0;
+                state.waited = Duration::ZERO;
             }
             _ = latency_tick.tick() => {
                 if let Some(ms) = round_trip_ms(&rtt_fd) {

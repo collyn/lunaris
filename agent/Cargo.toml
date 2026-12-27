@@ -137,6 +137,10 @@ ironrdp-egfx = "0.5"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 # connector/vnc: VNC Authentication (RFC 6143 7.2.2) is DES; ZRLE is zlib.
 des = "0.9"
+# connector/vnc: Apple Remote Desktop (a Mac's Screen Sharing) is a
+# Diffie-Hellman exchange whose secret's MD5 is an AES-128 key (aes above).
+md-5 = "0.11"
+num-bigint = "0.4"
 flate2 = "1"
 
 [dev-dependencies]

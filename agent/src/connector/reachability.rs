@@ -294,6 +294,7 @@ mod tests {
         assert_eq!(port("sunshine"), Some(47989));
         assert_eq!(port("rdp"), Some(3389));
         assert_eq!(port("vnc"), Some(5900));
+        assert_eq!(port("ard"), Some(5900));
     }
 
     #[tokio::test]

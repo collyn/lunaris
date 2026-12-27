@@ -27,6 +27,8 @@ pub enum ClientMessage {
 pub struct Config {
     pub version: &'static [u8; 12],
     pub security: Vec<u8>,
+    /// The account Apple Remote Desktop takes (with `password`).
+    pub username: String,
     pub password: String,
     pub width: u16,
     pub height: u16,
@@ -36,6 +38,8 @@ pub struct Config {
 pub struct Log {
     pub messages: Vec<ClientMessage>,
     pub auth_ok: Option<bool>,
+    /// The account name and password Apple Remote Desktop decrypted.
+    pub ard_account: Option<(String, String)>,
     pub shared_flag: Option<u8>,
     pub closed: bool,
 }
@@ -122,9 +126,13 @@ async fn serve(
             let mut response = [0u8; 16];
             s.read_exact(&mut response).await?;
             ok = response == rfb::vnc_auth_response(&challenge, &config.password);
+        } else if chosen == rfb::SECURITY_ARD {
+            let (name, password) = ard_server(&mut s).await?;
+            log.lock().unwrap().ard_account = Some((name.clone(), password.clone()));
+            ok = name == config.username && password == config.password;
         }
         log.lock().unwrap().auth_ok = Some(ok);
-        if chosen == rfb::SECURITY_VNC_AUTH || v38 {
+        if chosen == rfb::SECURITY_VNC_AUTH || chosen == rfb::SECURITY_ARD || v38 {
             if ok {
                 s.write_u32(0).await?;
             } else {
@@ -188,6 +196,47 @@ async fn serve(
     .await;
     let _ = result;
     log.lock().unwrap().closed = true;
+}
+
+/// The 1024-bit prime of RFC 2409's second Oakley group (generator 2), the
+/// kind of prime a Mac sends.
+pub const ARD_PRIME: &str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF";
+
+/// The Mac's side of Apple Remote Desktop: its offer, then the account
+/// decrypted from the answer (the name and the password up to their zero).
+async fn ard_server(s: &mut TcpStream) -> std::io::Result<(String, String)> {
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
+    use md5::Digest;
+    use num_bigint::BigUint;
+    let prime_bytes: Vec<u8> = (0..ARD_PRIME.len()).step_by(2).map(|i| u8::from_str_radix(&ARD_PRIME[i..i + 2], 16).unwrap()).collect();
+    let len = prime_bytes.len();
+    let prime = BigUint::from_bytes_be(&prime_bytes);
+    let private = BigUint::from_bytes_be(b"the fake Mac's own secret exponent");
+    let public = BigUint::from(2u32).modpow(&private, &prime);
+    s.write_u16(2).await?;
+    s.write_u16(len as u16).await?;
+    s.write_all(&prime_bytes).await?;
+    s.write_all(&pad(&public.to_bytes_be(), len)).await?;
+    let mut credentials = [0u8; 128];
+    s.read_exact(&mut credentials).await?;
+    let mut client_key = vec![0u8; len];
+    s.read_exact(&mut client_key).await?;
+    let secret = BigUint::from_bytes_be(&client_key).modpow(&private, &prime);
+    let key: [u8; 16] = md5::Md5::digest(pad(&secret.to_bytes_be(), len)).into();
+    let cipher = aes::Aes128::new(&key.into());
+    for block in credentials.chunks_exact_mut(16) {
+        let mut b: [u8; 16] = block.try_into().unwrap();
+        cipher.decrypt_block((&mut b).into());
+        block.copy_from_slice(&b);
+    }
+    let text = |field: &[u8]| String::from_utf8_lossy(&field[..field.iter().position(|b| *b == 0).unwrap_or(field.len())]).into_owned();
+    Ok((text(&credentials[..64]), text(&credentials[64..])))
+}
+
+fn pad(bytes: &[u8], len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len - bytes.len()];
+    out.extend_from_slice(bytes);
+    out
 }
 
 async fn read_client_message(r: &mut tokio::net::tcp::OwnedReadHalf) -> std::io::Result<ClientMessage> {

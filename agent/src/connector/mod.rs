@@ -347,6 +347,7 @@ pub fn builtin() -> Vec<Arc<dyn Connector>> {
         Arc::new(sunshine::SunshineConnector::new()),
         Arc::new(rdp::RdpConnector::new()),
         Arc::new(vnc::VncConnector::new()),
+        Arc::new(vnc::ArdConnector::new()),
     ]
 }
 
