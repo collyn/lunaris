@@ -43,6 +43,10 @@ $CertSha256 = '@@CERT_SHA256@@'
 # server checked it (empty: from SHA256SUMS below).
 $PinnedInstaller = '@@SHA256_INSTALLER@@'
 $ReleaseBase = "https://github.com/collyn/lunaris/releases/download/v$Version"
+# The same files on Lunadesk's storage: asked first for the installer, which
+# is only kept when it matches the checksum. The checksum list itself always
+# comes from GitHub (or, checked, from the server).
+$MirrorBase = "https://lunadesk.net/download/lunaris/v$Version"
 $AppName = 'Lunaris Agent'
 
 function Fail([string]$Message) {
@@ -88,19 +92,12 @@ $tmp = Join-Path $env:TEMP ('lunaris-agent-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
     $installer = Join-Path $tmp 'lunaris-agent-installer-windows.exe'
-    Write-Host "==> Downloading $ReleaseBase/lunaris-agent-installer-windows.exe"
-    try {
-        Invoke-WebRequest -Uri "$ReleaseBase/lunaris-agent-installer-windows.exe" -OutFile $installer -UseBasicParsing
-    } catch {
-        Fail "cannot download the installer (is version $Version released?): $($_.Exception.Message)"
-    }
-
     $installerName = 'lunaris-agent-installer-windows.exe'
     $expected = $PinnedInstaller
     if ($expected) {
-        Write-Host '==> Checking the installer against the release checksum the server verified'
+        Write-Host '==> The installer is checked against the release checksum the server verified'
     } else {
-        Write-Host "==> Checking the installer against $ReleaseBase/SHA256SUMS"
+        Write-Host "==> The installer is checked against $ReleaseBase/SHA256SUMS"
         $sumsFile = Join-Path $tmp 'SHA256SUMS'
         try {
             Invoke-WebRequest -Uri "$ReleaseBase/SHA256SUMS" -OutFile $sumsFile -UseBasicParsing
@@ -117,7 +114,24 @@ try {
         if (-not $expected) { Fail "$installerName is not in SHA256SUMS of release ${Version}: nothing is installed" }
         Write-Host '   (the signature of SHA256SUMS is not checked here: Windows PowerShell cannot check Ed25519; the list comes from GitHub over HTTPS)'
     }
-    $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+
+    $actual = ''
+    Write-Host "==> Downloading $MirrorBase/$installerName"
+    try {
+        Invoke-WebRequest -Uri "$MirrorBase/$installerName" -OutFile $installer -UseBasicParsing
+        $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+    } catch {
+        Write-Host "   $($_.Exception.Message)"
+    }
+    if ($actual -ne $expected) {
+        Write-Host "==> Not available from lunadesk.net: downloading $ReleaseBase/$installerName"
+        try {
+            Invoke-WebRequest -Uri "$ReleaseBase/$installerName" -OutFile $installer -UseBasicParsing
+        } catch {
+            Fail "cannot download the installer (is version $Version released?): $($_.Exception.Message)"
+        }
+        $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+    }
     if ($actual -ne $expected) {
         Fail "the installer does not match its checksum (expected $expected, got $actual): nothing is installed"
     }

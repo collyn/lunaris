@@ -137,7 +137,7 @@ async fn windows_installer() -> Result<Arc<Vec<u8>>, String> {
         return Ok(bytes.clone());
     }
     let version = env!("CARGO_PKG_VERSION");
-    let sums = super::sums::verified_sums(version).await.ok_or(format!("the signed checksums of release {version} could not be had: it is not on GitHub (yet), or this server cannot reach GitHub"))?;
+    let sums = super::sums::verified_sums(version).await.ok_or(format!("the signed checksums of release {version} could not be had: it is not published (yet), or this server cannot reach lunadesk.net or GitHub"))?;
     let want = super::sums::sha256_of(&sums, WINDOWS_INSTALLER).ok_or("the release lists no Windows installer")?;
     let file = crate::paths::data_dir().map(|d| d.join("cache").join(format!("{version}-{WINDOWS_INSTALLER}")));
     if let Some(file) = &file {
@@ -149,13 +149,10 @@ async fn windows_installer() -> Result<Arc<Vec<u8>>, String> {
             }
         }
     }
-    let url = format!("{}v{version}/{WINDOWS_INSTALLER}", updater::DOWNLOAD_PREFIX);
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(300), super::sums::get(&url, INSTALLER_CAP))
+    let digest = hex::decode(&want).map_err(|e| e.to_string())?;
+    let bytes = super::sums::fetch_file(version, WINDOWS_INSTALLER, &digest, INSTALLER_CAP, std::time::Duration::from_secs(300))
         .await
-        .map_err(|_| "downloading the installer took too long".to_string())??;
-    if hex::encode(Sha256::digest(&bytes)) != want {
-        return Err("the downloaded installer does not match the release's checksums".into());
-    }
+        .map_err(|e| format!("the installer could not be downloaded ({e})"))?;
     info!("Add computer links: the Windows installer of {version} was downloaded and checked");
     if let Some(file) = &file {
         let tmp = file.with_extension("part");

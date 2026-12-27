@@ -147,7 +147,8 @@ never shows the server's own screen. Its state and switch are on the web page's
 Server tab; `LUNARIS_GATEWAY=off|on|<path of lunaris-agent>` overrides.
 
 **Updates.** The server checks GitHub for a newer release once a day
-(`LUNARIS_NO_UPDATE_CHECK` turns it off). Administrators then see a notice on
+(`LUNARIS_NO_UPDATE_CHECK` turns it off). Release files are downloaded from
+lunadesk.net, or from GitHub when that fails. Administrators then see a notice on
 every page of the web client and a dot on the Server tab, which says how to
 update (the server never updates itself); closing the notice hides it until
 the next release.

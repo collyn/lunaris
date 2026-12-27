@@ -5,13 +5,13 @@
 //! against the release's `SHA256SUMS`, whose Ed25519 signature (CI,
 //! `SHA256SUMS.sig`) is checked with the key built into this program
 //! (updater/src/verify.rs). Where the server can fetch and check them itself
-//! (it reaches GitHub), the expected SHA-256 of each file is written into the
+//! (it reaches lunadesk.net or GitHub), the expected SHA-256 of each file is written into the
 //! script: then the computer being installed needs no tool that knows
 //! Ed25519 (Windows PowerShell 5.1 has none). Otherwise the script fetches
 //! and checks the list itself (see agent.sh / agent.ps1).
 //!
 //! Fetched at most once per process when it works; a failure is retried
-//! after [`RETRY_AFTER`]. `LUNARIS_NO_UPDATE_CHECK` (no calls to GitHub from
+//! after [`RETRY_AFTER`]. `LUNARIS_NO_UPDATE_CHECK` (no such calls from
 //! this server) turns it off.
 
 use std::sync::{Arc, Mutex};
@@ -23,8 +23,10 @@ use tracing::{debug, info, warn};
 
 use updater::verify;
 
-/// How long the script request waits for GitHub at most.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the script request waits for the checksums at most.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Of that, what the first source (lunadesk.net) gets before GitHub is asked.
+const FIRST_SOURCE_TIMEOUT: Duration = Duration::from_secs(4);
 const RETRY_AFTER: Duration = Duration::from_secs(600);
 const MAX_REDIRECTS: usize = 4;
 /// SHA256SUMS lists every release file: a few kB.
@@ -72,7 +74,39 @@ pub async fn verified_sums(version: &str) -> Option<Arc<Vec<u8>>> {
 }
 
 pub(crate) async fn fetch_and_verify(version: &str) -> Result<Vec<u8>, String> {
-    let base = format!("{}v{version}/", updater::DOWNLOAD_PREFIX);
+    let [first, last] = updater::DOWNLOAD_SOURCES;
+    let tried = tokio::time::timeout(FIRST_SOURCE_TIMEOUT, fetch_and_verify_from(first, version))
+        .await
+        .unwrap_or_else(|_| Err("timed out".into()));
+    match tried {
+        Ok(sums) => Ok(sums),
+        Err(e) => {
+            debug!("Release {version} checksums from {first}: {e}; trying {last}");
+            fetch_and_verify_from(last, version).await
+        }
+    }
+}
+
+/// Release file `name` of `version` with SHA-256 `want`, from the first
+/// source that has it so. `timeout` is each source's.
+pub(crate) async fn fetch_file(version: &str, name: &str, want: &[u8], cap: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut error = String::new();
+    for source in updater::DOWNLOAD_SOURCES {
+        let got = tokio::time::timeout(timeout, get(&format!("{source}v{version}/{name}"), cap))
+            .await
+            .unwrap_or_else(|_| Err("it took too long to download".into()));
+        error = match got {
+            Ok(bytes) if verify::sha256(&bytes)[..] == *want => return Ok(bytes),
+            Ok(_) => "it does not match its signed checksum".into(),
+            Err(e) => e,
+        };
+        debug!("{name} of release {version} from {source}: {error}");
+    }
+    Err(error)
+}
+
+async fn fetch_and_verify_from(source: &str, version: &str) -> Result<Vec<u8>, String> {
+    let base = format!("{source}v{version}/");
     let sums = get(&format!("{base}{}", verify::SUMS_NAME), SUMS_CAP).await?;
     let sig = get(&format!("{base}{}", verify::SIG_NAME), SIG_CAP).await?;
     check(&sums, &sig, version).inspect_err(|e| warn!("Install scripts: release {version} checksums refused: {e}"))?;
@@ -126,11 +160,11 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-// ---- A small HTTPS GET to GitHub (release downloads redirect to its CDN) ----
+// ---- A small HTTPS GET to lunadesk.net or GitHub (whose release downloads redirect to its CDN) ----
 
 /// Hosts a release file may come from.
 fn allowed_host(host: &str) -> bool {
-    host == "github.com" || host.ends_with(".githubusercontent.com")
+    host == "lunadesk.net" || host == "github.com" || host.ends_with(".githubusercontent.com")
 }
 
 /// `https://host/path` split; anything else (another scheme, a port, user
@@ -146,7 +180,7 @@ fn split_url(url: &str) -> Result<(String, String), String> {
     }
     let host = host.to_ascii_lowercase();
     if !allowed_host(&host) {
-        return Err(format!("not a GitHub host: {host}"));
+        return Err(format!("not a host of release files: {host}"));
     }
     if path.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err("bad path".into());
@@ -227,7 +261,7 @@ fn parse_response(response: &[u8]) -> Result<Answer, String> {
             }
         }
         "301" | "302" | "303" | "307" | "308" => header("location").map(Answer::Redirect).ok_or_else(|| "redirect without a location".into()),
-        _ => Err(format!("GitHub answered {}", status.trim())),
+        _ => Err(format!("the answer was {}", status.trim())),
     }
 }
 
@@ -278,12 +312,17 @@ mod tests {
     }
 
     #[test]
-    fn only_github_urls_are_fetched() {
+    fn only_release_hosts_are_fetched() {
+        for source in updater::DOWNLOAD_SOURCES {
+            assert!(split_url(&format!("{source}v1/SHA256SUMS")).is_ok(), "{source}");
+        }
         assert!(split_url("https://github.com/collyn/lunaris/releases/download/v1/SHA256SUMS").is_ok());
         assert!(split_url("https://release-assets.githubusercontent.com/x?y=1").is_ok());
         for bad in [
             "http://github.com/x",
             "https://evil.example/x",
+            "https://lunadesk.net.evil.example/x",
+            "https://x.lunadesk.net/x",
             "https://github.com.evil.example/x",
             "https://github.com:444/x",
             "https://user@github.com/x",

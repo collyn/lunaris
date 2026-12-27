@@ -1,7 +1,10 @@
 # Release signing (in-app updates)
 
-The Lunaris app and the standalone agent update themselves from GitHub
-Releases. They install an update only when:
+The Lunaris app and the standalone agent update themselves from the
+project's releases: the files are asked for on lunadesk.net first (a copy CI
+makes in Lunadesk's storage, `https://lunadesk.net/download/lunaris/v<version>/`)
+and, when they are not there or do not check out, on GitHub Releases. Where
+they come from is not trusted; the signature is. They install an update only when:
 
 1. `SHA256SUMS.sig` is a valid Ed25519 signature over the exact bytes of
    `SHA256SUMS`, checked with the public key built into the program

@@ -25,6 +25,10 @@ RELEASE_KEY='@@RELEASE_KEY@@'
 PINNED_MAC_X86_64='@@SHA256_MAC_X86_64@@'
 PINNED_MAC_ARM64='@@SHA256_MAC_ARM64@@'
 RELEASE_BASE="https://github.com/collyn/lunaris/releases/download/v${VERSION}"
+# The same files on Lunadesk's storage: asked first for the large ones, and
+# only kept when they match the checksum. The checksum list itself always
+# comes from GitHub (or, checked, from the server).
+MIRROR_BASE="https://lunadesk.net/download/lunaris/v${VERSION}"
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -66,17 +70,26 @@ trap 'rm -rf "$tmp"' EXIT
 
 download() {
     info "Downloading $1"
+    expect_sum "$1"
+    if curl -fL --proto '=https' --tlsv1.2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --progress-bar -o "$2" "$MIRROR_BASE/$1" \
+        && [ "$(shasum -a 256 "$2" | cut -d' ' -f1)" = "$WANT" ]; then
+        return 0
+    fi
+    info "Not available from lunadesk.net: downloading $1 from GitHub"
+    rm -f "$2"
     curl -fL --proto '=https' --tlsv1.2 --retry 3 --progress-bar -o "$2" "$RELEASE_BASE/$1" \
         || die "cannot download $RELEASE_BASE/$1 (is version $VERSION released for macOS?)"
 }
 
-# The file's SHA-256 must be the one the server wrote in, or else its line in
-# the release's SHA256SUMS (whose signature is checked where OpenSSL 3 is
+# Sets WANT, the SHA-256 release file $1 must have: the one the server wrote
+# in, or else its line in the release's SHA256SUMS (whose signature is checked where OpenSSL 3 is
 # installed; the LibreSSL of macOS can't, then HTTPS from GitHub vouches).
-check_file() {
-    local want got sums="$tmp/SHA256SUMS"
+WANT=""
+expect_sum() {
+    local sums="$tmp/SHA256SUMS"
+    [ -z "$WANT" ] || return 0
     if [ -n "$PINNED" ]; then
-        want="$PINNED"
+        WANT="$PINNED"
     else
         curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$sums" "$RELEASE_BASE/SHA256SUMS" \
             || die "cannot download $RELEASE_BASE/SHA256SUMS: the files can't be checked, nothing is installed"
@@ -91,11 +104,17 @@ check_file() {
             echo "warning: OpenSSL 3 is not installed: the checksum list is trusted for coming from GitHub over HTTPS" >&2
         fi
         [ "$(head -n 1 "$sums")" = "# lunaris $VERSION" ] || die "SHA256SUMS is not the list of release $VERSION: nothing is installed"
-        want="$(awk -v f="$1" '($2 == f || $2 == "*" f) && length($1) == 64 { print $1; exit }' "$sums")"
+        WANT="$(awk -v f="$1" '($2 == f || $2 == "*" f) && length($1) == 64 { print $1; exit }' "$sums")"
     fi
-    [ -n "$want" ] || die "$1 is not in the checksum list of release $VERSION: nothing is installed"
+    [ -n "$WANT" ] || die "$1 is not in the checksum list of release $VERSION: nothing is installed"
+}
+
+# Refuses file $2 (release file $1) unless it has that SHA-256.
+check_file() {
+    local got
+    expect_sum "$1"
     got="$(shasum -a 256 "$2" | cut -d' ' -f1)"
-    [ "$got" = "$want" ] || die "$1 does not match its checksum (expected $want, got $got): nothing is installed"
+    [ "$got" = "$WANT" ] || die "$1 does not match its checksum (expected $WANT, got $got): nothing is installed"
     info "$1: checksum OK"
 }
 

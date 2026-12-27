@@ -17,8 +17,16 @@ pub const REPO: &str = "collyn/lunaris";
 pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/collyn/lunaris/releases/latest";
 /// Where a person downloads a release by hand.
 pub const RELEASES_PAGE: &str = "https://github.com/collyn/lunaris/releases/latest";
-/// Release files are only ever downloaded from under this address.
+/// The release files on GitHub: `v<version>/<file>` under this address.
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/collyn/lunaris/releases/download/";
+/// The same files, copied by CI to Lunadesk's storage (release.yml, "Copy to
+/// R2"): asked first.
+pub const MIRROR_PREFIX: &str = "https://lunadesk.net/download/lunaris/";
+/// Where release files are downloaded from, in this order, and from nowhere
+/// else. A source that fails in any way (also with files that do not check
+/// out) is left for the next one: neither is trusted, the signature of
+/// `SHA256SUMS` is ([`verify`]).
+pub const DOWNLOAD_SOURCES: [&str; 2] = [MIRROR_PREFIX, DOWNLOAD_PREFIX];
 /// Generic User-Agent: nothing about the user or the computer is sent.
 pub const USER_AGENT: &str = "lunaris-updater";
 /// This build's version (the workspace version, root Cargo.toml).

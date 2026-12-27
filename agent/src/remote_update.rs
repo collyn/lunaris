@@ -8,8 +8,8 @@
 //!    installed in a way it can redo by itself (below), and the version is
 //!    a release newer than its own (never a downgrade);
 //! 2. downloads `SHA256SUMS`, `SHA256SUMS.sig` and the installer of that
-//!    version from the project's GitHub releases (`updater::DOWNLOAD_PREFIX`,
-//!    HTTPS), and nowhere else;
+//!    version from the project's releases, on lunadesk.net or else GitHub
+//!    (`updater::DOWNLOAD_SOURCES`, HTTPS), and nowhere else;
 //! 3. checks the Ed25519 signature of `SHA256SUMS` with the release key
 //!    built into this program, that the signed list is for that version,
 //!    and the installer's SHA-256 against its line. Anything wrong: the
@@ -109,9 +109,10 @@ pub fn check_request(own: &str, wanted: &str, allowed: bool, can: bool, trusted:
     Ok(version)
 }
 
-/// Where a file of release `version` is downloaded from.
-pub fn release_url(version: &str, name: &str) -> String {
-    format!("{}v{}/{}", updater::DOWNLOAD_PREFIX, version, name)
+/// The address of a file of release `version` at `source` (one of
+/// `updater::DOWNLOAD_SOURCES`).
+pub fn release_url(source: &str, version: &str, name: &str) -> String {
+    format!("{source}v{version}/{name}")
 }
 
 /// How the files are fetched (the network; forged in tests).
@@ -125,14 +126,26 @@ pub trait Fetch {
 /// Downloads release file `name` of `version` into `dir` and checks it:
 /// the signature of the release's checksum list (`key_b64`), the version
 /// the list is for, and the file's SHA-256. The path of the checked file,
-/// or why not (then no file is left).
+/// or why not (then no file is left). Each source is tried whole, the list
+/// and the file; the answer when none works is the last one's (GitHub's).
 pub fn fetch_verified(key_b64: &str, version: &str, name: &str, fetch: &dyn Fetch, dir: &Path) -> Result<PathBuf, Refusal> {
+    let [first, last] = updater::DOWNLOAD_SOURCES;
+    match fetch_verified_from(first, key_b64, version, name, fetch, dir) {
+        Ok(path) => Ok(path),
+        Err(e) => {
+            warn!("{name} of release {version} from {first}: {} Trying {last}", e.text);
+            fetch_verified_from(last, key_b64, version, name, fetch, dir)
+        }
+    }
+}
+
+fn fetch_verified_from(source: &str, key_b64: &str, version: &str, name: &str, fetch: &dyn Fetch, dir: &Path) -> Result<PathBuf, Refusal> {
     let failed = |what: String| refuse(common::UPDATE_FAILED, what);
     let sums = fetch
-        .small(&release_url(version, updater::verify::SUMS_NAME))
+        .small(&release_url(source, version, updater::verify::SUMS_NAME))
         .map_err(|e| failed(format!("The checksum list of release {version} could not be downloaded ({e}): nothing is installed.")))?;
     let sig = fetch
-        .small(&release_url(version, updater::verify::SIG_NAME))
+        .small(&release_url(source, version, updater::verify::SIG_NAME))
         .map_err(|e| failed(format!("The signature of release {version} could not be downloaded ({e}): nothing is installed.")))?;
     let not_valid = |e: updater::verify::VerifyError| failed(format!("{e}: nothing is installed."));
     updater::verify::verify_sums_signature(key_b64, &sums, &sig).map_err(not_valid)?;
@@ -140,7 +153,7 @@ pub fn fetch_verified(key_b64: &str, version: &str, name: &str, fetch: &dyn Fetc
     // Before the large download: the list must name the file.
     updater::verify::expected_digest(&sums, name).map_err(not_valid)?;
     let path = dir.join(name);
-    let digest = match fetch.file(&release_url(version, name), &path) {
+    let digest = match fetch.file(&release_url(source, version, name), &path) {
         Ok(digest) => digest,
         Err(e) => {
             let _ = std::fs::remove_file(&path);
@@ -194,7 +207,7 @@ impl Https {
     fn get(&self, url: &str) -> Result<reqwest::blocking::Response, String> {
         // Only ever the project's releases (they redirect to GitHub's storage;
         // what comes from there is checked against the signed list).
-        if !url.starts_with(updater::DOWNLOAD_PREFIX) {
+        if !updater::DOWNLOAD_SOURCES.iter().any(|source| url.starts_with(source)) {
             return Err("not a release address".into());
         }
         let response = self.client.get(url).send().map_err(|e| e.to_string())?;
@@ -366,7 +379,7 @@ fn update(wanted: &str, trusted: bool, config_path: &str, who: &str) -> Result<S
         let dir = update_dir(config_path);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{} could not be made ({e}).", dir.display())))?;
-        info!("Update to {} asked for by {} on the server: downloading from {}", version, who, release_url(&version, WINDOWS_INSTALLER));
+        info!("Update to {} asked for by {} on the server: downloading {}", version, who, WINDOWS_INSTALLER);
         let https = Https::new().map_err(|e| failed(format!("The download could not be set up ({e}).")))?;
         let installer = fetch_verified(updater::verify::RELEASE_SIGNING_PUBLIC_KEY_B64, &version, WINDOWS_INSTALLER, &https, &dir)?;
         info!("Release {}: signature and checksum of {} are right", version, WINDOWS_INSTALLER);
@@ -399,7 +412,7 @@ fn update_mac_app(version: &str, who: &str) -> Result<String, Refusal> {
     let dir = std::env::temp_dir().join("lunaris-agent-update");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{} could not be made ({e}).", dir.display())))?;
-    info!("Update to {} asked for by {} on the server: downloading from {}", version, who, release_url(version, &name));
+    info!("Update to {} asked for by {} on the server: downloading {}", version, who, name);
     let result = (|| {
         let https = Https::new().map_err(|e| failed(format!("The download could not be set up ({e}).")))?;
         let zip = fetch_verified(updater::verify::RELEASE_SIGNING_PUBLIC_KEY_B64, version, &name, &https, &dir)?;
@@ -498,14 +511,21 @@ mod tests {
 
     const NAME: &str = WINDOWS_INSTALLER;
 
-    /// Release `version` with `installer`, its list signed by `pair` for `listed_version`.
+    const GITHUB: &str = updater::DOWNLOAD_PREFIX;
+    const MIRROR: &str = updater::MIRROR_PREFIX;
+
+    /// Release `version` on GitHub only, with `installer`, its list signed by `pair` for `listed_version`.
     fn release(pair: &Ed25519KeyPair, version: &str, listed_version: &str, listed: &[u8], installer: &[u8]) -> Release {
+        release_at(GITHUB, pair, version, listed_version, listed, installer)
+    }
+
+    fn release_at(source: &str, pair: &Ed25519KeyPair, version: &str, listed_version: &str, listed: &[u8], installer: &[u8]) -> Release {
         let sums = format!("# lunaris {listed_version}\n{}  {NAME}\n", hex(&updater::verify::sha256(listed)));
         let sig = pair.sign(sums.as_bytes()).as_ref().to_vec();
         let files = HashMap::from([
-            (release_url(version, "SHA256SUMS"), sums.into_bytes()),
-            (release_url(version, "SHA256SUMS.sig"), sig),
-            (release_url(version, NAME), installer.to_vec()),
+            (release_url(source, version, "SHA256SUMS"), sums.into_bytes()),
+            (release_url(source, version, "SHA256SUMS.sig"), sig),
+            (release_url(source, version, NAME), installer.to_vec()),
         ]);
         Release { files, asked: RefCell::new(Vec::new()) }
     }
@@ -518,10 +538,42 @@ mod tests {
         let path = fetch_verified(&key, "0.9.0", NAME, &r, dir.path()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"the installer");
         assert_eq!(path, dir.path().join(NAME));
-        // Only the project's release addresses were asked, the list first.
-        let asked = r.asked.borrow();
-        assert!(asked.iter().all(|u| u.starts_with("https://github.com/collyn/lunaris/releases/download/v0.9.0/")), "{asked:?}");
-        assert!(asked[0].ends_with("/SHA256SUMS") && asked[2].ends_with(NAME));
+        // Not on the mirror: GitHub, the list first.
+        assert_eq!(*r.asked.borrow(), [
+            "https://lunadesk.net/download/lunaris/v0.9.0/SHA256SUMS".to_string(),
+            release_url(GITHUB, "0.9.0", "SHA256SUMS"),
+            release_url(GITHUB, "0.9.0", "SHA256SUMS.sig"),
+            release_url(GITHUB, "0.9.0", NAME),
+        ]);
+    }
+
+    #[test]
+    fn the_mirror_is_asked_first_and_left_for_github_when_it_does_not_check_out() {
+        let (pair, key) = keypair();
+        let (other_pair, _) = keypair();
+        let dir = TempDir::new("mirror");
+        let github = || release(&pair, "0.9.0", "0.9.0", b"the installer", b"the installer");
+
+        // A good mirror: GitHub is not asked.
+        let good = release_at(MIRROR, &pair, "0.9.0", "0.9.0", b"the installer", b"the installer");
+        let path = fetch_verified(&key, "0.9.0", NAME, &good, dir.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"the installer");
+        assert!(good.asked.borrow().iter().all(|u| u.starts_with(MIRROR)));
+
+        // Another file, somebody else's list, a web page for every address:
+        // the file kept is GitHub's.
+        let mut page = release_at(MIRROR, &pair, "0.9.0", "0.9.0", b"x", b"x");
+        page.files.values_mut().for_each(|v| *v = b"<!doctype html>".to_vec());
+        for mirror in [
+            release_at(MIRROR, &pair, "0.9.0", "0.9.0", b"the installer", b"something else"),
+            release_at(MIRROR, &other_pair, "0.9.0", "0.9.0", b"evil", b"evil"),
+            page,
+        ] {
+            let mut both = github();
+            both.files.extend(mirror.files);
+            let path = fetch_verified(&key, "0.9.0", NAME, &both, dir.path()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"the installer");
+        }
     }
 
     #[test]
@@ -555,8 +607,8 @@ mod tests {
         // A list that does not name the installer.
         let mut nameless = release(&pair, "0.9.0", "0.9.0", b"x", b"x");
         let sums = b"# lunaris 0.9.0\n".to_vec();
-        nameless.files.insert(release_url("0.9.0", "SHA256SUMS.sig"), pair.sign(&sums).as_ref().to_vec());
-        nameless.files.insert(release_url("0.9.0", "SHA256SUMS"), sums);
+        nameless.files.insert(release_url(GITHUB, "0.9.0", "SHA256SUMS.sig"), pair.sign(&sums).as_ref().to_vec());
+        nameless.files.insert(release_url(GITHUB, "0.9.0", "SHA256SUMS"), sums);
         let e = fetch_verified(&key, "0.9.0", NAME, &nameless, dir.path()).unwrap_err();
         assert!(e.text.contains("no entry"), "{}", e.text);
 
@@ -596,7 +648,7 @@ mod tests {
         for kind in [common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
             assert!(!can_install_with(kind, true, true), "{kind}");
         }
-        assert_eq!(release_url("0.9.0", NAME), "https://github.com/collyn/lunaris/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
+        assert_eq!(release_url(GITHUB, "0.9.0", NAME), "https://github.com/collyn/lunaris/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
         assert_eq!(update_dir(r"/var/lib/x/agent_config.json"), Path::new("/var/lib/x/update"));
     }
 

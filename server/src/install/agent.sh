@@ -55,6 +55,10 @@ RELEASE_KEY='@@RELEASE_KEY@@'
 PINNED_AGENT_DEB='@@SHA256_AGENT_DEB@@'
 PINNED_APPIMAGE='@@SHA256_APPIMAGE@@'
 RELEASE_BASE="https://github.com/collyn/lunaris/releases/download/v${VERSION}"
+# The same files on Lunadesk's storage: asked first for the large ones, and
+# only kept when they match the checksum. The checksum list itself always
+# comes from GitHub (or, checked, from the server).
+MIRROR_BASE="https://lunadesk.net/download/lunaris/v${VERSION}"
 INSTALL_DIR=/opt/lunaris-agent
 SYSTEM_DATA=/var/lib/lunaris-agent
 
@@ -147,8 +151,16 @@ trap 'rm -rf "$tmp"' EXIT
 # apt reads the package as its own sandbox user.
 chmod 755 "$tmp"
 
+# Release file $1 to $2; $3 as for check_file.
 download() {
     info "Downloading $1"
+    expect_sum "$1" "$3"
+    if curl -fL --proto '=https' --tlsv1.2 --connect-timeout 15 --speed-limit 1024 --speed-time 30 --progress-bar -o "$2" "$MIRROR_BASE/$1" \
+        && [ "$(sha256sum "$2" | cut -d' ' -f1)" = "$WANT" ]; then
+        return 0
+    fi
+    info "Not available from lunadesk.net: downloading $1 from GitHub"
+    rm -f "$2"
     curl -fL --proto '=https' --tlsv1.2 --retry 3 --progress-bar -o "$2" "$RELEASE_BASE/$1" \
         || die "cannot download $RELEASE_BASE/$1 (is version $VERSION released?)"
 }
@@ -177,19 +189,26 @@ load_sums() {
         || die "SHA256SUMS is not the list of release $VERSION: nothing is installed"
 }
 
-# Refuses file $2 (release file $1) unless its SHA-256 is the expected one:
-# $3 (written in by the server), or else its line in SHA256SUMS.
-check_file() {
-    local want got
-    if [ -n "$3" ]; then
-        want="$3"
+# Sets WANT, the SHA-256 release file $1 must have: $2 (written in by the
+# server), or else its line in SHA256SUMS.
+WANT=""
+expect_sum() {
+    if [ -n "$2" ]; then
+        WANT="$2"
     else
         load_sums
-        want="$(awk -v f="$1" '($2 == f || $2 == "*" f) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1; exit }' "$SUMS")"
+        WANT="$(awk -v f="$1" '($2 == f || $2 == "*" f) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1; exit }' "$SUMS")"
     fi
-    [ -n "$want" ] || die "$1 is not in the checksum list of release $VERSION: nothing is installed"
+    [ -n "$WANT" ] || die "$1 is not in the checksum list of release $VERSION: nothing is installed"
+}
+
+# Refuses file $2 (release file $1) unless its SHA-256 is the expected one
+# (expect_sum, with $3).
+check_file() {
+    local got
+    expect_sum "$1" "$3"
     got="$(sha256sum "$2" | cut -d' ' -f1)"
-    [ "$got" = "$want" ] || die "$1 does not match its checksum (expected $want, got $got): nothing is installed"
+    [ "$got" = "$WANT" ] || die "$1 does not match its checksum (expected $WANT, got $got): nothing is installed"
     info "$1: checksum OK"
 }
 
@@ -332,7 +351,7 @@ if [ "$UPDATE" -eq 1 ]; then
         pins=("$PINNED_AGENT_DEB")
         files=()
         for i in "${!debs[@]}"; do
-            download "${debs[$i]}" "$tmp/${debs[$i]}"
+            download "${debs[$i]}" "$tmp/${debs[$i]}" "${pins[$i]}"
             check_file "${debs[$i]}" "$tmp/${debs[$i]}" "${pins[$i]}"
             chmod 644 "$tmp/${debs[$i]}"
             files+=("$tmp/${debs[$i]}")
@@ -354,7 +373,7 @@ if [ "$UPDATE" -eq 1 ]; then
         fi
     elif [ -e "$INSTALL_DIR/lunaris-agent.AppImage" ] || [ -x "$APP_DIR/AppRun" ]; then
         appimage="lunaris-agent-linux-x86_64.AppImage"
-        download "$appimage" "$tmp/$appimage"
+        download "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
         check_file "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
         info "Unpacking it into $APP_DIR"
         unpack_appimage "$tmp/$appimage"
@@ -379,7 +398,7 @@ if [ "$FORCE_APPIMAGE" -eq 0 ] && command -v apt-get >/dev/null && command -v dp
     debs=("lunaris-agent_${VERSION}_amd64.deb")
     files=()
     for deb in "${debs[@]}"; do
-        download "$deb" "$tmp/$deb"
+        download "$deb" "$tmp/$deb" "$PINNED_AGENT_DEB"
         check_file "$deb" "$tmp/$deb" "$PINNED_AGENT_DEB"
         chmod 644 "$tmp/$deb"
         files+=("$tmp/$deb")
@@ -400,7 +419,7 @@ if [ "$FORCE_APPIMAGE" -eq 0 ] && command -v apt-get >/dev/null && command -v dp
     AGENT_BIN=/usr/bin/lunaris-agent
 else
     appimage="lunaris-agent-linux-x86_64.AppImage"
-    download "$appimage" "$tmp/$appimage"
+    download "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
     check_file "$appimage" "$tmp/$appimage" "$PINNED_APPIMAGE"
     info "Unpacking it into $APP_DIR"
     unpack_appimage "$tmp/$appimage"

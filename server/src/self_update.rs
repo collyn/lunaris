@@ -263,15 +263,9 @@ async fn fetch_checked(version: &str, name: &str) -> Result<Vec<u8>, String> {
         .await
         .map_err(|e| format!("The signed checksum list of release {version} could not be had ({e}): nothing is installed."))?;
     let want = updater::verify::expected_digest(&sums, name).map_err(|e| format!("{e}: nothing is installed."))?;
-    let url = format!("{}v{version}/{name}", updater::DOWNLOAD_PREFIX);
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(600), crate::install::sums::get(&url, MAX_FILE_BYTES))
+    crate::install::sums::fetch_file(version, name, &want, MAX_FILE_BYTES, std::time::Duration::from_secs(600))
         .await
-        .map_err(|_| format!("{name} of release {version} took too long to download: nothing is installed."))?
-        .map_err(|e| format!("{name} of release {version} could not be downloaded ({e}): nothing is installed."))?;
-    if updater::verify::sha256(&bytes) != want {
-        return Err(format!("{name} of release {version} does not match its signed checksum: nothing is installed."));
-    }
-    Ok(bytes)
+        .map_err(|e| format!("{name} of release {version} could not be downloaded ({e}): nothing is installed."))
 }
 
 // ── Windows: the service installs itself ──
