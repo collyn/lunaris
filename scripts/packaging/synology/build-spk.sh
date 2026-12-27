@@ -5,11 +5,11 @@
 #
 # One package for every 64-bit Synology ("noarch"): it carries the static
 # binaries of both processors (release.yml's build-server-linux) and
-# start-stop-status runs the one of the NAS. A static package source (the
-# catalog of make-catalog.py on GitHub Pages) cannot pick a file by
-# processor, so one file it is.
+# start-stop-status runs the one of the NAS: one file for the package
+# source (make-catalog.py) to list.
 #
-# Needs: tar, gzip, md5sum, rsvg-convert (librsvg2-bin).
+# Needs: tar, gzip, md5sum. The icons are images/lunaris_<size>.png (made
+# from assets/brand/lunaris.svg: rsvg-convert -w <size> -h <size>).
 set -eu
 
 version="${1:?version}"
@@ -30,9 +30,7 @@ mkdir -p "$pkg/bin" "$pkg/app/images"
 install -m 755 "$x86" "$pkg/bin/lunaris-server-x86_64"
 install -m 755 "$arm" "$pkg/bin/lunaris-server-aarch64"
 cp "$here/app/config" "$here/app/lunaris-server.sc" "$pkg/app/"
-for size in 16 24 32 48 64 72 256; do
-    rsvg-convert -w "$size" -h "$size" "$root/assets/brand/lunaris.svg" -o "$pkg/app/images/lunaris_$size.png"
-done
+cp "$here"/images/lunaris_*.png "$pkg/app/images/"
 cp "$root/LICENSE" "$pkg/LICENSE"
 tar -C "$pkg" --owner=0 --group=0 -czf "$work/package.tgz" .
 
@@ -41,8 +39,8 @@ mkdir -p "$spk"
 mv "$work/package.tgz" "$spk/"
 cp -R "$here/scripts" "$here/conf" "$here/WIZARD_UIFILES" "$spk/"
 chmod 755 "$spk"/scripts/*
-rsvg-convert -w 64 -h 64 "$root/assets/brand/lunaris.svg" -o "$spk/PACKAGE_ICON.PNG"
-rsvg-convert -w 256 -h 256 "$root/assets/brand/lunaris.svg" -o "$spk/PACKAGE_ICON_256.PNG"
+cp "$here/images/lunaris_64.png" "$spk/PACKAGE_ICON.PNG"
+cp "$here/images/lunaris_256.png" "$spk/PACKAGE_ICON_256.PNG"
 cp "$root/LICENSE" "$spk/LICENSE"
 
 checksum="$(md5sum "$spk/package.tgz" | cut -d' ' -f1)"

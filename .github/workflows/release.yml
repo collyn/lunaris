@@ -88,14 +88,19 @@ jobs:
           for deb in server-deb/*.deb; do dpkg-deb --info "$deb"; dpkg-deb --contents "$deb"; done
 
       # The same binaries, both in one Synology package (DSM 7, Package
-      # Center; docs/synology.md).
+      # Center), and its catalog: what https://lunadesk.net/synology/index.json
+      # (the Lunadesk Worker) hands out for the latest release
+      # (docs/synology.md).
       - name: Build the Synology package
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "${{ github.ref_type }}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::The tag ${GITHUB_REF_NAME} is not Cargo.toml's version $version"; exit 1
+          fi
           sh scripts/packaging/synology/build-spk.sh "$version" lunaris-server-linux-x86_64/lunaris-server lunaris-server-linux-aarch64/lunaris-server server-synology
           tar -tvf server-synology/*.spk
           tar -xOf server-synology/*.spk INFO
+          python3 scripts/packaging/synology/make-catalog.py "server-synology/lunaris-server-$version-synology.spk" "$version" "$GITHUB_REPOSITORY" server-synology/synology-catalog.json
 
       - name: Upload Server Artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -107,7 +112,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: server-synology
-          path: server-synology/*.spk
+          path: |
+            server-synology/*.spk
+            server-synology/synology-catalog.json
 
       - name: Upload Server .deb Artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -865,7 +872,7 @@ jobs:
           # Linux
           mv ./artifacts/linux-server/lunaris-server-linux-*.tar.gz ./release-files/
           mv ./artifacts/linux-server-deb/lunaris-server_*.deb ./release-files/
-          mv ./artifacts/server-synology/lunaris-server-*-synology.spk ./release-files/
+          mv ./artifacts/server-synology/lunaris-server-*-synology.spk ./artifacts/server-synology/synology-catalog.json ./release-files/
           mv ./artifacts/linux-packages/* ./release-files/
           mv ./artifacts/linux-agent/Lunaris-[0-9]*-x86_64.AppImage ./release-files/lunaris-agent-linux-x86_64.AppImage
 
@@ -954,6 +961,7 @@ jobs:
             release-files/*.rpm
             release-files/*.pkg.tar.zst
             release-files/*.spk
+            release-files/synology-catalog.json
             release-files/lunaris-server-windows-x86_64.zip
             release-files/lunaris-server-installer-windows.exe
             release-files/lunaris-agent-windows.zip
@@ -1042,55 +1050,3 @@ jobs:
             --label org.opencontainers.image.version=$version \
             --label org.opencontainers.image.licenses=AGPL-3.0-or-later \
             -t $IMAGE:$version -t $IMAGE:${version%.*} -t $IMAGE:latest --push image
-
-  # The Synology package source (Package Center, Settings, Package Sources:
-  # https://<owner>.github.io/<repo>/index.json): a static catalog of the
-  # release's package on GitHub Pages (Settings, Pages, Source: GitHub
-  # Actions). Made on every run; published for a tag once the release is.
-  synology-source:
-    name: Synology package source
-    needs: [build-server-linux]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download Synology package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: server-synology
-          path: ./spk
-
-      - name: Catalog
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          if [ "${{ github.ref_type }}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::The tag ${GITHUB_REF_NAME} is not Cargo.toml's version $version"; exit 1
-          fi
-          owner=${GITHUB_REPOSITORY%%/*}; name=${GITHUB_REPOSITORY#*/}
-          file=lunaris-server-$version-synology.spk
-          python3 scripts/packaging/synology/make-catalog.py "spk/$file" "$version" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$file" \
-            "https://$owner.github.io/$name" site
-          python3 -c "import json; json.load(open('site/index.json'))"
-
-      - name: Upload the site
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
-        with:
-          path: site
-
-  synology-source-publish:
-    name: Publish the Synology package source
-    needs: [synology-source, release]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - name: Publish
-        id: deploy
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

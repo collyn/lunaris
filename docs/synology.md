@@ -22,7 +22,7 @@ uses 5000/5001.
    **Any publisher** (the package is not signed by Synology; DSM asks once
    per install or update to agree to a third-party package).
 2. **Package Center → Settings → Package Sources → Add**: name `Lunaris`,
-   location `https://collyn.github.io/lunaris/index.json`.
+   location `https://lunadesk.net/synology/index.json`.
 3. **Package Center → Community**: *Lunaris Server* → **Install**.
    - The wizard asks the password of the first administrator, `admin` (at
      least 10 characters). Left empty, the page asks for a one-time code
