@@ -941,3 +941,80 @@ jobs:
 
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The published server image, amd64 and arm64 (a Synology NAS, x86 or ARM:
+  # docs/synology.md): the static binaries of build-server-linux, nothing
+  # compiled. Built and tried on every run; pushed to ghcr.io for a tag,
+  # once the release is made.
+  server-image:
+    name: Server image (amd64, arm64)
+    needs: [build-server-linux, release]
+    if: always() && needs.build-server-linux.result == 'success' && (github.ref_type != 'tag' || needs.release.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/lunaris-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Linux Server
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-linux
+          path: ./artifacts
+
+      - name: Image context
+        run: |
+          for pair in amd64:x86_64 arm64:aarch64; do
+            platform=${pair%%:*}; arch=${pair##*:}
+            tar -xzf artifacts/lunaris-server-linux-$arch.tar.gz -C artifacts
+            mkdir -p image/bin/$platform
+            cp artifacts/lunaris-server-linux-$arch/lunaris-server image/bin/$platform/
+          done
+          cp LICENSE image/
+          file image/bin/*/lunaris-server
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # Each platform loaded and started as people will: the page answers
+      # and asks for its first administrator.
+      - name: Try both platforms
+        run: |
+          for platform in amd64 arm64; do
+            docker buildx build --platform linux/$platform -f scripts/packaging/docker/Dockerfile -t lunaris-server:$platform --load image
+            docker run -d --name lunaris-$platform --platform linux/$platform -p 18090:8090 lunaris-server:$platform
+            ok=
+            for i in $(seq 1 60); do curl -fsS http://127.0.0.1:18090/ >/dev/null && ok=1 && break; sleep 1; done
+            docker logs lunaris-$platform 2>&1 | tail -20
+            test -n "$ok"
+            curl -fsS http://127.0.0.1:18090/ | grep -q '<div id="root">'
+            curl -fsS http://127.0.0.1:18090/api/setup | grep -q '"needed":true'
+            docker exec lunaris-$platform test -s /data/setup_code.txt
+            docker rm -f lunaris-$platform
+          done
+
+      - name: Log in to ghcr.io
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # v1.2.3 -> 1.2.3, 1.2 and latest.
+      - name: Push
+        if: github.ref_type == 'tag'
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker buildx build --platform linux/amd64,linux/arm64 -f scripts/packaging/docker/Dockerfile \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.version=$version \
+            --label org.opencontainers.image.licenses=AGPL-3.0-or-later \
+            -t $IMAGE:$version -t $IMAGE:${version%.*} -t $IMAGE:latest --push image

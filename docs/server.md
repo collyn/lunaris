@@ -64,10 +64,13 @@ run it in the foreground, as before.
 firewall rule, data in `%ProgramData%\Lunaris\Server`; an older server's
 files in `%ProgramData%\Lunaris` are moved there, the agent's stay).
 
-**Docker**:
+**Docker**: the published image `ghcr.io/collyn/lunaris-server` (amd64,
+arm64; tags `latest`, `0.12`, `0.12.1`...), or built from the sources with
+the repository's `Dockerfile` / `docker compose up -d`. On a Synology NAS:
+[Synology](synology.md).
 
 ```bash
-docker compose up -d          # or: docker build -t lunaris-server . && docker run -d -p 8090:8090 -p 8443:8443 -v lunaris-data:/data lunaris-server
+docker run -d --name lunaris-server -p 8090:8090 -p 8443:8443 -v lunaris-data:/data ghcr.io/collyn/lunaris-server:latest
 docker exec lunaris-server cat /data/setup_code.txt     # one-time code for the setup page
 docker exec lunaris-server cat /data/server_token.txt   # agent token
 ```

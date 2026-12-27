@@ -1,0 +1,31 @@
+# Lunaris Server on a Synology NAS (Container Manager → Project → Create,
+# path /docker/lunaris): see docs/synology.md.
+#
+# The host's network: the NAS's own address for the built-in TURN relay
+# (found by itself), Wake-on-LAN packets on the LAN, and no port mapping.
+# The ports below must be free on the NAS (DSM itself uses 5000/5001).
+services:
+  lunaris-server:
+    image: ghcr.io/collyn/lunaris-server:latest
+    container_name: lunaris-server
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      # Database, keys, the agent token (server_token.txt) and, until the
+      # first administrator is made, setup_code.txt: in File Station under
+      # docker/lunaris/data.
+      - ./data:/data
+    environment:
+      # The web page and the agents (HTTP), and HTTPS (controllers, clipboard).
+      - SERVER_PORT=8090
+      - LUNARIS_HTTPS_PORT=8443
+      - RUST_LOG=info
+      # The built-in TURN relay's UDP ports (open them in DSM's firewall if
+      # it is on); off: LUNARIS_TURN=off.
+      # - LUNARIS_TURN_PORT=3478
+      # - LUNARIS_TURN_RELAY_PORTS=49160-49260
+      # First start only: the `admin` account gets this password and there
+      # is no setup page.
+      # - LUNARIS_ADMIN_PASSWORD=change-me
+      # Behind DSM's reverse proxy (Login Portal → Advanced → Reverse Proxy),
+      # which connects from the NAS itself: already trusted (loopback).

@@ -9,6 +9,7 @@ tag="$1"
 dir="$2"
 version="${tag#v}"
 repo="${GITHUB_REPOSITORY:-collyn/lunaris}"
+owner="${repo%%/*}"
 base="https://github.com/$repo/releases/download/$tag"
 
 # link <text> <file>: a markdown link if the file is there, else nothing.
@@ -92,7 +93,8 @@ sudo apt install -y /tmp/lunaris-server.deb
 sudo cat /var/lib/lunaris/setup_code.txt
 \`\`\`
 
-Docker and the other ways: [Installing the server](https://github.com/$repo/blob/main/docs/server.md).
+Docker (amd64, arm64): \`docker pull ghcr.io/$owner/lunaris-server:${version}\`; on a Synology NAS: [Synology](https://github.com/$repo/blob/main/docs/synology.md).
+Other ways: [Installing the server](https://github.com/$repo/blob/main/docs/server.md).
 Already on 0.9.9 or newer: **Administration → Server → Update now** on the Lunaris page.
 
 ### Lunaris app (the viewer, and the agent of a computer you control)

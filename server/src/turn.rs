@@ -280,12 +280,20 @@ fn settings_from_env() -> Option<Settings> {
         .and_then(|v| v.trim().parse().ok());
     // In a container on a bridge network the local addresses are the
     // container's own, which peers can't reach: only relay when told the
-    // host's address.
-    if public_ip.is_none() && std::path::Path::new("/.dockerenv").exists() {
-        turned_off("running in a container without LUNARIS_TURN_PUBLIC_IP (set it to this host's address and publish the UDP ports)");
+    // host's address. On the host's network (`network_mode: host`, as on a
+    // Synology NAS) they are the host's: as outside a container.
+    if public_ip.is_none() && in_bridged_container(std::path::Path::new("/.dockerenv"), std::path::Path::new("/sys/class/net")) {
+        turned_off("running in a container without LUNARIS_TURN_PUBLIC_IP (set it to this host's address and publish the UDP ports, or use the host's network)");
         return None;
     }
     Some(Settings { port, relay_ports, public_ip })
+}
+
+/// In a container with a network of its own: `dockerenv` is there and the
+/// interfaces (`net`, /sys/class/net) are not the host's. The host's show
+/// its container bridge (docker0), which a bridged container never sees.
+fn in_bridged_container(dockerenv: &std::path::Path, net: &std::path::Path) -> bool {
+    dockerenv.exists() && !net.join("docker0").exists()
 }
 
 fn parse_port_range(value: &str) -> Option<(u16, u16)> {
@@ -780,6 +788,21 @@ mod tests {
         }
         assert!(gone, "closed allocation still listed");
         assert_eq!(status(Some(&turn)).await.total_allocations, 1);
+    }
+
+    /// TURN in Docker: off on a bridge network without the host's address,
+    /// on with the host's network (it sees docker0), and outside Docker.
+    #[test]
+    fn a_container_on_the_hosts_network_is_not_bridged() {
+        let dir = std::env::temp_dir().join(format!("lunaris-turn-net-{}", std::process::id()));
+        let (dockerenv, net) = (dir.join(".dockerenv"), dir.join("net"));
+        std::fs::create_dir_all(net.join("eth0")).unwrap();
+        assert!(!in_bridged_container(&dockerenv, &net), "not in a container");
+        std::fs::write(&dockerenv, "").unwrap();
+        assert!(in_bridged_container(&dockerenv, &net), "a bridged container");
+        std::fs::create_dir_all(net.join("docker0")).unwrap();
+        assert!(!in_bridged_container(&dockerenv, &net), "the host's network");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
