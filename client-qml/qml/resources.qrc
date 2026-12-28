@@ -55,6 +55,8 @@
     <file>logos/vnc-light.png</file>
     <file>logos/vnc-dark.png</file>
     <file>BrandMark.qml</file>
+    <file>HostApps.qml</file>
+    <file>AppTile.qml</file>
     <file>HostSettings.qml</file>
     <file>HostStream.qml</file>
     <file>cursors/arrow.png</file>

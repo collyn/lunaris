@@ -94,6 +94,19 @@ lunaris/
 └── Cargo.toml              # Rust workspace
 ```
 
+## The web page and the app
+
+Both do the same for a person, so a function made in one is made in the other
+in the same change. `python3 scripts/parity.py` compares them: the server
+addresses each one uses, the session messages each one knows, and what the web
+page keeps as settings. It reads the code itself, and the "Web and app" check
+runs it on every push. When only one of them has something, the check fails
+until the other has it too or `scripts/parity.json` says why not (`only`) or
+that it is still to be made (`todo`). `--list` prints what is still to be made.
+
+It cannot see a button that talks to nothing (a filter, a layout): those are
+compared by eye.
+
 ## Data flow
 
 ## Session Negotiation

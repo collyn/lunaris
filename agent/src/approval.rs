@@ -205,6 +205,7 @@ struct HelperQuestions;
 
 /// The web page of the agent's server, for the tray's "Open".
 static WEB_URL: Mutex<Option<String>> = Mutex::new(None);
+static HOST_ID: Mutex<Option<String>> = Mutex::new(None);
 
 /// The web page (`http(s)://host:port/`) of a server address as configured
 /// (`ws://`, `wss://`, `http(s)://` or `host:port`, see lib.rs
@@ -269,6 +270,7 @@ impl approval_channel::Answerer for HelperQuestions {
             joined: Some(JOINED.load(std::sync::atomic::Ordering::SeqCst)),
             id_access: true,
             cover: true,
+            host_id: HOST_ID.lock().unwrap().clone(),
         }
     }
     fn cover_attach(&self, sink: Box<dyn Fn(approval_channel::Cover) + Send + Sync>, hidden: bool) -> u64 {
@@ -318,8 +320,10 @@ impl approval_channel::Answerer for HelperQuestions {
 /// The agent running as a daemon: the person here answers through the
 /// approval helper, when one connects (in the background; in a tokio
 /// runtime). Without one, nothing changes: only the password lets anyone in.
-/// `server_url`: the configured server, whose web page the tray opens.
-pub fn spawn_helper_listener(server_url: &str, joined: bool) {
+/// `server_url`: the configured server, whose web page the tray opens;
+/// `host_id`: what that server calls this computer.
+pub fn spawn_helper_listener(server_url: &str, joined: bool, host_id: &str) {
+    *HOST_ID.lock().unwrap() = Some(host_id.trim().to_string()).filter(|id| !id.is_empty());
     *WEB_URL.lock().unwrap() = web_url_of(server_url);
     JOINED.store(joined, std::sync::atomic::Ordering::SeqCst);
     approval_channel::spawn_listener(Arc::new(HelperQuestions));

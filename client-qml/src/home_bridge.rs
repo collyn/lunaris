@@ -554,6 +554,11 @@ pub(crate) fn signed_in_as() -> Option<SignedIn> {
     with(|h| h.account().cloned())
 }
 
+/// The ids of the server's computers the person sees.
+pub(crate) fn listed_ids() -> Vec<String> {
+    with(|h| h.hosts.iter().map(|host| host.id.clone()).collect())
+}
+
 /// the server no longer takes `account`,
 pub(crate) fn ended_by_server(account: &SignedIn) {
     let mine = with(|h| {
@@ -1004,6 +1009,22 @@ fn connect_to(id: &str) -> bool {
     true
 }
 
+/// Opens an application of the computer `id`, or a window open there, in a
+/// window of its own (never a tab: it stands for that application's window).
+fn open_app(id: &str, what: &str) -> bool {
+    home_used();
+    let window = crate::host_apps::is_window(what).then_some(what);
+    let app = what.parse::<u32>().ok().filter(|n| *n > 0);
+    if window.is_none() && app.is_none() {
+        return false;
+    }
+    let Some(mut args) = session_for(id) else { return false };
+    crate::stream_memory::for_window(&mut args, app, window);
+    crate::deeplink::cancel_pending();
+    crate::session_windows::start(args);
+    true
+}
+
 /// Makes the computer `id` the one the file manager opens
 /// (`StreamBridge.files_open_current()`), without a stream.
 fn open_files(id: &str) -> bool {
@@ -1150,6 +1171,21 @@ pub mod home_qobject {
         fn host_password(self: Pin<&mut HomeBridge>, action: QString, value: QString);
         #[qinvokable]
         fn host_rename(self: Pin<&mut HomeBridge>, id: QString, name: QString);
+        /// A computer's applications (host_apps.rs, JSON): `apps_open("")`
+        /// is no more looked at, `apps_setup("")` asks for what an
+        /// administrator sees, with a list it saves that.
+        #[qinvokable]
+        fn apps_open(self: Pin<&mut HomeBridge>, id: QString);
+        #[qinvokable]
+        fn apps_load(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn apps_state(self: &HomeBridge) -> QString;
+        #[qinvokable]
+        fn apps_setup(self: Pin<&mut HomeBridge>, list: QString);
+        /// Opens the application `what` ("3") or the open window `what`
+        /// ("window:12") of the computer `id` in a window of its own.
+        #[qinvokable]
+        fn open_app(self: Pin<&mut HomeBridge>, id: QString, what: QString) -> bool;
 
         /// Computers reached by ID (id_app.rs). `id_connect`: "" when it is
         /// being opened, else why not; `password` "" uses the remembered one.
@@ -1245,7 +1281,7 @@ impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
         // All only grow.
-        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version();
+        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version() + crate::host_apps::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1260,6 +1296,7 @@ impl home_qobject::HomeBridge {
         state["machine"] = crate::this_computer::state();
         state["computer"] = crate::host_settings::state();
         state["lists"] = crate::computer_lists::state();
+        state["apps"] = crate::host_apps::mark();
         QString::from(&state.to_string())
     }
 
@@ -1325,6 +1362,27 @@ impl home_qobject::HomeBridge {
 
     pub fn host_rename(self: Pin<&mut Self>, id: QString, name: QString) {
         crate::host_settings::rename(&id.to_string(), &name.to_string());
+    }
+
+    pub fn apps_open(self: Pin<&mut Self>, id: QString) {
+        crate::host_apps::open(&id.to_string());
+    }
+
+    pub fn apps_load(self: Pin<&mut Self>) {
+        crate::host_apps::load();
+    }
+
+    pub fn apps_state(&self) -> QString {
+        QString::from(&crate::host_apps::state().to_string())
+    }
+
+    pub fn apps_setup(self: Pin<&mut Self>, list: QString) {
+        let list = list.to_string();
+        crate::host_apps::setup(Some(list.as_str()).filter(|l| !l.is_empty()));
+    }
+
+    pub fn open_app(self: Pin<&mut Self>, id: QString, what: QString) -> bool {
+        open_app(&id.to_string(), &what.to_string())
     }
 
     pub fn id_connect(self: Pin<&mut Self>, id: QString, password: QString, remember: bool) -> QString {
@@ -1524,6 +1582,9 @@ impl home_qobject::HomeBridge {
 ///   tabs                      computers are opened as tabs from here on
 ///   tab|<computer's name>|<seconds>   opens its tab or brings it forward, then
 ///                             says how every tab's stream does
+///   apps|<computer's name>    asks for its applications and open windows
+///   app|<computer's name>|<3 or window:12>|<seconds>   opens one, then says
+///                             which windows this app has
 ///   endstream                 ends the stream as one that failed does, waits for the home
 ///   sleep|<seconds>           then says where the window is (`homeActive`)
 ///   device                    asks the server for a sign-in code, waits for it
@@ -1600,6 +1661,23 @@ mod test_driver {
                             crate::files::close();
                         }
                         extra = json!({ "opened": opened, "connected": files["connected"], "status": files["status"], "error": files["error"] });
+                    }
+                    ["apps", name] => {
+                        let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));
+                        crate::host_apps::open(id.as_deref().unwrap_or(name));
+                        let until = Instant::now() + Duration::from_secs(20);
+                        while crate::host_apps::state()["busy"] == json!(true) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        extra = crate::host_apps::state();
+                    }
+                    ["app", name, what, seconds] => {
+                        let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));
+                        // "first": the first window open there.
+                        let listed = crate::host_apps::state()["windows"][0]["id"].as_str().unwrap_or("").to_string();
+                        let opened = open_app(id.as_deref().unwrap_or(name), if *what == "first" { &listed } else { what });
+                        std::thread::sleep(Duration::from_secs(seconds.parse().unwrap_or(10)));
+                        extra = json!({ "opened": opened, "windows": crate::session_windows::keys() });
                     }
                     ["connect", name, seconds] => {
                         let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));

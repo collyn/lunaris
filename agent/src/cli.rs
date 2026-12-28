@@ -359,6 +359,8 @@ pub fn status_json(config_path: &str) -> Res<()> {
         // Reached through Lunadesk, with TLS to the server inside the tunnel.
         "through_lunadesk": config.as_ref().is_some_and(|c| (joined(c) || connected) && crate::lunadesk::authority(&crate::server_ws_url(&c.server_url)).is_some()),
         "name": config.as_ref().map(|c| c.name.clone()).filter(|n| !n.trim().is_empty()),
+        // As the server's list calls it.
+        "host_id": config.as_ref().map(|c| c.client_unique_id.clone()).filter(|id| !id.trim().is_empty()),
         "autostart": autostart_enabled(config_path),
         // macOS: what macOS lets the running agent do (null elsewhere).
         "permissions": permissions,

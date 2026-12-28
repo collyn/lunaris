@@ -684,7 +684,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     // one connects (approval.rs); `--approval-stdio` answers on stdio.
     if !args.approval_stdio {
         let joined = cli::joined(&config);
-        approval::spawn_helper_listener(&config.server_url, joined);
+        approval::spawn_helper_listener(&config.server_url, joined, &config.client_unique_id);
     }
 
     // A package upgrade or a new AppImage does not restart this headless

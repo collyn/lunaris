@@ -1,0 +1,19 @@
+name: Web and app
+
+# The web page and the app keep the same functions (scripts/parity.py).
+on:
+  push:
+    branches: [main]
+    paths: ['web/src/**', 'client-qml/**', 'server/src/lib.rs', 'common/src/**', 'scripts/parity.*', '.github/workflows/parity.yml']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: Same functions in both
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: python3 scripts/parity.py --list

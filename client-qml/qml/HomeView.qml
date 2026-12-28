@@ -129,6 +129,7 @@ FocusScope {
         signedIn = s.signedIn === true;
         admin = signedIn && s.role === "admin";
         hostSettings.st = s.computer || {};
+        hostApps.mark = String((s.apps || {}).version || 0);
         hostsLoading = !!s.hostsLoading;
         hostsError = String(s.hostsError || "");
         error = String(s.error || "");
@@ -265,6 +266,7 @@ FocusScope {
         readonly property bool own: !of.kind && String(of.id || "").indexOf("/") < 0
         component Entry: MenuItem { height: visible ? implicitHeight : 0 }
         Entry { objectName: "hostMenuWeb"; text: I18n.t("Open in the browser"); enabled: hostMenu.online; onTriggered: view.openLink(view.webLink(hostMenu.of.id)) }
+        Entry { objectName: "hostMenuApps"; visible: hostMenu.own; text: I18n.t("Open an application…"); enabled: hostMenu.online; onTriggered: hostApps.ask(hostMenu.of.id, hostMenu.of.name) }
         Entry { objectName: "hostMenuFiles"; visible: hostMenu.of.canFiles !== false; text: I18n.t("Send and receive files"); enabled: hostMenu.online && view.connecting === ""; onTriggered: if (view.home.openFiles(hostMenu.of.id)) view.filesOpened(hostMenu.of.id) }
         Entry { objectName: "hostMenuStar"; visible: view.lines && view.compact; text: hostMenu.of.favourite ? I18n.t("Remove from favourites") : I18n.t("Add to favourites"); onTriggered: view.home.setFavourite(hostMenu.of.id, !hostMenu.of.favourite) }
         Entry { objectName: "hostMenuStream"; text: I18n.t("Stream settings…"); onTriggered: view.streamSettings(hostMenu.of.id, hostMenu.of.name) }
@@ -275,6 +277,7 @@ FocusScope {
         for (var i = 0; i < hosts.length; i++) if (String(hosts[i].id) === id) { hostMenu.of = hosts[i]; hostMenu.popup(item, 0, item.height); }
     }
     HostStream { id: hostStream; home: view.home; hosts: view.hosts; parent: Overlay.overlay }
+    HostApps { id: hostApps; home: view.home; admin: view.admin; parent: Overlay.overlay }
     HostSettings { id: hostSettings; home: view.home; parent: Overlay.overlay }
     DialogFrame {
         id: renamer

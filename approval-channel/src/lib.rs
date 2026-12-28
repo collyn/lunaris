@@ -175,6 +175,10 @@ pub struct AgentInfo {
     /// Older agents leave it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cover: bool,
+    /// The id the agent's server knows this computer by. Older agents leave
+    /// it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 /// This computer's screens covered while a viewer works on it (the people
@@ -1656,7 +1660,7 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None }
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
@@ -1704,7 +1708,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false, host_id: None };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1800,7 +1804,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.

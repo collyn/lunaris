@@ -21,6 +21,7 @@ pub mod id_passwords;
 pub mod last_picture;
 pub mod luma_tap;
 pub mod computer_lists;
+pub mod host_apps;
 pub mod host_settings;
 pub mod per_session;
 pub mod pointer_in_picture;

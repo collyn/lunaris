@@ -98,7 +98,7 @@ pub fn keys() -> Vec<String> {
 }
 
 /// A computer as the home's lists name it (`hosts::Host::id`), and, for
-/// one of its screens or windows, that too.
+/// one of its screens, windows or applications, that too.
 fn key_of(args: &AppArgs) -> String {
     let mut key = args.host_id.clone();
     if let Some(source) = args.source_id.as_deref().filter(|s| !s.is_empty()) {
@@ -106,6 +106,9 @@ fn key_of(args: &AppArgs) -> String {
     }
     if let Some(display) = args.display_id.as_deref().filter(|d| !d.is_empty() && *d != "default") {
         key += &format!("#{display}");
+    }
+    if let Some(app) = args.app_id.filter(|id| *id > 0) {
+        key += &format!("#app:{app}");
     }
     key
 }

@@ -17,6 +17,18 @@ HomePage {
     readonly property bool busy: String(m.busy || "") !== "" || here.busy === true
     /// The server on this computer (this_computer.rs `ownServer`).
     readonly property var own: m.ownServer || ({})
+    /// The address its server has at Lunadesk (this_computer.rs `lunadesk`).
+    readonly property var luna: m.lunadesk || null
+    function lunaOf(key) { return luna ? String(luna[key] || "") : ""; }
+    readonly property bool lunaWaits: ["connecting", "reconnecting", "pending"].indexOf(lunaOf("phase")) >= 0
+    readonly property string lunaSays: {
+        switch (lunaOf("phase")) {
+        case "connected": return I18n.t("Connected to Lunadesk");
+        case "revoked": return I18n.t("Lunadesk no longer accepts this server. Link it again on its web page.");
+        case "suspended": return I18n.t("Suspended by Lunadesk");
+        }
+        return lunaWaits ? I18n.t("Connecting to Lunadesk…") : I18n.t("Not connected to Lunadesk");
+    }
     readonly property bool joined: m.joined === true || m.connected === true
     readonly property var people: m.people || []
     property bool serverForm: false
@@ -200,6 +212,57 @@ HomePage {
                     hint: page.m.leaving === true ? I18n.t("Leaving the server…")
                         : page.m.connected === true ? (page.m.throughLunadesk === true ? I18n.t("Connected, through Lunadesk") : I18n.t("Connected")) : I18n.t("Not connected")
                     SecondaryButton { objectName: "hereWeb"; visible: /^https?:\/\//.test(String(page.m.server || "")); text: I18n.t("Open web page"); onClicked: page.openLink(String(page.m.server)) }
+                }
+                // Its address at Lunadesk, for an administrator signed in to it.
+                ColumnLayout {
+                    objectName: "hereLunadesk"
+                    visible: page.joined && page.luna !== null
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 4
+                            Text { Layout.fillWidth: true; text: I18n.t("Address from anywhere (Lunadesk)"); color: Theme.textMuted; font.pixelSize: 13; wrapMode: Text.WordWrap }
+                            Text { objectName: "hereLunadeskAddress"; Layout.fillWidth: true; text: page.lunaOf("address").replace(/^https:\/\//, ""); textFormat: Text.PlainText; color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold; wrapMode: Text.WrapAnywhere }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: page.lunaOf("phase") === "connected" ? Theme.success : page.lunaWaits ? Theme.warning : Theme.danger }
+                                Text { objectName: "hereLunadeskState"; Layout.fillWidth: true; text: page.lunaSays; color: Theme.text; font.pixelSize: 13; wrapMode: Text.WordWrap }
+                            }
+                            Text {
+                                objectName: "hereLunadeskTwoStep"
+                                Layout.fillWidth: true
+                                readonly property bool on: !!page.luna && page.luna.twoStep === true
+                                text: on ? I18n.t("Signing in there needs two-step sign-in.") : I18n.t("A password alone is enough to sign in there. Requiring two-step sign-in on its web page is safer.")
+                                color: on ? Theme.textMuted : Theme.warning
+                                font.pixelSize: 13
+                                wrapMode: Text.WordWrap
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                spacing: 8
+                                SecondaryButton { objectName: "hereLunadeskCopy"; text: addressCopied.running ? I18n.t("Copied") : I18n.t("Copy address"); onClicked: { clip.text = page.lunaOf("address"); clip.selectAll(); clip.copy(); clip.text = ""; addressCopied.restart(); } }
+                                SecondaryButton { objectName: "hereLunadeskOpen"; text: I18n.t("Open web page"); onClicked: page.openLink(page.lunaOf("address")) }
+                            }
+                            Timer { id: addressCopied; interval: 1500 }
+                            TextEdit { id: clip; visible: false }
+                        }
+                        ColumnLayout {
+                            visible: page.lunaOf("qr") !== ""
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 4
+                            Image { objectName: "hereLunadeskQr"; Layout.preferredWidth: 104; Layout.preferredHeight: 104; source: page.lunaOf("qr"); fillMode: Image.PreserveAspectFit; smooth: false; Accessible.role: Accessible.Graphic; Accessible.name: I18n.t("QR code of the address") }
+                            Text { Layout.preferredWidth: 104; horizontalAlignment: Text.AlignHCenter; text: I18n.t("For a phone"); color: Theme.textMuted; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
                 }
                 Note { visible: !page.joined; text: I18n.t("For companies and for several computers: a server of your own manages them and who may use them. It is not needed to connect by ID.") }
                 Flow {

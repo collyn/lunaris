@@ -1,0 +1,416 @@
+{
+ "spelled": {
+  "/api/admin/hosts/*/settings/password": {
+   "web": "${url}/password"
+  },
+  "/api/auth/sessions/*": {
+   "web": "'/api/auth/sessions' : '/api/admin/sessions'"
+  },
+  "lunaris_app_window_stream": {
+   "app": "windows: Values"
+  },
+  "lunaris_clipboard_sync": {
+   "app": "clipboardSync"
+  },
+  "lunaris_computer_show": {
+   "app": "\"favourites\""
+  },
+  "lunaris_computer_stream": {
+   "app": "stream_memory"
+  },
+  "lunaris_computer_type": {
+   "app": "view.type"
+  },
+  "lunaris_computer_view": {
+   "app": "kept.computers"
+  },
+  "lunaris_connection_path": {
+   "app": "connection_path::Path"
+  },
+  "lunaris_display_mode": {
+   "app": "displayMode"
+  },
+  "lunaris_file_transfer": {
+   "app": "fileTransfer"
+  },
+  "lunaris_force_relay": {
+   "app": "connection_path::Path"
+  },
+  "lunaris_gamepad": {
+   "app": "property bool gamepad"
+  },
+  "lunaris_header_pinned": {
+   "app": "barPinned"
+  },
+  "lunaris_host_mute": {
+   "app": "hostMute"
+  },
+  "lunaris_host_privacy": {
+   "app": "hostPrivacy"
+  },
+  "lunaris_input_protocol": {
+   "app": "input_protocol"
+  },
+  "lunaris_lang": {
+   "app": "kept.language"
+  },
+  "lunaris_mouse_queue_limit": {
+   "app": "mouse_queue"
+  },
+  "lunaris_mouse_speed": {
+   "app": "mouseSpeed"
+  },
+  "lunaris_role": {
+   "app": "account.role"
+  },
+  "lunaris_server_host": {
+   "app": "base_url"
+  },
+  "lunaris_show_stats": {
+   "app": "showStats"
+  },
+  "lunaris_stream_bar": {
+   "app": "barStyle"
+  },
+  "lunaris_stream_bitrate": {
+   "app": "bitrate"
+  },
+  "lunaris_stream_chroma": {
+   "app": "composeCodec"
+  },
+  "lunaris_stream_codec": {
+   "app": "composeCodec"
+  },
+  "lunaris_stream_display": {
+   "app": "display_id"
+  },
+  "lunaris_stream_encoder": {
+   "app": "encoder"
+  },
+  "lunaris_stream_fps": {
+   "app": "fps"
+  },
+  "lunaris_stream_microphone": {
+   "app": "recordMicrophone"
+  },
+  "lunaris_stream_muted": {
+   "app": "audioEnabled"
+  },
+  "lunaris_stream_res": {
+   "app": "width"
+  },
+  "lunaris_stream_volume": {
+   "app": "property int volume"
+  },
+  "lunaris_system_keys": {
+   "app": "systemKeys"
+  },
+  "lunaris_theme": {
+   "app": "kept.look"
+  },
+  "lunaris_token": {
+   "app": "use_sign_in"
+  },
+  "lunaris_username": {
+   "app": "username"
+  }
+ },
+ "api": {
+  "/api/admin/audit": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/audit/export": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/audit/settings": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/groups": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/groups/*": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/install-fetch": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/install-tokens": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/backup": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/gateway": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/ports": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/public-access": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/restore": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/update": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/server/update-check": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/sessions": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/turn-servers": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/turn-servers/*": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/turn-servers/*/ice": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/turn-servers/builtin": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/users": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/users/*": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/admin/users/*/mfa": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/auth/logout-all": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/mfa": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/mfa/disable": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/mfa/enable": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/mfa/recovery-codes": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/mfa/setup": {
+   "in": "web",
+   "only": "The account's security is on the web page, which the app opens"
+  },
+  "/api/auth/device/*": {
+   "in": "web",
+   "only": "The browser is where a device's sign-in code is approved"
+  },
+  "/api/auth/device/*/approve": {
+   "in": "web",
+   "only": "The browser is where a device's sign-in code is approved"
+  },
+  "/api/auth/notices": {
+   "in": "web",
+   "todo": "The notice of a new sign-in to the account"
+  },
+  "/api/auth/notices/*": {
+   "in": "web",
+   "todo": "The notice of a new sign-in to the account"
+  },
+  "/api/admin/hosts/*/address": {
+   "in": "web",
+   "todo": "Changing the address of a computer added by address"
+  },
+  "/api/admin/hosts/*/game-mouse": {
+   "in": "web",
+   "todo": "Installing the game mouse from Computer settings"
+  },
+  "/api/admin/hosts/*/reset-key": {
+   "in": "web",
+   "todo": "Reset a computer's key"
+  },
+  "/api/admin/hosts/*/update": {
+   "in": "web",
+   "todo": "Update the agent of a computer"
+  },
+  "/api/hosts/*": {
+   "in": "web",
+   "todo": "Delete a computer"
+  },
+  "/api/hosts/*/restart": {
+   "in": "web",
+   "todo": "Restart a computer"
+  },
+  "/api/hosts/*/invites": {
+   "in": "web",
+   "todo": "Invite a guest to a computer"
+  },
+  "/api/invites/*": {
+   "in": "web",
+   "todo": "End an invitation"
+  },
+  "/api/invites/redeem": {
+   "in": "web",
+   "only": "A guest opens the link in a browser, without the app"
+  },
+  "/api/hosts/address": {
+   "in": "web",
+   "todo": "Add a computer by address"
+  },
+  "/api/hosts/*/sources": {
+   "in": "web",
+   "todo": "Add a RustDesk, Sunshine, VNC or RDP computer"
+  },
+  "/api/hosts/*/sources/*": {
+   "in": "web",
+   "todo": "Change or remove a computer of another type"
+  },
+  "/api/hosts/*/sources/setup/*": {
+   "in": "web",
+   "todo": "Pair with a computer of another type"
+  },
+  "/api/connectors": {
+   "in": "web",
+   "todo": "The types of computer that can be added"
+  },
+  "/api/links/redeem": {
+   "in": "app",
+   "only": "The app trades the ticket of the web page's link"
+  },
+  "/api/links/ticket": {
+   "in": "web",
+   "only": "The web page makes the link that opens the app"
+  },
+  "/api/links/status": {
+   "in": "web",
+   "only": "The web page makes the link that opens the app"
+  },
+  "/api/server/info": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "/api/server/ports": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  }
+ },
+ "messages": {
+  "GetAppList": {
+   "in": "web",
+   "only": "Old list of a Sunshine-like agent; /api/hosts/{id}/apps is used now"
+  },
+  "AppListResponse": {
+   "in": "web",
+   "only": "As GetAppList"
+  },
+  "InstallGameMouse": {
+   "in": "app",
+   "only": "The web page uses /api/admin/hosts/{id}/game-mouse"
+  },
+  "GameMouseInstalled": {
+   "in": "app",
+   "only": "As InstallGameMouse"
+  },
+  "RequestProbe": {
+   "in": "web",
+   "todo": "Check the connection to a computer"
+  },
+  "StopActiveStream": {
+   "in": "web",
+   "todo": "End the session that keeps a computer busy"
+  },
+  "StopActiveStreamResponse": {
+   "in": "web",
+   "todo": "End the session that keeps a computer busy (its answer)"
+  }
+ },
+ "settings": {
+  "lunaris_auto_launch_codec_support": {
+   "in": "web",
+   "only": "The page reloads itself into a stream"
+  },
+  "lunaris_auto_launch_host_id": {
+   "in": "web",
+   "only": "The page reloads itself into a stream"
+  },
+  "lunaris_auto_launch_host_name": {
+   "in": "web",
+   "only": "The page reloads itself into a stream"
+  },
+  "lunaris_canvas_renderer_v2": {
+   "in": "web",
+   "only": "How a browser draws"
+  },
+  "lunaris_codec_auto_reset": {
+   "in": "web",
+   "only": "Repairs an old choice of the browser"
+  },
+  "lunaris_codec_auto_reset_v2": {
+   "in": "web",
+   "only": "Repairs an old choice of the browser"
+  },
+  "lunaris_guest": {
+   "in": "web",
+   "only": "A guest uses a browser"
+  },
+  "lunaris_mobile_touch_mode": {
+   "in": "web",
+   "only": "Phones and tablets"
+  },
+  "lunaris_mobile_touch_offset": {
+   "in": "web",
+   "only": "Phones and tablets"
+  },
+  "lunaris_refresh_hz": {
+   "in": "web",
+   "only": "The app asks the screen itself"
+  },
+  "lunaris_stream_hide_cursor": {
+   "in": "web",
+   "only": "The app always shows one pointer"
+  },
+  "lunaris_remote_card_hidden": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "lunaris_app_update_dismissed": {
+   "in": "web",
+   "only": "The offer to update the app, by the web page"
+  },
+  "lunaris_update_dismissed": {
+   "in": "web",
+   "only": "The server's administration is on its web page, which the app opens"
+  },
+  "lunaris_card_methods": {
+   "in": "web",
+   "todo": "One card for a computer reachable in several ways, with the way chosen"
+  }
+ }
+}

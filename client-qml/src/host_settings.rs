@@ -80,11 +80,11 @@ fn answer_of(status: u16, body: &str, fallback: &str) -> Answer {
     Err(Some(hosts::refusal_text(body).unwrap_or_else(|| fallback.to_string())))
 }
 
-fn path(id: &str, rest: &str) -> String {
+pub(crate) fn path(id: &str, rest: &str) -> String {
     format!("/api/admin/hosts/{}/{rest}", hosts::encode_segment(id))
 }
 
-async fn ask(account: &SignedIn, method: Method, path: &str, body: Option<Value>, fallback: &str) -> Answer {
+pub(crate) async fn ask(account: &SignedIn, method: Method, path: &str, body: Option<Value>, fallback: &str) -> Answer {
     match account.request_text(method, path, body.as_ref()).await {
         Ok((status, text)) => {
             let answer = answer_of(status, &text, fallback);

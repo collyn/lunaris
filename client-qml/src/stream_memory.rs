@@ -403,6 +403,17 @@ pub fn apply(args: &mut AppArgs) {
     }
 }
 
+/// Makes a session of a whole computer one of its application `app` or its
+/// open window `window`: streamed as that computer is, but at the window's
+/// own size (up to 4K); what was chosen for application windows goes over
+/// it as the session starts (`apply`).
+pub fn for_window(args: &mut AppArgs, app: Option<u32>, window: Option<&str>) {
+    apply(args);
+    (args.width, args.height) = (3840, 2160);
+    args.app_id = app;
+    args.display_id = window.map(str::to_string);
+}
+
 /// Keeps what the session of `args` was changed to.
 pub fn remember(args: &AppArgs) {
     let path = store_path();

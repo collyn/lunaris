@@ -13,6 +13,10 @@
 //!     "update": { "latest", "newer", "how", "page" } | null,
 //!     "checking": bool,
 //!     "link": "<to open in the browser>" | "",
+//!     "lunadesk": null (its server has no address there, or only an
+//!       administrator signed in to it may know) | { "address": "https://…",
+//!       "name": "", "phase": "connected"|"connecting"|"reconnecting"|…,
+//!       "error": "", "twoStep": bool, "qr": "<picture of the address>" },
 //!     "ownServer": null (not looked yet) | { "installed": bool,
 //!       "is": "on"|"starting"|"off"|"failed"|"", "page": "", "answers": bool,
 //!       "setup": bool (it has no administrator yet) } }
@@ -54,6 +58,9 @@ struct State {
     checking: bool,
     /// A link the window opens in the browser.
     link: String,
+    /// The address its server has at Lunadesk (`ask_lunadesk`).
+    lunadesk: Option<Value>,
+    lunadesk_at: Option<Instant>,
     /// The server on this computer (`ask_own_server`).
     own_server: Option<Value>,
     seen: bool,
@@ -106,6 +113,7 @@ impl State {
             })),
             "checking": self.checking,
             "link": self.link,
+            "lunadesk": self.lunadesk,
             "ownServer": self.own_server,
         })
     }
@@ -134,6 +142,7 @@ pub fn seen(on: bool) {
             s.seen = on;
             s.status_at = None;
             s.own_server_at = None;
+            s.lunadesk_at = None;
             s.code_needed = false;
             s.say("", "", false);
         }
@@ -167,6 +176,60 @@ pub fn tick() {
     if with(|s| s.seen && due(&mut s.own_server_at, STATUS_EVERY)) {
         crate::home_bridge::spawn(ask_own_server());
     }
+    // (Its state is known a moment after the page opened.)
+    if with(|s| s.seen && s.status.is_some() && due(&mut s.lunadesk_at, STATUS_EVERY)) {
+        crate::home_bridge::spawn(ask_lunadesk());
+    }
+}
+
+/// Whether the server the person is signed in to (`base_url`, with the
+/// computers `listed`) is the one this computer's agent is joined to. Its
+/// two addresses may differ: 127.0.0.1 here, the one at Lunadesk there.
+fn same_server(status: &Value, base_url: &str, listed: &[String]) -> bool {
+    if status["joined"] != json!(true) {
+        return false;
+    }
+    let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin()).filter(|o| o.is_tuple());
+    let own = status["host_id"].as_str().unwrap_or("");
+    (!own.is_empty() && listed.iter().any(|id| id == own))
+        || origin(status["server"].as_str().unwrap_or("")).is_some_and(|o| Some(o) == origin(base_url))
+}
+
+/// What the server says of its link to Lunadesk (server/src/lunadesk.rs
+/// `status_json`), as the page shows it; None when there is none.
+fn lunadesk_shown(said: &Value) -> Option<Value> {
+    let address = said["url"].as_str().filter(|u| u.starts_with("https://"))?;
+    if said["linked"] != json!(true) {
+        return None;
+    }
+    let text = |key: &str| said[key].as_str().unwrap_or("");
+    Some(json!({
+        "address": address, "name": text("name"), "phase": text("phase"), "error": text("error"),
+        "twoStep": said["require_mfa"] != json!(false), "qr": crate::account::qr_png_data_url(address).unwrap_or_default(),
+    }))
+}
+
+async fn ask_lunadesk() {
+    let status = with(|s| s.status.clone()).unwrap_or_default();
+    let shown = match crate::home_bridge::signed_in_as() {
+        // Only an administrator is told.
+        Some(account) if account.role == "admin" && same_server(&status, &account.base_url, &crate::home_bridge::listed_ids()) => {
+            match account.request(reqwest::Method::GET, "/api/admin/server/lunadesk", None).await {
+                Ok((200, said)) => lunadesk_shown(&said),
+                // An older server.
+                Ok(_) => None,
+                // Not reached just now: what was known stays.
+                Err(_) => return,
+            }
+        }
+        _ => None,
+    };
+    with(|s| {
+        if s.lunadesk != shown {
+            s.lunadesk = shown;
+            s.version += 1;
+        }
+    });
 }
 
 /// Whether the server's page answers on this computer, and whether it waits
@@ -230,6 +293,11 @@ fn filled(mut status: Value, info: Option<&approval_channel::AgentInfo>) -> Valu
     }
     if status["server"].as_str().unwrap_or("").is_empty() && status["joined"] == json!(true) {
         status["server"] = json!(info.web_url);
+    }
+    if status["host_id"].is_null() {
+        if let Some(id) = &info.host_id {
+            status["host_id"] = json!(id);
+        }
     }
     status
 }
@@ -468,6 +536,24 @@ mod tests {
         for (action, value) in [("unblock", "--help"), ("unblock", "48291306725"), ("forget", "ABC"), ("password", " "), ("password", "a\nb"), ("off", ""), ("", "")] {
             assert!(id_args(action, value).is_none(), "{action} {value:?}");
         }
+    }
+
+    #[test]
+    fn the_servers_address_at_lunadesk() {
+        let said = json!({ "linked": true, "url": "https://a-b-1.lunadesk.link", "name": "a-b-1", "phase": "connected", "error": null, "require_mfa": true });
+        let shown = lunadesk_shown(&said).unwrap();
+        assert_eq!((&shown["address"], &shown["phase"], &shown["twoStep"], &shown["error"]), (&said["url"], &json!("connected"), &json!(true), &json!("")));
+        assert!(shown["qr"].as_str().unwrap().starts_with("data:image/png"));
+        assert_eq!(lunadesk_shown(&json!({ "linked": false, "url": null, "phase": "unlinked" })), None);
+        assert_eq!(lunadesk_shown(&json!({ "linked": true, "url": "javascript:1", "phase": "connected" })), None);
+
+        let here = json!({ "joined": true, "server": "http://127.0.0.1:8090/", "host_id": "H1" });
+        let listed = |id: &str| vec![id.to_string()];
+        assert!(same_server(&here, "https://a-b-1.lunadesk.link", &listed("H1")));
+        assert!(same_server(&here, "http://127.0.0.1:8090", &[]));
+        assert!(!same_server(&here, "https://a-b-1.lunadesk.link", &listed("H2")), "another server's address is not this one's");
+        assert!(!same_server(&json!({ "joined": false, "server": null, "host_id": "H1" }), "https://x", &listed("H1")));
+        assert!(!same_server(&json!({ "joined": true, "host_id": "" }), "", &listed("")));
     }
 
     #[test]

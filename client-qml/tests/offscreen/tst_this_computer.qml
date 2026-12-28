@@ -55,6 +55,31 @@ Item {
             p.clicked();
         }
 
+        function test_the_servers_address_at_lunadesk() {
+            verify(!part("hereLunadesk").visible, "not linked, or not for this person");
+            var luna = { address: "https://noble-orchid-1234.lunadesk.link", name: "noble-orchid-1234", phase: "connected", error: "", twoStep: true,
+                qr: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" };
+            home.putMachine({ server: "http://127.0.0.1:8090/", lunadesk: luna });
+            verify(part("hereLunadesk").visible);
+            compare(part("hereLunadeskAddress").text, "noble-orchid-1234.lunadesk.link");
+            compare(part("hereLunadeskState").text, "Connected to Lunadesk");
+            tryCompare(part("hereLunadeskQr"), "status", Image.Ready);
+            press("hereLunadeskOpen");
+            compare(links, [luna.address]);
+            press("hereLunadeskCopy");
+            compare(part("hereLunadeskCopy").text, "Copied");
+            frame.width = 1070;
+            shot("lunadesk");
+            I18n.lang = "vi"; frame.width = 420;
+            shot("lunadesk-vi-narrow");
+            I18n.lang = "en"; frame.width = 888;
+            home.putMachine({ lunadesk: Object.assign({}, luna, { phase: "reconnecting", twoStep: false }) });
+            compare(part("hereLunadeskState").text, "Connecting to Lunadesk…");
+            verify(part("hereLunadeskTwoStep").text.indexOf("password alone") > 0);
+            home.putMachine({ joined: false, connected: false });
+            verify(!part("hereLunadesk").visible);
+        }
+
         function test_two_columns_where_there_is_room() {
             home.putMachine({ ownServer: { installed: true, is: "on", page: "http://127.0.0.1:3000/", answers: true, setup: false } });
             verify(!part("hereColumns").two, "one under the other in a small window");

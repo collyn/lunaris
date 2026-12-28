@@ -74,6 +74,14 @@ QtObject {
     function setStream(id, values) { note(["setStream", id, values]); }
     function putComputer(part) { var c = JSON.parse(JSON.stringify(st.computer || {})); for (var k in part) c[k] = part[k]; put({ computer: c }); }
     function hostOpen(id) { note(["hostOpen", id]); put({ computer: { id: id, busy: true, loadError: "", error: "", notice: "", values: null, password: null } }); }
+    property var appsNow: ({ id: "", busy: false, error: "", loaded: false, supported: false, apps: [], windows: [], setup: null, saved: 0 })
+    property int appsVersion: 0
+    function putApps(part) { var a = JSON.parse(JSON.stringify(appsNow)); for (var k in part) a[k] = part[k]; appsNow = a; appsVersion++; put({ apps: { id: a.id, version: appsVersion } }); }
+    function appsState() { return JSON.stringify(appsNow); }
+    function appsOpen(id) { note(["appsOpen", id]); putApps({ id: id, busy: id !== "", error: "", loaded: false, supported: false, apps: [], windows: [], setup: null }); }
+    function appsLoad() { note(["appsLoad"]); }
+    function appsSetup(list) { note(["appsSetup", list]); }
+    function openApp(id, what) { note(["openApp", id, what]); return true; }
     function hostClose() { note(["hostClose"]); put({ computer: { id: "", busy: false, loadError: "", error: "", notice: "", values: null, password: null } }); }
     function hostLoad() { note(["hostLoad"]); }
     function hostSave(changes) { note(["hostSave", changes]); }

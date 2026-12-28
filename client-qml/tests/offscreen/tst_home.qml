@@ -173,6 +173,68 @@ Item {
             return null;
         }
 
+function test_applications_of_a_computer() {
+            choose("a", "hostMenuApps");
+            var dialog = findChild(view, "hostApps");
+            tryVerify(function () { return dialog.opened; });
+            compare(home.calls[home.calls.length - 1], ["appsOpen", "a"]);
+            verify(over("appsWaiting").visible);
+            home.putApps({ busy: false, error: "Could not list the applications" });
+            verify(over("appsError").visible);
+            mouseClick(over("appsRetry"));
+            compare(home.calls[home.calls.length - 1], ["appsLoad"]);
+            home.putApps({ error: "", loaded: true, supported: true, apps: [{ id: 3, name: "Paint", icon: "" }, { id: 5, name: "Visual Studio Code", icon: "" }],
+                windows: [{ id: "window:12", title: "notes.txt - Notepad", name: "Notepad", icon: "" }] });
+            wait(50);
+            shotAll("apps");
+            verify(over("window:12").visible);
+
+            home.put({ role: "admin" });
+            wait(100);
+            // An administrator adds one of the programs there.
+            mouseClick(over("appsAdd"));
+            compare(home.calls[home.calls.length - 1], ["appsSetup", ""]);
+            var paint = { id: 3, name: "Paint", path: "C:\\paint.exe", args: [], process_names: [] };
+            home.putApps({ setup: { apps: [paint], suggestions: [{ name: "Paint", path: "c:\\Paint.exe", args: [] }, { name: "Notepad", path: "n.exe", running: true }, { name: "Calculator", path: "calc.exe" }] } });
+            wait(50);
+            verify(!findChild(dialog.contentItem, "add-Paint"), "already listed");
+            over("appsSearch").text = "calc";
+            wait(50);
+            verify(!findChild(dialog.contentItem, "add-Notepad"));
+            shotAll("apps-add");
+            mouseClick(over("add-Calculator"));
+            var sent = home.calls[home.calls.length - 1];
+            compare(sent[0], "appsSetup");
+            compare(JSON.parse(sent[1])[1], { id: 0, name: "Calculator", path: "calc.exe", args: [], working_dir: null, process_names: [] });
+            home.putApps({ saved: 1, setup: { apps: [paint, { id: 6, name: "Calculator", path: "calc.exe", args: ["-a", "b c"], process_names: [] }], suggestions: [] } });
+            compare(over("appsTitle").text, "Applications");
+
+            // One of them is changed, one removed.
+            mouseClick(over("appsManage"));
+            wait(50);
+            mouseClick(over("appEdit-6"));
+            compare(over("appArgs").text, "-a \"b c\"");
+            over("appName").text = "";
+            verify(!over("appKeep").enabled);
+            over("appName").text = "Sums";
+            shotAll("apps-edit");
+            mouseClick(over("appKeep"));
+            var list = JSON.parse(home.calls[home.calls.length - 1][1]);
+            compare([list.length, list[1].id, list[1].name, list[1].args], [2, 6, "Sums", ["-a", "b c"]]);
+            home.putApps({ saved: 2 });
+            compare(over("appsTitle").text, "Manage applications");
+            mouseClick(over("appRemove-3"));
+            list = JSON.parse(home.calls[home.calls.length - 1][1]);
+            compare(list.map(function (a) { return a.id; }), [6]);
+
+            wait(50);
+            mouseClick(over("appsBack"));
+            wait(50);
+            mouseClick(over("app-3"));
+            verify(home.calls.some(function (c) { return c[0] === "openApp" && c[1] === "a" && c[2] === "3"; }));
+            tryVerify(function () { return !dialog.visible; });
+        }
+
         function test_stream_settings_of_a_computer() {
             var dialog = openStream("a");
             compare(over("hostStreamName").text, "Office PC");
