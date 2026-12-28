@@ -51,12 +51,13 @@ see `assets/cursors/README.md`.
 The web and desktop clients show the logo of the program a computer of
 another type runs, beside that type's name ("Add computer", the ways to
 connect on a computer's card), only to say which kind of computer is meant.
-The files are copied unchanged from those programs' sources:
+The SVG files are copied unchanged from those programs' sources; the
+app's PNG files are pictures of the same shapes in one colour:
 
 | File | Origin | Licence |
 |------|--------|---------|
-| `web/src/assets/logos/rustdesk.svg`, `client-qml/qml/logos/rustdesk.svg` | RustDesk (https://github.com/rustdesk/rustdesk), `res/logo.svg`, Copyright (c) Purslane Tech Pte. Ltd. and contributors | AGPL-3.0 |
-| `web/src/assets/logos/sunshine.svg`, `client-qml/qml/logos/sunshine.svg` | Sunshine (https://github.com/LizardByte/Sunshine), `sunshine.svg`, Copyright (c) LizardByte and contributors | GPL-3.0 |
+| `web/src/assets/logos/rustdesk.svg`, `client-qml/qml/logos/rustdesk-light.png`, `rustdesk-dark.png` | RustDesk (https://github.com/rustdesk/rustdesk), `res/logo.svg`, Copyright (c) Purslane Tech Pte. Ltd. and contributors | AGPL-3.0 |
+| `web/src/assets/logos/sunshine.svg`, `client-qml/qml/logos/sunshine-light.png`, `sunshine-dark.png` | Sunshine (https://github.com/LizardByte/Sunshine), `sunshine.svg`, Copyright (c) LizardByte and contributors | GPL-3.0 |
 
 "RustDesk" and "Sunshine" and their logos are trademarks of their respective
 owners. Lunaris is not affiliated with or endorsed by them; the names and

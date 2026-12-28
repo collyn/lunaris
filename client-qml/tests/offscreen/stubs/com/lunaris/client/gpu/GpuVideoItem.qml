@@ -4,4 +4,5 @@ import QtQuick
 Item {
     property bool cudaSupported: false
     property bool cudaActive: false
+    property int session: -1
 }

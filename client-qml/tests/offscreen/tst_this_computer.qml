@@ -8,7 +8,7 @@ import "../../qml"
 // out/.
 Item {
     id: root
-    width: 900
+    width: 1070
     height: 1180
 
     readonly property string outDir: String(Qt.resolvedUrl("out")).replace(/^file:\/\//, "")
@@ -55,6 +55,23 @@ Item {
             p.clicked();
         }
 
+        function test_two_columns_where_there_is_room() {
+            home.putMachine({ ownServer: { installed: true, is: "on", page: "http://127.0.0.1:3000/", answers: true, setup: false } });
+            verify(!part("hereColumns").two, "one under the other in a small window");
+            var id = part("hereId"), server = part("hereServer");
+            verify(server.mapToItem(page, 0, 0).y > id.mapToItem(page, 0, 0).y);
+            frame.width = 1070;
+            tryVerify(function () { return part("hereColumns").two; });
+            wait(50);
+            compare(server.mapToItem(page, 0, 0).y, part("herePeople").mapToItem(page, 0, 0).y);
+            compare(server.width, id.width);
+            verify(server.mapToItem(page, 0, 0).x > id.mapToItem(page, 0, 0).x + id.width);
+            verify(part("hereNewPassword").mapToItem(id, part("hereNewPassword").width, 0).x <= id.width, "nothing sticks out");
+            shot("two");
+            I18n.lang = "vi";
+            shot("two-vi");
+        }
+
         function test_who_is_connected() {
             verify(part("hereNobody").visible);
             home.putMachine({ people: [{ id: "x1", name: "alice", since: Date.now() / 1000 - 300, viewerId: "" }, { id: "x2", name: "", since: Date.now() / 1000, viewerId: "111 222 333 444" }] });
@@ -65,6 +82,43 @@ Item {
             // An agent from before the app could ask: nothing is claimed.
             home.putMachine({ people: null });
             verify(!part("herePeople").visible);
+        }
+
+        function test_the_server_on_this_computer() {
+            // Not looked yet: nothing is said about it.
+            verify(!part("hereOwnServer").visible);
+            home.putMachine({ ownServer: { installed: false, is: "", page: "", answers: false, setup: false } });
+            verify(part("hereOwnServer").visible && !part("hereServerSwitch").visible);
+            press("hereServerGet");
+            compare(links, ["https://lunadesk.net/lunaris/download"]);
+            home.putMachine({ ownServer: { installed: true, is: "off", page: "http://localhost:8090/", answers: false, setup: false } });
+            verify(!part("hereServerSwitch").checked && !part("hereServerPage").visible && !part("hereServerGet").visible);
+            press("hereServerSwitch");
+            compare(home.calls, [["machineServer", true]]);
+            home.putMachine({ busy: "serverOn" });
+            verify(!part("hereServerSwitch").enabled);
+            compare(part("hereServerState").text, "Turning the server on…");
+            home.putMachine({ busy: "", ownServer: { installed: true, is: "on", page: "http://localhost:8090/", answers: true, setup: true } });
+            press("hereServerSetup");
+            compare(links[1], "http://localhost:8090/");
+            home.putMachine({ ownServer: { installed: true, is: "on", page: "http://localhost:8090/", answers: true, setup: false } });
+            shot("server");
+            press("hereServerPage");
+            compare(links.length, 3);
+            // Turning it off asks first.
+            home.calls = [];
+            press("hereServerSwitch");
+            compare(home.calls, []);
+            tryCompare(findChild(page, "hereQuestion"), "opened", true);
+            findChild(page, "hereQuestion").work();
+            compare(home.calls, [["machineServer", false]]);
+            findChild(page, "hereQuestion").close();
+            home.putMachine({ about: "ownServer", bad: true, said: "This needs an administrator, and the question was not accepted." });
+            verify(part("hereOwnServerSaid").visible);
+            I18n.lang = "vi";
+            var said = [part("hereServerState").text, "Server on this computer", "Turn off the server?", "The server did not start.", "The server did not stop.", "Get the server"];
+            for (var i = 1; i < said.length; i++) verify(I18n.t(said[i]) !== said[i], said[i]);
+            verify(said[0].indexOf("On") !== 0);
         }
 
         function test_who_may_connect_by_id() {

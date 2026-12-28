@@ -300,7 +300,8 @@ impl PressedKeys {
     }
 }
 
-static PRESSED_KEYS: std::sync::Mutex<PressedKeys> = std::sync::Mutex::new(PressedKeys { down: Vec::new() });
+static PRESSED_KEYS: crate::per_session::PerSession<std::sync::Mutex<PressedKeys>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(PressedKeys { down: Vec::new() }));
 
 /// The modifier bits of a key packet from Qt's modifiers
 /// (ShiftModifier 0x02000000, ControlModifier 0x04000000, AltModifier
@@ -367,7 +368,8 @@ pub fn forget_pressed_keys() {
 }
 
 pub fn get_client_timestamp() -> u32 {
-    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static SEQ: crate::per_session::PerSession<std::sync::atomic::AtomicU32> =
+        crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU32::new(0));
     SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
@@ -387,7 +389,8 @@ pub fn set_mouse_speed(percent: i32) {
 /// shown 1:1 on a Retina screen: scaled by the window's size, the host's
 /// pointer went less far than the one drawn over the picture, and clicks
 /// landed away from it (2026-12-15). 0 = not known (the window's size).
-static PICTURE_AREA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PICTURE_AREA: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 pub fn set_picture_area(width: f64, height: f64) {
     let unit = |v: f64| if v.is_finite() && v >= 1.0 { (v * 16.0).round().min(u32::MAX as f64) as u64 } else { 0 };
@@ -404,7 +407,8 @@ pub fn set_picture_area(width: f64, height: f64) {
 /// a window that is resized): scaled by the size asked for, a locked
 /// pointer's moves went that much too far or too short on the host, and the
 /// drawn pointer and the host's drifted apart.
-static STREAM_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STREAM_SIZE: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 pub fn set_stream_size(size: Option<(u32, u32)>) {
     let packed = size.map_or(0, |(w, h)| ((w as u64) << 32) | h as u64);
@@ -529,7 +533,8 @@ impl RelativeScaler {
     }
 }
 
-static RELATIVE_SCALER: std::sync::Mutex<RelativeScaler> = std::sync::Mutex::new(RelativeScaler::new());
+static RELATIVE_SCALER: crate::per_session::PerSession<std::sync::Mutex<RelativeScaler>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(RelativeScaler::new()));
 
 /// Mouse packet type 5: the remote computer's game mouse on or off (the
 /// web client's src/gameMouse.ts sends the same). On the relative channel,
@@ -553,7 +558,8 @@ pub fn handle_mouse_click(button: i32, is_down: bool, senders: &InputSenders) {
 }
 
 /// Wheel deltas not yet sent, in Qt angle units (120 = one notch).
-static WHEEL_REMAINDER: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0));
+static WHEEL_REMAINDER: crate::per_session::PerSession<std::sync::Mutex<(i32, i32)>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new((0, 0)));
 
 /// Turns accumulated Qt wheel deltas into whole notches. Touchpads (two-finger
 /// scrolling) report many small deltas (a few units each); dividing each one by

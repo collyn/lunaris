@@ -4,4 +4,5 @@ import QtQuick
 Item {
     property bool surfaceSupported: false
     property bool surfaceActive: false
+    property int session: -1
 }

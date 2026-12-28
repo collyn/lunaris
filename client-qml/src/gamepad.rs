@@ -78,7 +78,8 @@ fn parse_rumble(data: &[u8]) -> Option<Cmd> {
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
-static CHANNEL: Mutex<Option<(Arc<dyn DataChannel>, tokio::runtime::Handle)>> = Mutex::new(None);
+static CHANNEL: crate::per_session::PerSession<Mutex<Option<(Arc<dyn DataChannel>, tokio::runtime::Handle)>>> =
+    crate::per_session::PerSession::new(|| Mutex::new(None));
 static CMDS: OnceLock<Mutex<std_mpsc::Sender<Cmd>>> = OnceLock::new();
 static UNAVAILABLE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -123,6 +124,15 @@ pub fn pads_json() -> String {
     json!({ "error": UNAVAILABLE.lock().unwrap().clone().unwrap_or_default(), "pads": pads }).to_string()
 }
 
+/// The controllers go to the session in front only: the computer of
+/// `session` is told they are gone (nothing stays pressed there).
+pub fn let_go(session: usize) {
+    let _session = crate::per_session::enter(session);
+    for slot in 0..MAX_PADS {
+        send(Bytes::from(vec![1u8, slot as u8]));
+    }
+}
+
 /// The agent opened its `gamepad` channel (in the session's runtime).
 pub fn attach(channel: Arc<dyn DataChannel>) {
     start();
@@ -133,6 +143,9 @@ pub fn attach(channel: Arc<dyn DataChannel>) {
             while let Some(event) = reader.poll().await {
                 let DataChannelEvent::OnMessage(msg) = event else { continue };
                 if !msg.is_string {
+                    if !crate::per_session::in_front() {
+                        continue;
+                    }
                     if let (Some(cmd), Some(tx)) = (parse_rumble(&msg.data), CMDS.get()) {
                         let _ = tx.lock().unwrap().send(cmd);
                     }
@@ -266,8 +279,18 @@ fn run(cmds: std_mpsc::Receiver<Cmd>) {
     // The games' rumble playing per slot: effect, (strong, weak), last heard.
     let mut rumbles: [Option<(gilrs::ff::Effect, (u16, u16), Instant)>; MAX_PADS] = Default::default();
     let mut was_attached = false;
+    let mut was_front = crate::per_session::front();
 
     loop {
+        // This thread serves whichever session is in front.
+        let front = crate::per_session::front();
+        let _session = crate::per_session::enter(front);
+        if front != was_front {
+            let_go(was_front);
+            was_front = front;
+            was_attached = false;
+            rumbles = Default::default();
+        }
         // Wait for input (or a short timeout to repeat states).
         let _ = gilrs.next_event_blocking(Some(Duration::from_millis(20)));
         while gilrs.next_event().is_some() {}

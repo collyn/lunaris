@@ -4,4 +4,5 @@ import QtQuick
 Item {
     property bool dmabufSupported: false
     property bool dmabufActive: false
+    property int session: -1
 }

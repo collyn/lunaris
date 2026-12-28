@@ -1,4 +1,5 @@
 #include "video_helper.h"
+#include "session_state.h"
 #include <QDateTime>
 #include <QtMultimedia/QVideoSink>
 #include <QtMultimedia/QVideoFrame>
@@ -31,26 +32,29 @@
 #endif
 
 // Untagged streams: BT.709 studio range, as decoders assume for HD video.
-static std::atomic<bool> g_colorBt709{true};
-static std::atomic<bool> g_colorFullRange{false};
+// Of each session: the decoder's thread sets them, the video item reads them.
+struct SessionColor {
+    std::atomic<bool> bt709{true};
+    std::atomic<bool> fullRange{false};
+    // Default request: Rec. 709, limited (DEFAULT_ENCODER_CSC_MODE of lunaris-media).
+    std::atomic<int> requestedCscMode{2};
+};
+static PerSession<SessionColor> color;
 
 void set_video_color(bool bt709, bool full_range) {
-    g_colorBt709.store(bt709);
-    g_colorFullRange.store(full_range);
+    color->bt709.store(bt709);
+    color->fullRange.store(full_range);
 }
 
-// Default request: Rec. 709, limited (DEFAULT_ENCODER_CSC_MODE of lunaris-media).
-static std::atomic<int> g_requestedCscMode{2};
+void set_requested_csc_mode(int mode) { color->requestedCscMode.store(mode); }
+int requested_csc_mode() { return color->requestedCscMode.load(); }
 
-void set_requested_csc_mode(int mode) { g_requestedCscMode.store(mode); }
-int requested_csc_mode() { return g_requestedCscMode.load(); }
-
-bool video_color_bt709() { return g_colorBt709.load(); }
-bool video_color_full_range() { return g_colorFullRange.load(); }
+bool video_color_bt709() { return color->bt709.load(); }
+bool video_color_full_range() { return color->fullRange.load(); }
 
 YuvCoefficients video_yuv_coefficients() {
     YuvCoefficients c{};
-    if (g_colorFullRange.load()) {
+    if (color->fullRange.load()) {
         c.y_offset = 0.0f;
         c.y_scale = 1.0f;
         c.c_scale = 1.0f;
@@ -59,7 +63,7 @@ YuvCoefficients video_yuv_coefficients() {
         c.y_scale = 255.0f / 219.0f;
         c.c_scale = 255.0f / 224.0f;
     }
-    if (g_colorBt709.load()) {
+    if (color->bt709.load()) {
         c.rv = 1.5748f; c.gu = 0.187324f; c.gv = 0.468124f; c.bu = 1.8556f;
     } else {
         c.rv = 1.402f; c.gu = 0.344136f; c.gv = 0.714136f; c.bu = 1.772f;
@@ -174,7 +178,8 @@ void warp_cursor_helper(int x, int y) {
     QCursor::setPos(x, y);
 }
 
-double window_screen_refresh_rate() {
+// The screen the app's window is on (the primary one before there is one).
+static QScreen *window_screen() {
     QScreen *screen = nullptr;
     if (QWindow *window = QGuiApplication::focusWindow()) {
         screen = window->screen();
@@ -187,8 +192,22 @@ double window_screen_refresh_rate() {
             }
         }
     }
-    if (!screen) screen = QGuiApplication::primaryScreen();
+    return screen ? screen : QGuiApplication::primaryScreen();
+}
+
+double window_screen_refresh_rate() {
+    QScreen *screen = window_screen();
     return screen ? screen->refreshRate() : 0.0;
+}
+
+int window_screen_width() {
+    QScreen *screen = window_screen();
+    return screen ? qRound(screen->geometry().width() * screen->devicePixelRatio()) : 0;
+}
+
+int window_screen_height() {
+    QScreen *screen = window_screen();
+    return screen ? qRound(screen->geometry().height() * screen->devicePixelRatio()) : 0;
 }
 
 // set_keyboard_grab_helper: keyboard_grab.cpp.

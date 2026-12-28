@@ -3,6 +3,7 @@
 
 #include "video_helper.h"
 #include "iosurface_video_item.h"
+#include "session_state.h"
 #include "vaapi_dmabuf_video_item.h" // lunaris_release_video_frame
 
 #include <QOpenGLContext>
@@ -42,23 +43,35 @@ struct PendingSurfaceFrame {
     uint64_t owner = 0;
 };
 
-QMutex g_frameMutex;
-// The pacing of the DMA-BUF item (vaapi_dmabuf_video_item.cpp): a short
-// queue, emptied to one picture per display refresh.
-std::deque<PendingSurfaceFrame> g_pacingQueue;
-std::deque<int> g_pacingQueueHistory;
-uint64_t g_displayedOwner = 0; // the frame on screen (render thread only)
-uint64_t g_streamGeneration = 0;
-int g_streamFps = 0;
-int g_streamFpsCount = 0;
-std::chrono::steady_clock::time_point g_streamFpsSince = std::chrono::steady_clock::now();
 constexpr size_t MAX_PACING_QUEUE = 8;
 const bool g_statsEnabled = qEnvironmentVariableIsSet("LUNARIS_CLIENT_STATS");
-std::atomic_int g_statDelivered{0}, g_statShown{0}, g_statReplaced{0};
-std::chrono::steady_clock::time_point g_statSince = std::chrono::steady_clock::now();
-std::atomic_bool g_formatLogged{false};
 QOpenGLFunctions *g_gl = nullptr;
 
+#endif
+
+struct SessionState {
+#if defined(Q_OS_MACOS)
+    QMutex frameMutex;
+    // The pacing of the DMA-BUF item (vaapi_dmabuf_video_item.cpp): a short
+    // queue, emptied to one picture per display refresh.
+    std::deque<PendingSurfaceFrame> pacingQueue;
+    std::deque<int> pacingQueueHistory;
+    uint64_t displayedOwner = 0; // the frame on screen (render thread only)
+    uint64_t streamGeneration = 0;
+    int streamFps = 0;
+    int streamFpsCount = 0;
+    std::chrono::steady_clock::time_point streamFpsSince = std::chrono::steady_clock::now();
+    std::atomic_int statDelivered{0}, statShown{0}, statReplaced{0};
+    std::chrono::steady_clock::time_point statSince = std::chrono::steady_clock::now();
+    std::atomic_bool formatLogged{false};
+#endif
+    std::atomic<IOSurfaceVideoItem *> activeItem{nullptr};
+    std::atomic_bool renderFailed{false};
+    std::atomic_bool streamActive{false};
+};
+PerSession<SessionState> st;
+
+#if defined(Q_OS_MACOS)
 void releaseOwner(uint64_t &owner) {
     if (owner) {
         lunaris_release_video_frame(owner);
@@ -67,25 +80,22 @@ void releaseOwner(uint64_t &owner) {
 }
 
 void clearPacingQueueLocked() {
-    for (PendingSurfaceFrame &frame : g_pacingQueue) releaseOwner(frame.owner);
-    g_pacingQueue.clear();
-    g_pacingQueueHistory.clear();
+    for (PendingSurfaceFrame &frame : st->pacingQueue) releaseOwner(frame.owner);
+    st->pacingQueue.clear();
+    st->pacingQueueHistory.clear();
 }
 #endif
 
-std::atomic<IOSurfaceVideoItem *> g_activeItem{nullptr};
-std::atomic_bool g_renderFailed{false};
-std::atomic_bool g_streamActive{false};
 
 #if defined(Q_OS_MACOS)
 void markFailed(const char *reason) {
-    g_renderFailed.store(true, std::memory_order_release);
+    st->renderFailed.store(true, std::memory_order_release);
     std::cerr << "Lunaris: IOSurface renderer disabled: " << reason << std::endl;
     {
-        QMutexLocker locker(&g_frameMutex);
+        QMutexLocker locker(&st->frameMutex);
         clearPacingQueueLocked();
     }
-    if (IOSurfaceVideoItem *item = g_activeItem.load()) {
+    if (IOSurfaceVideoItem *item = st->activeItem.load()) {
         QMetaObject::invokeMethod(item, "setSurfaceActive", Qt::QueuedConnection, Q_ARG(bool, false));
     }
 }
@@ -93,13 +103,13 @@ void markFailed(const char *reason) {
 } // namespace
 
 IOSurfaceVideoItem::IOSurfaceVideoItem(QQuickItem *parent) : QQuickItem(parent) {
-    g_activeItem = this;
     setFlag(ItemHasContents, true);
     connect(this, &QQuickItem::windowChanged, this, &IOSurfaceVideoItem::handleWindowChanged);
 }
 
 IOSurfaceVideoItem::~IOSurfaceVideoItem() {
-    g_activeItem = nullptr;
+    SessionScope scope(m_session);
+    if (st->activeItem == this) st->activeItem = nullptr;
     QMutexLocker locker(&m_mutex);
     cleanupGlResources();
 }
@@ -125,6 +135,20 @@ void IOSurfaceVideoItem::setSurfaceActive(bool active) {
     update();
 }
 
+void IOSurfaceVideoItem::setSession(int session) {
+    if (m_session == session) return;
+    if (m_session >= 0) {
+        SessionScope before(m_session);
+        if (st->activeItem == this) st->activeItem = nullptr;
+    }
+    m_session = session;
+    {
+        SessionScope scope(m_session);
+        st->activeItem = this;
+    }
+    emit sessionChanged();
+}
+
 void IOSurfaceVideoItem::registerTypes() {
     qmlRegisterType<IOSurfaceVideoItem>("com.lunaris.client.gpu", 1, 0, "IOSurfaceVideoItem");
 }
@@ -139,6 +163,7 @@ void IOSurfaceVideoItem::handleWindowChanged(QQuickWindow *win) {
 }
 
 void IOSurfaceVideoItem::handleSceneGraphInvalidated() {
+    SessionScope scope(m_session);
     QMutexLocker locker(&m_mutex);
     cleanupGlResources();
 #if defined(Q_OS_MACOS)
@@ -293,7 +318,7 @@ void IOSurfaceVideoItem::cleanupGlResources() {
     delete m_vao;
     m_vao = nullptr;
     // The textures no longer show the frame: its surface goes back to the decoder.
-    releaseOwner(g_displayedOwner);
+    releaseOwner(st->displayedOwner);
 #endif
     m_yTexture = 0;
     m_uvTexture = 0;
@@ -311,34 +336,34 @@ bool IOSurfaceVideoItem::attachPendingFrame(bool &moreQueued) {
     PendingSurfaceFrame frame;
     uint64_t generation = 0;
     {
-        QMutexLocker locker(&g_frameMutex);
+        QMutexLocker locker(&st->frameMutex);
         // A stream as fast as the display: keep a little slack when the
         // queue ran dry lately, else show the newest picture.
         size_t frameDropTarget = 1;
-        if (displayFps > 0 && g_streamFps >= displayFps) {
-            for (int queueHistoryEntry : g_pacingQueueHistory) {
+        if (displayFps > 0 && st->streamFps >= displayFps) {
+            for (int queueHistoryEntry : st->pacingQueueHistory) {
                 if (queueHistoryEntry <= 1) {
                     frameDropTarget = 3;
                     break;
                 }
             }
-            if (static_cast<int>(g_pacingQueueHistory.size()) >= displayFps / 2) {
-                g_pacingQueueHistory.pop_front();
+            if (static_cast<int>(st->pacingQueueHistory.size()) >= displayFps / 2) {
+                st->pacingQueueHistory.pop_front();
             }
-            g_pacingQueueHistory.push_back(static_cast<int>(g_pacingQueue.size()));
+            st->pacingQueueHistory.push_back(static_cast<int>(st->pacingQueue.size()));
         }
-        while (g_pacingQueue.size() > frameDropTarget) {
-            releaseOwner(g_pacingQueue.front().owner);
-            g_pacingQueue.pop_front();
-            g_statReplaced++;
+        while (st->pacingQueue.size() > frameDropTarget) {
+            releaseOwner(st->pacingQueue.front().owner);
+            st->pacingQueue.pop_front();
+            st->statReplaced++;
         }
-        if (g_pacingQueue.empty()) {
+        if (st->pacingQueue.empty()) {
             return m_haveFrame;
         }
-        frame = g_pacingQueue.front();
-        g_pacingQueue.pop_front();
-        moreQueued = !g_pacingQueue.empty();
-        generation = g_streamGeneration;
+        frame = st->pacingQueue.front();
+        st->pacingQueue.pop_front();
+        moreQueued = !st->pacingQueue.empty();
+        generation = st->streamGeneration;
     }
 
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(frame.pixelBuffer);
@@ -371,9 +396,9 @@ bool IOSurfaceVideoItem::attachPendingFrame(bool &moreQueued) {
     }
 
     // The textures show the new surface: the one before goes back to the decoder.
-    releaseOwner(g_displayedOwner);
-    g_displayedOwner = frame.owner;
-    g_statShown++;
+    releaseOwner(st->displayedOwner);
+    st->displayedOwner = frame.owner;
+    st->statShown++;
     m_yWidth = yWidth;
     m_yHeight = yHeight;
     m_uvWidth = uvWidth;
@@ -382,8 +407,8 @@ bool IOSurfaceVideoItem::attachPendingFrame(bool &moreQueued) {
 
     bool stopped;
     {
-        QMutexLocker locker(&g_frameMutex);
-        stopped = (generation != g_streamGeneration);
+        QMutexLocker locker(&st->frameMutex);
+        stopped = (generation != st->streamGeneration);
     }
     if (!stopped) {
         setSurfaceActive(true);
@@ -396,8 +421,9 @@ bool IOSurfaceVideoItem::attachPendingFrame(bool &moreQueued) {
 }
 
 void IOSurfaceVideoItem::renderNative() {
+    SessionScope scope(m_session);
 #if defined(Q_OS_MACOS)
-    if (!g_streamActive || g_renderFailed.load(std::memory_order_acquire) || !window()) {
+    if (!st->streamActive || st->renderFailed.load(std::memory_order_acquire) || !window() || !lunaris_session_in_front()) {
         return;
     }
     QMutexLocker itemLocker(&m_mutex);
@@ -469,7 +495,7 @@ void IOSurfaceVideoItem::renderNative() {
 
 extern "C" bool deliver_iosurface_frame(uint64_t pixel_buffer, uint64_t owner) {
 #if defined(Q_OS_MACOS)
-    if (g_renderFailed.load(std::memory_order_acquire) || !g_activeItem.load()) {
+    if (st->renderFailed.load(std::memory_order_acquire) || !st->activeItem.load()) {
         return false;
     }
     CVPixelBufferRef pixelBuffer = reinterpret_cast<CVPixelBufferRef>(static_cast<uintptr_t>(pixel_buffer));
@@ -482,7 +508,7 @@ extern "C" bool deliver_iosurface_frame(uint64_t pixel_buffer, uint64_t owner) {
     if ((format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
          && format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
         || !CVPixelBufferGetIOSurface(pixelBuffer)) {
-        if (!g_formatLogged.exchange(true)) {
+        if (!st->formatLogged.exchange(true)) {
             std::fprintf(stderr,
                          "Lunaris: VideoToolbox pictures go through the CPU: format '%c%c%c%c', IOSurface %s\n",
                          static_cast<char>(format >> 24), static_cast<char>(format >> 16),
@@ -492,34 +518,34 @@ extern "C" bool deliver_iosurface_frame(uint64_t pixel_buffer, uint64_t owner) {
         return false;
     }
 
-    QMutexLocker locker(&g_frameMutex);
+    QMutexLocker locker(&st->frameMutex);
     const auto now = std::chrono::steady_clock::now();
-    g_streamFpsCount++;
-    if (now - g_streamFpsSince >= std::chrono::seconds(1)) {
-        g_streamFps = qRound(g_streamFpsCount / std::chrono::duration<double>(now - g_streamFpsSince).count());
-        g_streamFpsCount = 0;
-        g_streamFpsSince = now;
+    st->streamFpsCount++;
+    if (now - st->streamFpsSince >= std::chrono::seconds(1)) {
+        st->streamFps = qRound(st->streamFpsCount / std::chrono::duration<double>(now - st->streamFpsSince).count());
+        st->streamFpsCount = 0;
+        st->streamFpsSince = now;
     }
     if (g_statsEnabled) {
-        g_statDelivered++;
-        if (now - g_statSince >= std::chrono::seconds(1)) {
-            std::cerr << "Present stats: delivered=" << g_statDelivered << " shown=" << g_statShown
-                      << " replaced_unshown=" << g_statReplaced << " queued=" << g_pacingQueue.size() << std::endl;
-            g_statDelivered = g_statShown = g_statReplaced = 0;
-            g_statSince = now;
+        st->statDelivered++;
+        if (now - st->statSince >= std::chrono::seconds(1)) {
+            std::cerr << "Present stats: delivered=" << st->statDelivered << " shown=" << st->statShown
+                      << " replaced_unshown=" << st->statReplaced << " queued=" << st->pacingQueue.size() << std::endl;
+            st->statDelivered = st->statShown = st->statReplaced = 0;
+            st->statSince = now;
         }
     }
-    while (g_pacingQueue.size() >= MAX_PACING_QUEUE) {
-        releaseOwner(g_pacingQueue.front().owner);
-        g_pacingQueue.pop_front();
-        g_statReplaced++;
+    while (st->pacingQueue.size() >= MAX_PACING_QUEUE) {
+        releaseOwner(st->pacingQueue.front().owner);
+        st->pacingQueue.pop_front();
+        st->statReplaced++;
     }
     PendingSurfaceFrame frame;
     frame.pixelBuffer = pixelBuffer;
     frame.owner = owner;
-    g_pacingQueue.push_back(frame);
-    g_streamActive = true;
-    if (IOSurfaceVideoItem *item = g_activeItem.load()) {
+    st->pacingQueue.push_back(frame);
+    st->streamActive = true;
+    if (IOSurfaceVideoItem *item = st->activeItem.load(); item && lunaris_session_in_front()) {
         QMetaObject::invokeMethod(item, [item]() { item->update(); }, Qt::QueuedConnection);
     }
     return true;
@@ -531,7 +557,7 @@ extern "C" bool deliver_iosurface_frame(uint64_t pixel_buffer, uint64_t owner) {
 }
 
 extern "C" bool iosurface_render_failed() {
-    return g_renderFailed.load(std::memory_order_acquire);
+    return st->renderFailed.load(std::memory_order_acquire);
 }
 
 extern "C" void set_iosurface_stream_active(bool active) {
@@ -539,11 +565,11 @@ extern "C" void set_iosurface_stream_active(bool active) {
     // On with the first delivered picture (deliver_iosurface_frame): a
     // stream shown through the CPU sets nothing up here.
     if (!active) {
-        g_streamActive = false;
-        QMutexLocker locker(&g_frameMutex);
+        st->streamActive = false;
+        QMutexLocker locker(&st->frameMutex);
         clearPacingQueueLocked();
-        g_streamGeneration++;
-        if (IOSurfaceVideoItem *item = g_activeItem.load()) {
+        st->streamGeneration++;
+        if (IOSurfaceVideoItem *item = st->activeItem.load()) {
             QMetaObject::invokeMethod(item, "setSurfaceActive", Qt::QueuedConnection, Q_ARG(bool, false));
         }
     }

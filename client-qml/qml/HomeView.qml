@@ -8,8 +8,9 @@ import QtQuick.Shapes
 // (web/src/App.tsx). `home` is the HomeBridge; its state is read again each
 // time it says `changed()`.
 //
-// Search (name, address or id), All computers / Favourites / Recent, and a
-// card for each computer: Connect, Files, Wake, a star. Arrow keys move
+// Search (name, address or id), All computers / Favourites / Recent, the
+// types of computer (Lunaris, by ID, RustDesk…), and a card, or a line of a
+// list, for each computer: Connect, Files, Wake, a star. Arrow keys move
 // between the cards, Enter connects, typing goes to the search box.
 FocusScope {
     id: view
@@ -20,6 +21,8 @@ FocusScope {
     // ---- What the bridge said last ----
     property string server: ""
     property string username: ""
+    /// Administrators change the computers' settings and names.
+    property bool admin: false
     property bool signedIn: false
     property var hosts: []
     property bool hostsLoading: false
@@ -60,6 +63,34 @@ FocusScope {
     /// "all" | "favourites" | "recent"
     property string show: "all"
     property alias query: search.text
+    /// "grid" (cards) | "list" (a line for each)
+    property string look: "grid"
+    readonly property bool lines: look === "list"
+    /// The type chosen ("lunaris", "id", "rustdesk"…), "" for all of them.
+    property string type: ""
+    /// The person chose another look or type.
+    signal looked()
+    /// The types there are now, in the web page's order (web/src/computerCards.ts).
+    readonly property var types: typesOf(hosts)
+    /// The one filtered by: the chosen one while a computer has it.
+    readonly property string activeType: types.some(function (t) { return t.id === type; }) ? type : ""
+    function typeOf(h) { return h.byId ? "id" : h.kind ? String(h.connector || h.kind).toLowerCase() : "lunaris"; }
+    function typesOf(all) {
+        var found = {};
+        for (var i = 0; i < all.length; i++) {
+            var id = typeOf(all[i]);
+            if (found[id]) found[id].count++;
+            else found[id] = { id: id, name: id === "lunaris" ? "Lunaris" : id === "id" ? "By ID" : String(all[i].kind), count: 1 };
+        }
+        var order = ["lunaris", "id", "rustdesk", "sunshine"];
+        function rank(t) { var r = order.indexOf(t.id); return r < 0 ? order.length : r; }
+        return Object.keys(found).map(function (k) { return found[k]; })
+            .sort(function (a, b) { return rank(a) - rank(b) || a.name.localeCompare(b.name); });
+    }
+    /// The types with a picture: the web page's logos (web/src/typeLogos.ts)
+    /// in one colour, at one size. Another type is shown by its name.
+    readonly property var pictured: ["lunaris", "id", "rustdesk", "sunshine", "rdp", "vnc", "ard"]
+    function pictureOf(id) { return pictured.indexOf(id) < 0 ? "" : "logos/" + id + (Theme.dark ? "-light.png" : "-dark.png"); }
     readonly property int favouriteCount: countOf(function (h) { return !!h.favourite; })
     readonly property int recentCount: countOf(function (h) { return h.lastUsed > 0; })
     /// How many cards are listed now (after the tab and the search).
@@ -74,6 +105,20 @@ FocusScope {
         return n;
     }
 
+    /// What the cards show of the computers besides their names:
+    /// { id: { picture, screens } } (home_bridge.rs `looks`).
+    property var looks: ({})
+    function look_() {
+        var l = null;
+        try { l = home && home.looks ? JSON.parse(home.looks()) : null; } catch (e) { l = null; }
+        if (JSON.stringify(l || {}) === JSON.stringify(looks)) return;
+        looks = l || {};
+        relist();
+    }
+    onVisibleChanged: if (visible) look_()
+    // A session keeps a picture now and then.
+    Timer { interval: 5000; repeat: true; running: view.visible && view.open.length > 0; onTriggered: view.look_() }
+
     /// Reads the bridge's state again.
     function reload() {
         var s = null;
@@ -82,12 +127,16 @@ FocusScope {
         server = String(s.server || "");
         username = String(s.username || "");
         signedIn = s.signedIn === true;
+        admin = signedIn && s.role === "admin";
+        hostSettings.st = s.computer || {};
         hostsLoading = !!s.hostsLoading;
         hostsError = String(s.hostsError || "");
         error = String(s.error || "");
         notice = String(s.notice || "");
         connecting = String(s.connecting || "");
+        var before = open.length;
         open = Array.isArray(s.open) ? s.open : [];
+        if (open.length !== before) look_();
         var known = ((s.id || {}).recent || []).map(function (c) {
             return { id: c.id, name: c.name || c.shown, addresses: c.name ? [c.shown] : [], lastUsed: c.lastUsed, byId: true };
         });
@@ -103,6 +152,7 @@ FocusScope {
             var h = hosts[i];
             if (show === "favourites" && !h.favourite) continue;
             if (show === "recent" && !(h.lastUsed > 0)) continue;
+            if (activeType !== "" && typeOf(h) !== activeType) continue;
             if (q !== "") {
                 // An ID is found with and without its spaces.
                 if (h.byId && /^[\d\s]+$/.test(q) && String(h.id).indexOf(q.replace(/\s/g, "")) >= 0) { out.push(h); continue; }
@@ -131,7 +181,10 @@ FocusScope {
             moreAddresses: Math.max(0, addresses.length - 1),
             favourite: !!h.favourite,
             canWake: !!h.canWake,
-            kind: h.byId ? I18n.t("By ID") : String(h.kind || ""),
+            kind: h.byId ? "By ID" : String(h.kind || ""),
+            typeId: typeOf(h),
+            picture: String((looks[h.id] || {}).picture || ""),
+            screens: (looks[h.id] || {}).screens || 0,
             via: String(h.via || ""),
             canFiles: h.canFiles !== false,
             opened: open.indexOf(String(h.id)) >= 0,
@@ -173,10 +226,11 @@ FocusScope {
     /// The server without its scheme: "https://host:8443/" reads "host:8443".
     function serverName(address) { return address.replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, ""); }
 
-    onHomeChanged: reload()
+    onHomeChanged: { look_(); reload(); }
     onShowChanged: relist()
+    onActiveTypeChanged: relist()
     onQueryChanged: relist()
-    Component.onCompleted: reload()
+    Component.onCompleted: { look_(); reload(); }
     Connections {
         target: view.home
         ignoreUnknownSignals: true
@@ -201,6 +255,100 @@ FocusScope {
 
     ListModel { id: cards }
 
+    // ---- What else can be done with a computer (as on the web page) ----
+    function streamSettings(id, name) { hostStream.ask(id, name); }
+    ThemedMenu {
+        id: hostMenu
+        property var of: ({})
+        readonly property bool online: of.status === "Online" || of.status === "Busy"
+        // The server only asks a Lunaris computer itself.
+        readonly property bool own: !of.kind && String(of.id || "").indexOf("/") < 0
+        component Entry: MenuItem { height: visible ? implicitHeight : 0 }
+        Entry { objectName: "hostMenuWeb"; text: I18n.t("Open in the browser"); enabled: hostMenu.online; onTriggered: view.openLink(view.webLink(hostMenu.of.id)) }
+        Entry { objectName: "hostMenuFiles"; visible: hostMenu.of.canFiles !== false; text: I18n.t("Send and receive files"); enabled: hostMenu.online && view.connecting === ""; onTriggered: if (view.home.openFiles(hostMenu.of.id)) view.filesOpened(hostMenu.of.id) }
+        Entry { objectName: "hostMenuStar"; visible: view.lines && view.compact; text: hostMenu.of.favourite ? I18n.t("Remove from favourites") : I18n.t("Add to favourites"); onTriggered: view.home.setFavourite(hostMenu.of.id, !hostMenu.of.favourite) }
+        Entry { objectName: "hostMenuStream"; text: I18n.t("Stream settings…"); onTriggered: view.streamSettings(hostMenu.of.id, hostMenu.of.name) }
+        Entry { objectName: "hostMenuSettings"; visible: view.admin && hostMenu.own; text: I18n.t("Computer settings…"); onTriggered: hostSettings.ask(hostMenu.of.id, hostMenu.of.name) }
+        Entry { objectName: "hostMenuRename"; visible: view.admin && hostMenu.own; text: I18n.t("Rename…"); onTriggered: { renamed.text = hostMenu.of.name; renamer.of = hostMenu.of.id; renamer.open(); renamed.input.forceActiveFocus(); renamed.input.selectAll(); } }
+    }
+    function openMenu(id, item) {
+        for (var i = 0; i < hosts.length; i++) if (String(hosts[i].id) === id) { hostMenu.of = hosts[i]; hostMenu.popup(item, 0, item.height); }
+    }
+    HostStream { id: hostStream; home: view.home; hosts: view.hosts; parent: Overlay.overlay }
+    HostSettings { id: hostSettings; home: view.home; parent: Overlay.overlay }
+    DialogFrame {
+        id: renamer
+        objectName: "hostRenamer"
+        property string of: ""
+        function keep() { view.home.hostRename(of, renamed.text); close(); }
+        parent: Overlay.overlay
+        width: Math.min(400, (parent ? parent.width : 400) - 32)
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { Layout.fillWidth: true; text: I18n.t("Rename"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
+            InputField { id: renamed; objectName: "hostRenameField"; Layout.fillWidth: true; input.maximumLength: 64; onAccepted: renamer.keep() }
+            Text { Layout.fillWidth: true; text: I18n.t("Everyone who uses this server sees it. Empty: the name the computer has itself."); color: Theme.textMuted; font.pixelSize: 13; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SecondaryButton { text: I18n.t("Cancel"); onClicked: renamer.close() }
+                PrimaryButton { objectName: "hostRenameKeep"; text: I18n.t("Save"); onClicked: renamer.keep() }
+            }
+        }
+    }
+
+    component Chip: AbstractButton {
+        id: chip
+        property bool on: false
+        property string label: ""
+        property int count: 0
+        /// A picture instead of the words, which are then its tip.
+        property string picture: ""
+        hoverEnabled: true
+        ToolTip.visible: hovered && picture !== ""
+        ToolTip.text: label
+        ToolTip.delay: 400
+        implicitHeight: 32
+        leftPadding: 12; rightPadding: 10
+        Accessible.name: label
+        Accessible.checkable: true
+        Accessible.checked: on
+        background: Rectangle {
+            radius: 16
+            color: chip.on ? Theme.accentA(0.16) : (chip.hovered ? Theme.surface2 : "transparent")
+            border.width: chip.visualFocus ? 2 : 1
+            border.color: chip.visualFocus ? Theme.accent : chip.on ? Theme.accentA(0.5) : Theme.borderStrong
+        }
+        contentItem: Row {
+            spacing: 6
+            Image {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: chip.picture !== ""
+                source: chip.picture
+                width: 28; height: 22
+                opacity: chip.on || chip.hovered ? 1 : 0.75
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: chip.picture === ""
+                text: chip.label
+                textFormat: Text.PlainText
+                color: chip.on ? Theme.accentFg : Theme.text
+                font.pixelSize: 13
+                font.weight: chip.on ? Font.DemiBold : Font.Medium
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: chip.count
+                color: chip.on ? Theme.accentFg : Theme.textSubtle
+                font.pixelSize: 12
+            }
+        }
+    }
+
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
     ColumnLayout {
@@ -217,16 +365,17 @@ FocusScope {
                 anchors.leftMargin: view.margin
                 anchors.rightMargin: view.margin
                 spacing: 8
-                Text { text: I18n.t("Computers"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
+                // A small window says whose computers they are instead.
+                Text { visible: !view.compact || !view.signedIn; text: I18n.t("Computers"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
                 Text {
                     objectName: "homeServer"
                     visible: view.signedIn
                     Layout.fillWidth: true
-                    Layout.leftMargin: 4
-                    horizontalAlignment: Text.AlignRight
+                    Layout.leftMargin: view.compact ? 0 : 4
+                    horizontalAlignment: view.compact ? Text.AlignLeft : Text.AlignRight
                     text: view.serverName(view.server)
-                    color: Theme.textMuted
-                    font.pixelSize: 13
+                    color: view.compact ? Theme.textStrong : Theme.textMuted
+                    font.pixelSize: view.compact ? 15 : 13
                     elide: Text.ElideMiddle
                 }
                 Text {
@@ -237,6 +386,41 @@ FocusScope {
                     color: Theme.text
                     font.pixelSize: 13
                     elide: Text.ElideRight
+                }
+                Item { visible: !view.signedIn; Layout.fillWidth: true }
+                // Cards or a list.
+                Rectangle {
+                    visible: view.hosts.length > 0
+                    implicitWidth: lookRow.implicitWidth + 4; implicitHeight: 32
+                    radius: Theme.radiusSm
+                    color: "transparent"
+                    border.color: Theme.borderStrong
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: I18n.t("View")
+                    Row {
+                        id: lookRow
+                        x: 2; y: 2
+                        Repeater {
+                            model: [{ id: "grid", label: "Grid" }, { id: "list", label: "List" }]
+                            IconButton {
+                                id: lookButton
+                                required property var modelData
+                                readonly property bool on: view.look === modelData.id
+                                // A small window has room for the other one only.
+                                visible: !view.compact || !on
+                                objectName: "homeLook-" + modelData.id
+                                implicitWidth: 30; implicitHeight: 28
+                                iconName: modelData.id
+                                iconSize: 15
+                                iconColor: on ? Theme.textStrong : Theme.textMuted
+                                tip: I18n.t(modelData.label)
+                                Accessible.checkable: true
+                                Accessible.checked: on
+                                onClicked: if (!on) { view.look = modelData.id; view.looked(); }
+                                background: Rectangle { radius: Theme.radiusSm; color: lookButton.on ? Theme.surface3 : lookButton.hovered ? Theme.surface2 : "transparent" }
+                            }
+                        }
+                    }
                 }
                 IconButton {
                     objectName: "homeRefresh"
@@ -252,7 +436,6 @@ FocusScope {
                     tip: I18n.t("Sign out")
                     onClicked: if (view.home) view.home.signOut()
                 }
-                Item { visible: !view.signedIn; Layout.fillWidth: true }
                 SecondaryButton {
                     objectName: "homeSignIn"
                     visible: !view.signedIn
@@ -345,45 +528,41 @@ FocusScope {
                         { id: "favourites", name: "homeTabFavourites" },
                         { id: "recent", name: "homeTabRecent" }
                     ]
-                    AbstractButton {
-                        id: tab
+                    Chip {
                         required property var modelData
-                        readonly property bool on: view.show === modelData.id
-                        readonly property int count: modelData.id === "all" ? view.hosts.length
-                            : modelData.id === "favourites" ? view.favouriteCount : view.recentCount
-                        readonly property string label: modelData.id === "all" ? (view.compact ? I18n.t("All") : I18n.t("All computers"))
-                            : modelData.id === "favourites" ? I18n.t("Favourites") : I18n.t("Recent")
                         objectName: modelData.name
-                        hoverEnabled: true
-                        implicitHeight: 32
-                        leftPadding: 12; rightPadding: 10
-                        Accessible.name: label
-                        Accessible.checkable: true
-                        Accessible.checked: on
+                        on: view.show === modelData.id
+                        count: modelData.id === "all" ? view.hosts.length
+                            : modelData.id === "favourites" ? view.favouriteCount : view.recentCount
+                        label: modelData.id === "all" ? (view.compact ? I18n.t("All") : I18n.t("All computers"))
+                            : modelData.id === "favourites" ? I18n.t("Favourites") : I18n.t("Recent")
                         onClicked: view.show = modelData.id
-                        background: Rectangle {
-                            radius: 16
-                            color: tab.on ? Theme.accentA(0.16) : (tab.hovered ? Theme.surface2 : "transparent")
-                            border.width: 1
-                            border.color: tab.on ? Theme.accentA(0.5) : Theme.borderStrong
-                        }
-                        contentItem: Row {
-                            spacing: 6
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: tab.label
-                                color: tab.on ? Theme.accentFg : Theme.text
-                                font.pixelSize: 13
-                                font.weight: tab.on ? Font.DemiBold : Font.Medium
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: tab.count
-                                color: tab.on ? Theme.accentFg : Theme.textSubtle
-                                font.pixelSize: 12
-                            }
-                        }
                     }
+                }
+            }
+        }
+
+        // ---- The types of computer, once there is more than one ----
+        Flow {
+            objectName: "homeTypes"
+            Layout.fillWidth: true
+            Layout.leftMargin: view.margin
+            Layout.rightMargin: view.margin
+            Layout.topMargin: 10
+            spacing: 6
+            visible: view.types.length > 1
+            Accessible.role: Accessible.Grouping
+            Accessible.name: I18n.t("Type of computer")
+            Repeater {
+                model: [{ id: "", name: "All types", count: view.hosts.length }].concat(view.types)
+                Chip {
+                    required property var modelData
+                    objectName: "homeType-" + (modelData.id || "all")
+                    on: view.activeType === modelData.id
+                    label: I18n.t(modelData.name)
+                    picture: view.pictureOf(modelData.id)
+                    count: modelData.count
+                    onClicked: { view.type = modelData.id; view.looked(); }
                 }
             }
         }
@@ -497,9 +676,13 @@ FocusScope {
                 // up with the header.
                 anchors.leftMargin: view.margin - 6
                 anchors.rightMargin: view.margin - 6
-                readonly property int columns: Math.max(1, Math.floor(width / 300))
+                readonly property int columns: view.lines ? 1 : Math.max(1, Math.floor(width / 288))
                 cellWidth: Math.floor(width / columns)
-                cellHeight: 146
+                // The picture of a card, as a wide screen is; lower where
+                // the list is low, so one card with its buttons fits.
+                readonly property int pictureHeight: Math.min(Math.round((cellWidth - 28) * 9 / 16),
+                    view.flat ? 10000 : Math.max(72, height - topMargin - 146))
+                cellHeight: view.lines ? 62 : pictureHeight + 146
                 topMargin: 4
                 bottomMargin: view.margin - 6
                 clip: !view.flat
@@ -541,11 +724,16 @@ FocusScope {
                     required property bool canWake
                     required property bool opening
                     required property string kind
+                    required property string typeId
+                    required property string picture
+                    required property int screens
                     required property string via
                     required property bool canFiles
                     required property bool opened
                     required property bool byId
                     readonly property bool offline: status === "Offline"
+                    readonly property string where: address === "" ? (via !== "" ? I18n.t("Through %1").arg(via) : "")
+                        : moreAddresses > 0 ? address + "  " + I18n.t("+%1 more").arg(moreAddresses) : address
                     readonly property bool current: GridView.isCurrentItem
                     width: grid.cellWidth
                     height: grid.cellHeight
@@ -556,6 +744,8 @@ FocusScope {
                         readonly property bool current: cell.current
                         anchors.fill: parent
                         anchors.margins: 6
+                        anchors.topMargin: view.lines ? 3 : 6
+                        anchors.bottomMargin: anchors.topMargin
                         radius: Theme.radius
                         color: cardMouse.containsMouse ? Theme.surface2 : Theme.surface
                         border.width: cell.current && grid.activeFocus ? 2 : 1
@@ -572,12 +762,92 @@ FocusScope {
                             onDoubleClicked: if (cell.opened || !cell.offline) view.connectTo(cell.hostId)
                         }
 
-                        ColumnLayout {
+                        // The last picture seen of it, or its system's logo.
+                        Loader {
+                            active: !view.lines
+                            anchors { top: parent.top; left: parent.left; right: parent.right; margins: 8 }
+                            height: grid.pictureHeight
+                            sourceComponent: Rectangle {
+                                radius: Theme.radiusSm
+                                color: Theme.surface3
+                                OsLogo {
+                                    anchors.centerIn: parent
+                                    visible: !shown.visible && cell.kind === "" && known
+                                    os: cell.os; size: 44
+                                    color: Theme.textSubtle
+                                    opacity: cell.offline ? 0.45 : 0.8
+                                }
+                                Image {
+                                    anchors.centerIn: parent
+                                    visible: !shown.visible && cell.kind !== "" && String(source) !== ""
+                                    source: cell.kind === "" ? "" : view.pictureOf(cell.typeId)
+                                    width: 60; height: 45
+                                    fillMode: Image.PreserveAspectFit
+                                    mipmap: true
+                                    opacity: cell.offline ? 0.3 : 0.55
+                                }
+                                Image {
+                                    id: shown
+                                    objectName: "picture-" + cell.hostId
+                                    anchors.fill: parent
+                                    visible: status === Image.Ready
+                                    source: cell.picture
+                                    // (Read at once: another one takes its place without a gap.)
+                                    asynchronous: false
+                                    cache: false
+                                    fillMode: Image.PreserveAspectCrop
+                                    mipmap: true
+                                    opacity: cell.offline ? 0.4 : 1
+                                    Accessible.role: Accessible.Graphic
+                                    Accessible.name: I18n.t("The last picture of %1").arg(cell.name)
+                                }
+                                // Its corners, round as the card's.
+                                Shape {
+                                    id: corners
+                                    anchors.fill: parent
+                                    visible: shown.visible
+                                    readonly property real r: Theme.radiusSm
+                                    readonly property real w: width
+                                    readonly property real h: height
+                                    ShapePath {
+                                        strokeColor: "transparent"
+                                        strokeWidth: 0
+                                        fillColor: card.color
+                                        fillRule: ShapePath.OddEvenFill
+                                        PathSvg {
+                                            path: "M0 0H" + corners.w + "V" + corners.h + "H0Z M" + corners.r + " 0H" + (corners.w - corners.r)
+                                                + "Q" + corners.w + " 0 " + corners.w + " " + corners.r + "V" + (corners.h - corners.r)
+                                                + "Q" + corners.w + " " + corners.h + " " + (corners.w - corners.r) + " " + corners.h + "H" + corners.r
+                                                + "Q0 " + corners.h + " 0 " + (corners.h - corners.r) + "V" + corners.r + "Q0 0 " + corners.r + " 0Z"
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    visible: !cell.byId
+                                    x: 8; y: 8
+                                    width: pill.implicitWidth + 18; height: 24; radius: 12
+                                    color: Theme.surface
+                                    border.width: 1; border.color: Theme.border
+                                    Row {
+                                        id: pill
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: view.statusColor(cell.status) }
+                                        Text { objectName: "status-" + cell.hostId; text: cell.byId ? "" : I18n.t(cell.status); color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium }
+                                    }
+                                }
+                            }
+                        }
+
+                        // A card: one under the other; a line: side by side.
+                        GridLayout {
                             anchors.fill: parent
-                            anchors.margins: 14
-                            anchors.topMargin: 12
-                            anchors.bottomMargin: 12
-                            spacing: 0
+                            anchors.margins: view.lines ? 12 : 14
+                            anchors.topMargin: view.lines ? 6 : grid.pictureHeight + 18
+                            anchors.bottomMargin: view.lines ? 6 : 12
+                            columns: view.lines ? 2 : 1
+                            rowSpacing: 0
+                            columnSpacing: 10
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -587,8 +857,16 @@ FocusScope {
                                     radius: Theme.radiusSm
                                     color: Theme.surface3
                                     opacity: cell.offline ? 0.6 : 1
+                                    OsLogo {
+                                        id: system
+                                        anchors.centerIn: parent
+                                        visible: known
+                                        os: cell.os; size: 18
+                                        color: cell.offline ? Theme.textSubtle : Theme.text
+                                    }
                                     Icon {
                                         anchors.centerIn: parent
+                                        visible: !system.known
                                         name: "monitor"; size: 18
                                         color: cell.offline ? Theme.textSubtle : Theme.text
                                     }
@@ -609,43 +887,70 @@ FocusScope {
                                         Layout.fillWidth: true
                                         spacing: 6
                                         Rectangle {
-                                            visible: !cell.byId
+                                            visible: view.lines && !cell.byId
                                             implicitWidth: 8; implicitHeight: 8; radius: 4
                                             color: view.statusColor(cell.status)
                                         }
                                         Text {
-                                            objectName: "status-" + cell.hostId
-                                            visible: !cell.byId
+                                            // (A card has it on its picture.)
+                                            objectName: view.lines ? "status-" + cell.hostId : ""
+                                            visible: view.lines && !cell.byId
                                             text: cell.byId ? "" : I18n.t(cell.status)
                                             color: cell.offline ? Theme.textSubtle : Theme.textMuted
                                             font.pixelSize: 12
                                         }
+                                        // The type, as the filter shows it; its name is the tip.
+                                        Image {
+                                            objectName: "type-" + cell.hostId
+                                            visible: cell.kind !== "" && String(source) !== ""
+                                            source: cell.kind === "" ? "" : view.pictureOf(cell.typeId)
+                                            Layout.preferredWidth: 20
+                                            Layout.preferredHeight: 15
+                                            fillMode: Image.PreserveAspectFit
+                                            smooth: true
+                                            mipmap: true
+                                            opacity: 0.75
+                                            Accessible.role: Accessible.Graphic
+                                            Accessible.name: I18n.t(cell.kind)
+                                            HoverHandler { id: typeHover }
+                                            ToolTip.visible: typeHover.hovered
+                                            ToolTip.text: I18n.t(cell.kind)
+                                            ToolTip.delay: 400
+                                        }
                                         Text {
-                                            visible: text !== ""
+                                            // A line of a small window has no room for the system.
+                                            visible: text !== "" && !(view.lines && view.compact && cell.kind === "") && view.pictureOf(cell.kind === "" ? "" : cell.typeId) === ""
                                             objectName: "kind-" + cell.hostId
-                                            readonly property string what: cell.kind !== "" ? cell.kind : view.osName(cell.os)
-                                            text: cell.byId ? what : what !== "" ? "·  " + what : ""
+                                            readonly property string what: cell.kind !== "" ? I18n.t(cell.kind) : [view.osName(cell.os),
+                                                cell.screens > 1 ? I18n.t("%1 screens").arg(cell.screens) : cell.screens === 1 ? I18n.t("1 screen") : ""].filter(function (t) { return t !== ""; }).join("  ·  ")
+                                            // Shortened before the buttons beside it are pushed out.
+                                            Layout.fillWidth: true
+                                            Layout.maximumWidth: Math.ceil(implicitWidth)
+                                            text: cell.byId || !view.lines ? what : what !== "" ? "·  " + what : ""
                                             color: Theme.textSubtle
                                             font.pixelSize: 12
+                                            elide: Text.ElideRight
                                         }
-                                        Item { Layout.fillWidth: true }
+                                        Text {
+                                            objectName: "place-" + cell.hostId
+                                            visible: view.lines && text !== ""
+                                            Layout.fillWidth: true
+                                            text: cell.where === "" ? "" : "·  " + cell.where
+                                            color: Theme.textSubtle
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
+                                        Item { visible: !view.lines; Layout.fillWidth: true }
                                     }
-                                }
-                                IconButton {
-                                    objectName: "more-" + cell.hostId
-                                    visible: cell.byId
-                                    Layout.alignment: Qt.AlignTop
-                                    iconName: "more"
-                                    tip: I18n.t("More")
-                                    onClicked: view.idMenuAsked(cell.hostId, this)
                                 }
                                 AbstractButton {
                                     id: star
-                                    visible: !cell.byId
+                                    // A line of a small window has it in its menu.
+                                    visible: !cell.byId && !(view.lines && view.compact)
                                     objectName: "star-" + cell.hostId
                                     readonly property bool on: cell.favourite
                                     readonly property string tip: on ? I18n.t("Remove from favourites") : I18n.t("Add to favourites")
-                                    Layout.alignment: Qt.AlignTop
+                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
                                     implicitWidth: 30; implicitHeight: 30
                                     hoverEnabled: true
                                     Accessible.name: tip
@@ -676,29 +981,40 @@ FocusScope {
                                         }
                                     }
                                 }
+                                IconButton {
+                                    objectName: "more-" + cell.hostId
+                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
+                                    Layout.leftMargin: -6
+                                    iconName: "more"
+                                    tip: I18n.t("More")
+                                    onClicked: if (cell.byId) view.idMenuAsked(cell.hostId, this); else view.openMenu(cell.hostId, this)
+                                }
                             }
 
                             Text {
                                 objectName: "address-" + cell.hostId
+                                visible: !view.lines
                                 Layout.fillWidth: true
                                 Layout.topMargin: 8
-                                text: cell.address === "" ? (cell.via !== "" ? I18n.t("Through %1").arg(cell.via) : " ")
-                                      : cell.moreAddresses > 0 ? cell.address + "  " + I18n.t("+%1 more").arg(cell.moreAddresses)
-                                      : cell.address
+                                text: cell.where || " "
                                 color: Theme.textMuted
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
 
-                            Item { Layout.fillHeight: true }
+                            Item { visible: !view.lines; Layout.fillHeight: true }
 
                             RowLayout {
-                                Layout.fillWidth: true
+                                Layout.fillWidth: !view.lines
+                                // The buttons of the lines start at one place.
+                                Layout.minimumWidth: view.lines && !view.compact ? 210 : 0
                                 spacing: 8
                                 PrimaryButton {
                                     objectName: "connect-" + cell.hostId
                                     implicitHeight: 32
                                     leftPadding: 16; rightPadding: 16
+                                    // A line of one that is off has "Wake" here.
+                                    visible: !(view.lines && cell.offline && cell.canWake && !cell.opened)
                                     text: cell.opened ? I18n.t("Show window") : cell.opening ? I18n.t("Connecting…") : I18n.t("Connect")
                                     enabled: cell.opened || (!cell.offline && view.connecting === "")
                                     onClicked: view.connectTo(cell.hostId)
@@ -706,7 +1022,7 @@ FocusScope {
                                 SecondaryButton {
                                     objectName: "files-" + cell.hostId
                                     implicitHeight: 32
-                                    visible: cell.canFiles && !cell.byId
+                                    visible: cell.canFiles && !cell.byId && !(view.lines && (view.compact || cell.offline))
                                     text: I18n.t("Files")
                                     enabled: !cell.offline && view.connecting === ""
                                     onClicked: if (view.home && view.home.openFiles(cell.hostId)) view.filesOpened(cell.hostId)
@@ -714,12 +1030,12 @@ FocusScope {
                                 IconButton {
                                     objectName: "web-" + cell.hostId
                                     implicitWidth: 32; implicitHeight: 32
-                                    visible: !cell.offline
+                                    visible: !cell.offline && !(view.lines && view.compact)
                                     iconName: "globe"
                                     tip: I18n.t("Open in the browser")
                                     onClicked: view.openLink(view.webLink(cell.hostId))
                                 }
-                                Item { Layout.fillWidth: true }
+                                Item { visible: !view.lines; Layout.fillWidth: true }
                                 SecondaryButton {
                                     objectName: "wake-" + cell.hostId
                                     implicitHeight: 32
@@ -730,6 +1046,7 @@ FocusScope {
                                     ToolTip.delay: 400
                                     onClicked: if (view.home) view.home.wake(cell.hostId)
                                 }
+                                Item { visible: view.lines && !view.compact; Layout.fillWidth: true }
                             }
                         }
                     }
@@ -744,14 +1061,16 @@ FocusScope {
                 readonly property string kind: cards.count > 0 ? ""
                     : view.hosts.length === 0 ? (view.hostsLoading ? "loading" : view.hostsError !== "" ? "error" : "none")
                     : view.query.trim() !== "" ? "search"
+                    : view.activeType !== "" ? "type"
                     : view.show === "favourites" ? "favourites"
                     : view.show === "recent" ? "recent" : "none"
                 readonly property string title: kind === "loading" ? I18n.t("Loading computers…")
-                    : kind === "search" ? I18n.t("No computer matches")
+                    : kind === "search" || kind === "type" ? I18n.t("No computer matches")
                     : kind === "favourites" ? I18n.t("No favourites yet")
                     : kind === "recent" ? I18n.t("No computer used yet")
                     : kind === "none" ? I18n.t("No computers yet") : ""
                 readonly property string hint: kind === "search" ? I18n.t("No computer has that in its name, address or ID.")
+                    : kind === "type" ? I18n.t("No computer of this type is listed here.")
                     : kind === "favourites" ? I18n.t("Press the star on a computer to keep it here.")
                     : kind === "recent" ? I18n.t("The computers you connect to are listed here.")
                     : kind === "none" && !view.signedIn ? I18n.t("The computers you connect to are listed here. Does your company have its own server? Sign in to see its computers.")
@@ -799,9 +1118,9 @@ FocusScope {
                     objectName: "homeEmptyClear"
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 6
-                    visible: empty.kind === "search"
-                    text: I18n.t("Clear search")
-                    onClicked: search.text = ""
+                    visible: empty.kind === "search" || empty.kind === "type"
+                    text: empty.kind === "type" ? I18n.t("All types") : I18n.t("Clear search")
+                    onClicked: if (empty.kind === "type") { view.type = ""; view.looked(); } else search.text = ""
                 }
             }
         }

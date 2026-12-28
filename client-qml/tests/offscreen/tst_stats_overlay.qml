@@ -48,16 +48,16 @@ Item {
         }
 
         function test_gpu_names_are_shortened() {
-            compare(app.shortGpuName("NVIDIA GeForce RTX 2060"), "RTX 2060");
-            compare(app.shortGpuName("NVIDIA GeForce RTX 2060 (vendor=0x10de, device=0x1f08)"), "RTX 2060");
-            compare(app.shortGpuName("AMD Radeon RX 6600/6600 XT/6600M"), "RX 6600/6600 XT/6600M");
-            compare(app.shortGpuName("Intel(R) UHD Graphics 630 (vendor=0x8086, device=0x3e92)"), "UHD Graphics 630");
+            compare(app.session.shortGpuName("NVIDIA GeForce RTX 2060"), "RTX 2060");
+            compare(app.session.shortGpuName("NVIDIA GeForce RTX 2060 (vendor=0x10de, device=0x1f08)"), "RTX 2060");
+            compare(app.session.shortGpuName("AMD Radeon RX 6600/6600 XT/6600M"), "RX 6600/6600 XT/6600M");
+            compare(app.session.shortGpuName("Intel(R) UHD Graphics 630 (vendor=0x8086, device=0x3e92)"), "UHD Graphics 630");
             // Only the maker is known: it stays.
-            compare(app.shortGpuName("AMD GPU (amdgpu, vendor=0x1002, device=0x73ff)"), "AMD GPU");
-            compare(app.shortGpuName("Unknown GPU (vendor=0x1234, device=0x0001)"), "");
-            compare(app.shortGpuName("Unknown (encoded on the remote computer)"), "");
-            compare(app.shortGpuName("Unknown"), "");
-            compare(app.shortGpuName(""), "");
+            compare(app.session.shortGpuName("AMD GPU (amdgpu, vendor=0x1002, device=0x73ff)"), "AMD GPU");
+            compare(app.session.shortGpuName("Unknown GPU (vendor=0x1234, device=0x0001)"), "");
+            compare(app.session.shortGpuName("Unknown (encoded on the remote computer)"), "");
+            compare(app.session.shortGpuName("Unknown"), "");
+            compare(app.session.shortGpuName(""), "");
         }
 
         function test_encode_row() {
@@ -74,7 +74,7 @@ Item {
             compare(row("Encode").value, "libx264 · CPU");
             // No GPU named: the encoder alone (the last GPU heard of is
             // kept by the window, as before).
-            app.agentGpuInfo = "Unknown";
+            app.session.agentGpuInfo = "Unknown";
             bridge.encoderStatusUpdated("h264_amf", "AMF", "", "auto", "windows", "", "");
             compare(row("Encode").value, "h264_amf");
         }

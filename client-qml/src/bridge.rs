@@ -48,10 +48,83 @@ pub struct AppArgs {
     /// The link's own resolution, frame rate, bitrate and codec, once the
     /// settings kept for the computer were put in (`stream_memory`).
     pub link_stream: Option<crate::stream_memory::Values>,
+    /// Which way the picture may travel (Stream settings of the home window).
+    #[serde(default)]
+    pub connection_path: crate::connection_path::Path,
+}
+
+/// The size asked for, None for the remote screen's own (0 x 0, "Native").
+fn asked_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// The size that means "This screen" (0 x 0 is "Native").
+pub const THIS_SCREEN: (u32, u32) = (1, 1);
+
+/// The size a session is asked for with: "This screen" is the one the app is
+/// on, in its own pixels. On the Qt thread only.
+fn session_size(width: u32, height: u32) -> (u32, u32) {
+    if (width, height) != THIS_SCREEN {
+        return (width, height);
+    }
+    encodable(qobject::window_screen_width(), qobject::window_screen_height())
+}
+
+/// What a video codec takes: even sides, within what a session may ask for.
+fn encodable(width: i32, height: i32) -> (u32, u32) {
+    if width < 160 || height < 120 {
+        return (1920, 1080);
+    }
+    ((width as u32).min(7680) & !1, (height as u32).min(4320) & !1)
+}
+
+/// The size's name in the settings (StreamOptions.qml).
+fn size_name(width: u32, height: u32) -> String {
+    if (width, height) == THIS_SCREEN {
+        return "screen".into();
+    }
+    asked_size(width, height).map_or("native".into(), |(w, h)| format!("{w}x{h}"))
+}
+
+/// The frame rate asked for: 0 ("Match display") is this screen's own, as
+/// StreamOptions.qml `displayFps` has it. On the Qt thread only.
+fn session_fps(fps: u32) -> u32 {
+    if fps > 0 {
+        return fps;
+    }
+    display_fps(screen_hz())
+}
+
+/// The refresh rate of the screen the app is on (Hz); on the Qt thread only.
+pub(crate) fn screen_hz() -> f64 {
+    qobject::window_screen_refresh_rate()
+}
+
+/// How this window system gives a window the system's shortcuts.
+pub(crate) fn system_keys_kind() -> &'static str {
+    match qobject::system_keys_support_helper() {
+        1 => "compositor",
+        2 => "grab",
+        3 => "grab-maybe",
+        4 => "window",
+        _ => "no",
+    }
+}
+
+fn display_fps(hz: f64) -> u32 {
+    if !hz.is_finite() || hz <= 0.0 {
+        return 60;
+    }
+    let mut rate = hz.round();
+    while rate > 240.0 {
+        rate = (rate / 2.0).round();
+    }
+    if rate >= 30.0 { rate as u32 } else { 60 }
 }
 
 pub static APP_ARGS: std::sync::OnceLock<AppArgs> = std::sync::OnceLock::new();
-pub static ACTIVE_CONFIG: std::sync::Mutex<Option<AppArgs>> = std::sync::Mutex::new(None);
+pub static ACTIVE_CONFIG: crate::per_session::PerSession<std::sync::Mutex<Option<AppArgs>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 pub const RENDER_BACKEND_AUTO_GPU: &str = "auto_gpu";
 pub const RENDER_BACKEND_NATIVE_GPU: &str = "native_gpu";
@@ -159,7 +232,8 @@ pub struct StreamStats {
     pub connection_type: String,
 }
 
-pub static STREAM_STATS: std::sync::Mutex<Option<StreamStats>> = std::sync::Mutex::new(None);
+pub static STREAM_STATS: crate::per_session::PerSession<std::sync::Mutex<Option<StreamStats>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 fn args_codec_for_stats() -> String {
     ACTIVE_CONFIG
@@ -201,21 +275,26 @@ pub struct PendingHostCursor {
     pub image_hotspot_y: i32,
 }
 
-pub static PENDING_HOST_CURSOR: std::sync::Mutex<Option<PendingHostCursor>> =
-    std::sync::Mutex::new(None);
+pub static PENDING_HOST_CURSOR: crate::per_session::PerSession<std::sync::Mutex<Option<PendingHostCursor>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
-pub static PENDING_HOST_OS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PENDING_HOST_OS: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 /// The host's game mouse as its capabilities said ("usbip", "installable",
 /// "none"; empty: not said), for `game_mouse_updated`.
-pub static PENDING_GAME_MOUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PENDING_GAME_MOUSE: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 /// The sessions on the computer as the server last listed them
 /// (`{"viewers": [...], "can_end": bool}`), for `viewers_updated`.
-pub static PENDING_VIEWERS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PENDING_VIEWERS: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 /// The codecs the host said it streams (its capabilities); None: not said.
-pub static HOST_CODECS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+pub static HOST_CODECS: crate::per_session::PerSession<std::sync::Mutex<Option<Vec<String>>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 /// The server's answer to `install_game_mouse`: empty when its driver is
 /// installed, else why not; for `game_mouse_install_done`.
-pub static PENDING_GAME_MOUSE_INSTALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PENDING_GAME_MOUSE_INSTALL: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 #[derive(Debug, Clone)]
 pub struct PendingHostInfo {
@@ -223,8 +302,8 @@ pub struct PendingHostInfo {
     pub host_os: String,
 }
 
-pub static PENDING_HOST_INFO: std::sync::Mutex<Option<PendingHostInfo>> =
-    std::sync::Mutex::new(None);
+pub static PENDING_HOST_INFO: crate::per_session::PerSession<std::sync::Mutex<Option<PendingHostInfo>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// `LUNARIS_FRAME_TRACE=1`: info lines per received and decoded frame
 /// ("frame_trace ...", wall clock in ms since the epoch, RTP timestamp), to
@@ -252,8 +331,8 @@ pub struct PendingEncoderStatus {
     pub display_name: String,
 }
 
-pub static PENDING_ENCODER_STATUS: std::sync::Mutex<Option<PendingEncoderStatus>> =
-    std::sync::Mutex::new(None);
+pub static PENDING_ENCODER_STATUS: crate::per_session::PerSession<std::sync::Mutex<Option<PendingEncoderStatus>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 #[derive(Debug, Clone, Default)]
 pub struct PendingCapabilities {
@@ -265,8 +344,8 @@ pub struct PendingCapabilities {
     pub host_os: String,
 }
 
-pub static PENDING_CAPABILITIES: std::sync::Mutex<Option<PendingCapabilities>> =
-    std::sync::Mutex::new(None);
+pub static PENDING_CAPABILITIES: crate::per_session::PerSession<std::sync::Mutex<Option<PendingCapabilities>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 #[derive(Clone)]
 pub struct VideoSinkWrapper {
@@ -277,6 +356,8 @@ unsafe impl Send for VideoSinkWrapper {}
 unsafe impl Sync for VideoSinkWrapper {}
 
 pub struct StreamBridgeRust {
+    /// Whose the calls of this object are (per_session.rs); 0 unless told.
+    session: usize,
     sink_wrapper: VideoSinkWrapper,
     input_senders: Arc<Mutex<Option<super::input::InputSenders>>>,
     tokio_runtime: Option<tokio::runtime::Runtime>,
@@ -287,6 +368,7 @@ pub struct StreamBridgeRust {
 impl Default for StreamBridgeRust {
     fn default() -> Self {
         Self {
+            session: 0,
             sink_wrapper: VideoSinkWrapper {
                 sink: Arc::new(Mutex::new(None)),
             },
@@ -301,7 +383,7 @@ impl Default for StreamBridgeRust {
 impl StreamBridgeRust {
     pub fn get_or_init_runtime(&mut self) -> &tokio::runtime::Runtime {
         if self.tokio_runtime.is_none() {
-            self.tokio_runtime = Some(tokio::runtime::Runtime::new().unwrap());
+            self.tokio_runtime = Some(crate::per_session::runtime().unwrap());
         }
         self.tokio_runtime.as_ref().unwrap()
     }
@@ -385,7 +467,8 @@ fn store_path(name: &str) -> Option<std::path::PathBuf> {
 
 /// Why the stream couldn't start, set by the stream task and reported to QML
 /// by `poll_stats` (`stream_failed`), which leaves the stream view.
-pub static STREAM_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static STREAM_ERROR: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// What the person is told when the connection to the computer ends while
 /// its stream is shown (the computer went away, the network did).
@@ -396,7 +479,8 @@ static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// The connection that carries the stream shown now (0: none). One the app
 /// itself closes (the stream stopped, a new offer replaced it) is taken out
 /// first, so its end says nothing.
-static LIVE_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIVE_CONNECTION: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 /// A connection of the stream starts: its number, and it is the live one.
 fn connection_started() -> u64 {
@@ -424,35 +508,42 @@ fn connection_lost(serial: u64, state: RTCPeerConnectionState) -> bool {
 /// What the host said about the source being shown (`SourceStatus`: status
 /// and reason), set by the stream task, which then ends; `poll_stats` acts
 /// on it (starts the session again, or tells QML).
-pub static PENDING_SOURCE_STATUS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+pub static PENDING_SOURCE_STATUS: crate::per_session::PerSession<std::sync::Mutex<Option<(String, String)>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// The displays of the source being shown and the current one's id, as the
 /// host listed them on the general data channel; `poll_cursor` passes them
 /// to QML (`source_displays_updated`).
-pub static PENDING_SOURCE_DISPLAYS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+pub static PENDING_SOURCE_DISPLAYS: crate::per_session::PerSession<std::sync::Mutex<Option<(String, String)>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// A picture of this stream was decoded: an app window shows its loading
 /// bar until then (`has_picture`).
-pub static PICTURE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PICTURE_SHOWN: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(false));
 
 /// The host's picture size from its last EncoderStatus, for `video_size_changed`.
-pub static PENDING_VIDEO_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+pub static PENDING_VIDEO_SIZE: crate::per_session::PerSession<std::sync::Mutex<Option<(u32, u32)>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// The last `window_state` message of the host, for `window_state_changed`.
-pub static PENDING_WINDOW_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub static PENDING_WINDOW_STATE: crate::per_session::PerSession<std::sync::Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// The host's `window_hit` messages not yet given to the QML (the part of
 /// a window under the pointer), by window: only the last one of each counts.
-static PENDING_WINDOW_HITS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+static PENDING_WINDOW_HITS: crate::per_session::PerSession<std::sync::Mutex<Vec<(String, String)>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// Text for the host's general data channel (window commands) while a
 /// session has one.
-static GENERAL_OUT: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> = std::sync::Mutex::new(None);
+static GENERAL_OUT: crate::per_session::PerSession<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 /// The sinks of the dialog windows (app window mode): one per extra track
 /// ("popup<n>") the host sends them on.
-static POPUP_SINKS: std::sync::LazyLock<Vec<Arc<Mutex<Option<usize>>>>> =
-    std::sync::LazyLock::new(|| (0..4).map(|_| Arc::new(Mutex::new(None))).collect());
+static POPUP_SINKS: crate::per_session::PerSession<Vec<Arc<Mutex<Option<usize>>>>> =
+    crate::per_session::PerSession::new(|| (0..4).map(|_| Arc::new(Mutex::new(None))).collect());
 
 /// A command for the host's general channel: u16 length (big-endian), text.
 fn general_frame(text: &str) -> bytes::BytesMut {
@@ -518,13 +609,15 @@ pub fn app_window_args(args: &AppArgs) -> bool {
 /// (`session_info::source_latency_ms`); 0 when it told none (it shows its
 /// own screen, or its connector does not measure it). Added to the ping
 /// shown; put back to 0 when a session starts or stops.
-pub static SOURCE_LATENCY_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static SOURCE_LATENCY_US: crate::per_session::PerSession<std::sync::atomic::AtomicU32> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU32::new(0));
 
 /// Restarts a source asked for in a row, and when the last one was.
 /// The client `open_full_remote` started, while it runs.
 static FULL_REMOTE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
-static SOURCE_RESTARTS: std::sync::Mutex<(u32, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
+static SOURCE_RESTARTS: crate::per_session::PerSession<std::sync::Mutex<(u32, Option<std::time::Instant>)>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new((0, None)));
 
 /// Restarts closer together than this are "in a row": a source that keeps
 /// changing its codec as soon as the session is back.
@@ -611,6 +704,10 @@ pub mod qobject {
 
         #[rust_name = "window_screen_refresh_rate"]
         fn window_screen_refresh_rate() -> f64;
+        #[rust_name = "window_screen_width"]
+        fn window_screen_width() -> i32;
+        #[rust_name = "window_screen_height"]
+        fn window_screen_height() -> i32;
 
         #[rust_name = "deliver_bgrx_frame"]
         unsafe fn deliver_bgrx_frame(
@@ -1157,6 +1254,16 @@ pub mod qobject {
         #[qinvokable]
         fn chat_state(self: Pin<&mut StreamBridge>) -> QString;
 
+        /// Which of the process's sessions this object is (a tab's, from 1;
+        /// per_session.rs). Before anything else is called.
+        #[qinvokable]
+        fn use_session(self: Pin<&mut StreamBridge>, session: i32);
+
+        /// This object's session is the one shown: heard, and given the
+        /// controllers.
+        #[qinvokable]
+        fn come_to_front(self: &StreamBridge);
+
         /// A small JSON store of the app ("app_settings", "peers"); "" if none.
         #[qinvokable]
         fn load_store(self: Pin<&mut StreamBridge>, name: QString) -> QString;
@@ -1217,10 +1324,20 @@ pub mod qobject {
 }
 
 use cxx_qt_lib::QString;
+use crate::per_session::enter;
 use qobject::{deliver_bgrx_frame, deliver_yuv_frame};
 
 impl qobject::StreamBridge {
+    pub fn use_session(self: Pin<&mut Self>, session: i32) {
+        self.rust_mut().session = usize::try_from(session).unwrap_or(0);
+    }
+
+    pub fn come_to_front(&self) {
+        crate::per_session::set_front(self.rust().session);
+    }
+
     pub unsafe fn set_video_sink(mut self: Pin<&mut Self>, sink: *mut qobject::QVideoSink) {
+        let _session = enter(self.rust().session);
         {
             let binding = self.as_ref();
             let mut lock = binding.rust().sink_wrapper.sink.lock().unwrap();
@@ -1237,6 +1354,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn start_stream(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         println!("Starting WebRTC streaming pipeline...");
         crate::session_windows::STARTED_HERE.store(true, std::sync::atomic::Ordering::SeqCst);
         self.as_mut().stop_stream();
@@ -1286,7 +1404,7 @@ impl qobject::StreamBridge {
         qobject::set_iosurface_stream_active(true);
 
         // Create tokio runtime if not exists
-        let rt = match tokio::runtime::Runtime::new() {
+        let rt = match crate::per_session::runtime() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("Failed to initialize tokio runtime: {:?}", e);
@@ -1297,9 +1415,11 @@ impl qobject::StreamBridge {
         let host_id = args.host_id.clone();
         let server_url = args.server_url.clone();
         let token = args.token.clone();
-        let width = args.width;
-        let height = args.height;
-        let fps = args.fps;
+        let (width, height) = session_size(args.width, args.height);
+        let fps = session_fps(args.fps);
+        crate::last_picture::begin(&args);
+        let connection_path = args.connection_path;
+        // 0 ("Auto"): what the network carries (auto_bitrate.rs).
         let bitrate = args.bitrate;
         let codec_str = args.codec.clone();
         let app_id = args.app_id;
@@ -1330,6 +1450,7 @@ impl qobject::StreamBridge {
                 encoder,
                 display_id,
                 source_id,
+                connection_path,
                 sink_wrapper,
                 input_senders,
                 active_decoder,
@@ -1346,6 +1467,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn stop_stream(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         // The end of this stream's connection is the app's own doing now.
         connection_let_go();
         crate::gamepad::detach();
@@ -1407,7 +1529,8 @@ impl qobject::StreamBridge {
         // A relative move that cannot be sent now is added to the next one:
         // dropped, the host's pointer fell behind the hand by that much for
         // good (an absolute position is simply replaced by the next).
-        static UNSENT: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0));
+        static UNSENT: crate::per_session::PerSession<std::sync::Mutex<(i32, i32)>> =
+            crate::per_session::PerSession::new(|| std::sync::Mutex::new((0, 0)));
         let (rx, ry) = if pointer_locked {
             let mut unsent = UNSENT.lock().unwrap();
             *unsent = (unsent.0.saturating_add(rx), unsent.1.saturating_add(ry));
@@ -1439,6 +1562,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn send_game_mouse(self: Pin<&mut Self>, on: bool) {
+        let _session = enter(self.rust().session);
         if let Ok(guard) = self.as_ref().rust().input_senders.try_lock() {
             if let Some(ref s) = *guard {
                 super::input::send_game_mouse(on, s);
@@ -1447,25 +1571,30 @@ impl qobject::StreamBridge {
     }
 
     pub fn install_game_mouse(self: Pin<&mut Self>) -> bool {
+        let _session = enter(self.rust().session);
         crate::chat::send_about_host(|target_id| common::SignalingMessage::InstallGameMouse { target_id })
     }
 
     pub fn request_viewers(self: Pin<&mut Self>) -> bool {
+        let _session = enter(self.rust().session);
         crate::chat::send_about_host(|target_id| common::SignalingMessage::ListViewers { target_id })
     }
 
     pub fn end_viewer(self: Pin<&mut Self>, viewer_id: cxx_qt_lib::QString) -> bool {
+        let _session = enter(self.rust().session);
         let viewer_id = viewer_id.to_string();
         crate::chat::send_about_host(|target_id| common::SignalingMessage::EndViewer { target_id, viewer_id })
     }
 
     pub fn usable_codecs(&self) -> cxx_qt_lib::QString {
+        let _session = enter(self.rust().session);
         let host = HOST_CODECS.lock().unwrap().clone();
         let usable = usable_codecs_of(&crate::decoder::decodable_codecs(), host.as_deref());
         cxx_qt_lib::QString::from(&serde_json::to_string(&usable).unwrap_or_else(|_| "[]".into()))
     }
 
     pub fn stream_display(&self) -> cxx_qt_lib::QString {
+        let _session = enter(self.rust().session);
         let id = ACTIVE_CONFIG
             .lock()
             .unwrap()
@@ -1477,6 +1606,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn set_stream_display(mut self: Pin<&mut Self>, display_id: QString, fps: i32) {
+        let _session = enter(self.rust().session);
         let display = display_id.to_string();
         let display = (!display.is_empty() && display != "default").then_some(display);
         println!("Showing screen {:?} (fps {})", display, fps);
@@ -1492,7 +1622,9 @@ impl qobject::StreamBridge {
             let Some(config) = active.as_mut() else { return };
             config.display_id = display;
             if fps > 0 {
-                config.fps = fps as u32;
+                if fps as u32 != session_fps(config.fps) {
+                    config.fps = fps as u32;
+                }
                 crate::stream_memory::remember(config);
             }
         }
@@ -1501,10 +1633,12 @@ impl qobject::StreamBridge {
     }
 
     pub fn session_by_id(&self) -> bool {
+        let _session = enter(self.rust().session);
         ACTIVE_CONFIG.lock().unwrap().as_ref().or_else(|| APP_ARGS.get()).is_some_and(crate::id_app::is_session)
     }
 
     pub fn current_host_id(&self) -> cxx_qt_lib::QString {
+        let _session = enter(self.rust().session);
         // Started from the command line, the configuration becomes the
         // active one only when the stream starts: the arguments name the
         // computer before that (main.qml asks as it enters the stream).
@@ -1519,6 +1653,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn send_mouse_click(self: Pin<&mut Self>, button: i32, is_down: bool) {
+        let _session = enter(self.rust().session);
         // Button 1 is the left one (main.qml getButtonCode).
         if button == 1 {
             super::pointer_in_picture::note_left_button(is_down);
@@ -1531,6 +1666,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn send_mouse_wheel(self: Pin<&mut Self>, angle_x: i32, angle_y: i32) {
+        let _session = enter(self.rust().session);
         let binding = self.as_ref();
         let senders = binding.rust().input_senders.lock().unwrap();
         if let Some(ref s) = *senders {
@@ -1539,6 +1675,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn send_key_event(self: Pin<&mut Self>, key: i32, modifiers: i32, is_down: bool) {
+        let _session = enter(self.rust().session);
         let binding = self.as_ref();
         let senders = binding.rust().input_senders.lock().unwrap();
         if let Some(ref s) = *senders {
@@ -1554,6 +1691,7 @@ impl qobject::StreamBridge {
         is_down: bool,
         is_auto_repeat: bool,
     ) {
+        let _session = enter(self.rust().session);
         let binding = self.as_ref();
         let senders = binding.rust().input_senders.lock().unwrap();
         if let Some(ref s) = *senders {
@@ -1580,6 +1718,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn release_all_keys(self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         let binding = self.as_ref();
         let senders = binding.rust().input_senders.lock().unwrap();
         match *senders {
@@ -1589,36 +1728,46 @@ impl qobject::StreamBridge {
     }
 
     pub fn system_keys_support(self: Pin<&mut Self>) -> QString {
-        QString::from(match qobject::system_keys_support_helper() {
-            1 => "compositor",
-            2 => "grab",
-            3 => "grab-maybe",
-            4 => "window",
-            _ => "no",
-        })
+        let _session = enter(self.rust().session);
+        QString::from(system_keys_kind())
     }
 
     pub fn warp_cursor(self: Pin<&mut Self>, x: i32, y: i32) {
+        let _session = enter(self.rust().session);
         qobject::warp_cursor_helper(x, y);
     }
 
     pub fn set_keyboard_grab(self: Pin<&mut Self>, grab: bool) {
+        let _session = enter(self.rust().session);
         qobject::set_keyboard_grab_helper(grab);
     }
 
     pub fn set_compositor_bypass(self: Pin<&mut Self>, bypass: bool) {
+        let _session = enter(self.rust().session);
         qobject::set_compositor_bypass_helper(bypass);
     }
 
     pub fn set_stream_vsync(self: Pin<&mut Self>, vsync: bool) {
+        let _session = enter(self.rust().session);
         qobject::set_stream_vsync_helper(vsync);
     }
 
-    pub fn set_pointer_locked(self: Pin<&mut Self>, locked: bool) {
+    pub fn set_pointer_locked(mut self: Pin<&mut Self>, locked: bool) {
+        let _session = enter(self.rust().session);
+        if locked {
+            // The moves of a locked pointer go to the session that locked it.
+            // SAFETY: the pointer is only used on this (Qt's) thread, by the
+            // event filter, while the object lives.
+            unsafe {
+                let bridge = self.as_mut().get_unchecked_mut() as *mut qobject::StreamBridge;
+                qobject::register_bridge_instance(bridge);
+            }
+        }
         qobject::set_pointer_locked_helper(locked);
     }
 
     pub fn set_picture_area(self: Pin<&mut Self>, width: f64, height: f64) {
+        let _session = enter(self.rust().session);
         crate::input::set_picture_area(width, height);
     }
 
@@ -1632,6 +1781,7 @@ impl qobject::StreamBridge {
         disable_cuda: bool,
         input_protocol: QString,
     ) {
+        let _session = enter(self.rust().session);
         let render_backend =
             cxx_qt_lib::QString::from(&render_backend_from_disable_cuda(disable_cuda));
         self.update_stream_config_with_backend(
@@ -1657,6 +1807,7 @@ impl qobject::StreamBridge {
         render_backend: QString,
         input_protocol: QString,
     ) {
+        let _session = enter(self.rust().session);
         let res_str = res.to_string();
         let codec_str = codec.to_string().to_lowercase();
         let input_proto_str = input_protocol.to_string().to_lowercase();
@@ -1668,7 +1819,11 @@ impl qobject::StreamBridge {
         // Parse resolution (e.g. "1920x1080" or "720p")
         let mut width = 1280;
         let mut height = 720;
-        if res_str.contains('x') {
+        if res_str == "native" {
+            (width, height) = (0, 0);
+        } else if res_str == "screen" {
+            (width, height) = THIS_SCREEN;
+        } else if res_str.contains('x') {
             let parts: Vec<&str> = res_str.split('x').collect();
             if parts.len() == 2 {
                 if let (Ok(w), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
@@ -1692,7 +1847,9 @@ impl qobject::StreamBridge {
             if let Some(ref mut config) = *active_config_lock {
                 config.width = width;
                 config.height = height;
-                config.fps = fps as u32;
+                if fps as u32 != session_fps(config.fps) {
+                    config.fps = fps as u32;
+                }
                 config.codec = codec_str;
                 config.bitrate = bitrate as u32;
                 config.mouse_queue_limit = mouse_queue_limit as u32;
@@ -1705,7 +1862,9 @@ impl qobject::StreamBridge {
                 crate::stream_memory::apply(&mut new_config);
                 new_config.width = width;
                 new_config.height = height;
-                new_config.fps = fps as u32;
+                if fps as u32 != session_fps(new_config.fps) {
+                    new_config.fps = fps as u32;
+                }
                 new_config.codec = codec_str;
                 new_config.bitrate = bitrate as u32;
                 new_config.mouse_queue_limit = mouse_queue_limit as u32;
@@ -1722,6 +1881,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn poll_stats(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         let failure = STREAM_ERROR.lock().unwrap().take();
         if let Some(message) = failure {
             self.as_mut().stream_failed(QString::from(&message));
@@ -1777,6 +1937,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn poll_cursor(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         let cursor = { PENDING_HOST_CURSOR.lock().unwrap().take() };
         if let Some(cursor) = cursor {
             if cursor_trace_level() >= 2 {
@@ -1874,6 +2035,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn request_settings(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         let mut active_config_lock = ACTIVE_CONFIG.lock().unwrap();
         if active_config_lock.is_none() {
             if let Some(args) = APP_ARGS.get() {
@@ -1884,7 +2046,7 @@ impl qobject::StreamBridge {
             crate::stream_memory::apply(config);
         }
         if let Some(ref config) = *active_config_lock {
-            let res = format!("{}x{}", config.width, config.height);
+            let res = size_name(config.width, config.height);
             let res_qstring = cxx_qt_lib::QString::from(&res);
             let codec_qstring = cxx_qt_lib::QString::from(&config.codec);
             let host_name_qstring = cxx_qt_lib::QString::from(&config.host_name);
@@ -1893,7 +2055,7 @@ impl qobject::StreamBridge {
                 cxx_qt_lib::QString::from(&config.effective_render_backend());
             self.as_mut().settings_loaded(
                 res_qstring,
-                config.fps as i32,
+                session_fps(config.fps) as i32,
                 codec_qstring,
                 config.bitrate as i32,
                 config.mouse_queue_limit as i32,
@@ -1906,10 +2068,12 @@ impl qobject::StreamBridge {
     }
 
     pub fn has_connection_args(self: Pin<&mut Self>) -> bool {
+        let _session = enter(self.rust().session);
         APP_ARGS.get().is_some()
     }
 
     pub fn pending_link_info(self: Pin<&mut Self>) -> QString {
+        let _session = enter(self.rust().session);
         match crate::deeplink::pending_info() {
             Some(i) => QString::from(
                 &serde_json::json!({
@@ -1928,6 +2092,7 @@ impl qobject::StreamBridge {
     /// The answer to a link to an untrusted server. Yes: the session starts
     /// once the link's ticket is traded (`deeplinkReceived`), not here.
     pub fn answer_pending_link(self: Pin<&mut Self>, accept: bool, trust_always: bool) -> bool {
+        let _session = enter(self.rust().session);
         if accept {
             crate::deeplink::confirm_pending(trust_always)
         } else {
@@ -1937,6 +2102,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn poll_events(mut self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         let video_size = PENDING_VIDEO_SIZE.lock().unwrap().take();
         if let Some((w, h)) = video_size {
             self.as_mut().video_size_changed(w as i32, h as i32);
@@ -1960,8 +2126,8 @@ impl qobject::StreamBridge {
             self.as_mut().window_state_changed(QString::from(&message));
         }
         let events = {
-            let mut lock = PENDING_EVENTS.lock().unwrap();
-            std::mem::take(&mut *lock)
+            // Links and their failures are the window's, not a tab's.
+            if self.rust().session == 0 { std::mem::take(&mut *PENDING_EVENTS.lock().unwrap()) } else { Vec::new() }
         };
         for event in events {
             match event {
@@ -1977,14 +2143,17 @@ impl qobject::StreamBridge {
     }
 
     pub fn set_audio(self: Pin<&mut Self>, enabled: bool, volume: i32) {
+        let _session = enter(self.rust().session);
         crate::audio::set_output(enabled, volume.clamp(0, 100) as u32);
     }
 
     pub fn set_record_microphone(self: Pin<&mut Self>, on: bool) {
+        let _session = enter(self.rust().session);
         crate::audio::set_record_microphone(on);
     }
 
     pub fn set_host_mute(self: Pin<&mut Self>, on: bool) {
+        let _session = enter(self.rust().session);
         if crate::audio::set_host_mute(on) {
             if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
                 let _ = tx.send(crate::audio::host_mute_command(on));
@@ -1993,6 +2162,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn set_host_privacy(self: Pin<&mut Self>, on: bool) {
+        let _session = enter(self.rust().session);
         if crate::audio::set_host_privacy(on) {
             if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
                 let _ = tx.send(crate::audio::host_privacy_command(on));
@@ -2001,27 +2171,33 @@ impl qobject::StreamBridge {
     }
 
     pub fn set_share_options(self: Pin<&mut Self>, clipboard: bool, files: bool) {
+        let _session = enter(self.rust().session);
         crate::share::set_options(clipboard, files);
     }
 
     pub fn gamepads_json(self: Pin<&mut Self>) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::gamepad::pads_json())
     }
 
     pub fn set_gamepad_enabled(self: Pin<&mut Self>, enabled: bool) {
+        let _session = enter(self.rust().session);
         crate::gamepad::set_enabled(enabled);
         crate::gamepad::start();
     }
 
     pub fn set_mouse_speed(self: Pin<&mut Self>, percent: i32) {
+        let _session = enter(self.rust().session);
         crate::input::set_mouse_speed(percent);
     }
 
     pub fn vibrate_gamepad(self: Pin<&mut Self>, slot: i32) {
+        let _session = enter(self.rust().session);
         crate::gamepad::vibrate(slot);
     }
 
     pub fn files_open_current(self: Pin<&mut Self>) -> bool {
+        let _session = enter(self.rust().session);
         let args = ACTIVE_CONFIG.lock().unwrap().clone().or_else(|| APP_ARGS.get().cloned());
         match args {
             // The files of what is being shown: the computer's own, or the
@@ -2036,63 +2212,78 @@ impl qobject::StreamBridge {
     }
 
     pub fn files_close(self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         crate::files::close();
     }
 
     pub fn files_version(self: Pin<&mut Self>) -> i32 {
+        let _session = enter(self.rust().session);
         crate::files::version() as i32
     }
 
     pub fn files_state(self: Pin<&mut Self>) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::files::state_json())
     }
 
     pub fn files_list_remote(self: Pin<&mut Self>, path: QString, hidden: bool) {
+        let _session = enter(self.rust().session);
         crate::files::list_remote(path.to_string(), hidden);
     }
 
     pub fn files_remote_op(self: Pin<&mut Self>, op: QString, path: QString, name: QString) {
+        let _session = enter(self.rust().session);
         crate::files::remote_op(&op.to_string(), path.to_string(), name.to_string());
     }
 
     pub fn files_local_places(self: Pin<&mut Self>) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::files::local_places())
     }
 
     pub fn files_list_local(self: Pin<&mut Self>, path: QString, hidden: bool) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::files::list_local(&path.to_string(), hidden))
     }
 
     pub fn files_local_op(self: Pin<&mut Self>, op: QString, path: QString, name: QString) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::files::local_op(&op.to_string(), &path.to_string(), &name.to_string()))
     }
 
     pub fn files_upload(self: Pin<&mut Self>, paths: QString, remote_dir: QString) {
+        let _session = enter(self.rust().session);
         crate::files::upload(local_paths(&paths.to_string()), remote_dir.to_string());
     }
 
     pub fn files_upload_dropped(self: Pin<&mut Self>, paths: QString) {
+        let _session = enter(self.rust().session);
         crate::files::upload_to_downloads(local_paths(&paths.to_string()));
     }
 
     pub fn files_download(self: Pin<&mut Self>, names: QString, remote_dir: QString, local_dir: QString) {
+        let _session = enter(self.rust().session);
         let names = names.to_string().lines().map(str::to_string).filter(|n| !n.is_empty()).collect();
         crate::files::download(names, remote_dir.to_string(), std::path::PathBuf::from(local_dir.to_string()));
     }
 
     pub fn files_cancel(self: Pin<&mut Self>, id: QString) {
+        let _session = enter(self.rust().session);
         crate::files::cancel(&id.to_string());
     }
 
     pub fn files_clear_finished(self: Pin<&mut Self>) {
+        let _session = enter(self.rust().session);
         crate::files::clear_finished();
     }
 
     pub fn chat_send(self: Pin<&mut Self>, text: QString) -> bool {
+        let _session = enter(self.rust().session);
         crate::chat::send(&text.to_string(), None)
     }
 
     pub fn chat_send_file(self: Pin<&mut Self>, name: QString, size: f64, path: QString) -> bool {
+        let _session = enter(self.rust().session);
         let file = common::ChatFile {
             name: name.to_string(),
             size: if size.is_finite() && size > 0.0 { size as u64 } else { 0 },
@@ -2102,14 +2293,17 @@ impl qobject::StreamBridge {
     }
 
     pub fn chat_version(self: Pin<&mut Self>) -> i32 {
+        let _session = enter(self.rust().session);
         crate::chat::version() as i32
     }
 
     pub fn chat_state(self: Pin<&mut Self>) -> QString {
+        let _session = enter(self.rust().session);
         QString::from(&crate::chat::state_json())
     }
 
     pub fn load_store(self: Pin<&mut Self>, name: QString) -> QString {
+        let _session = enter(self.rust().session);
         let data = store_path(&name.to_string())
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
@@ -2117,6 +2311,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn save_store(self: Pin<&mut Self>, name: QString, json: QString) {
+        let _session = enter(self.rust().session);
         let Some(path) = store_path(&name.to_string()) else { return };
         let json = json.to_string();
         if serde_json::from_str::<serde_json::Value>(&json).is_err() {
@@ -2127,24 +2322,29 @@ impl qobject::StreamBridge {
     }
 
     pub fn screen_refresh_rate(self: Pin<&mut Self>) -> f64 {
+        let _session = enter(self.rust().session);
         qobject::window_screen_refresh_rate()
     }
 
     pub fn has_picture(&self) -> bool {
+        let _session = enter(self.rust().session);
         PICTURE_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn app_window_mode(&self) -> bool {
+        let _session = enter(self.rust().session);
         let active = ACTIVE_CONFIG.lock().unwrap().clone();
         active.or_else(|| APP_ARGS.get().cloned()).is_some_and(|a| app_window_args(&a))
     }
 
     pub fn opens_app(&self) -> bool {
+        let _session = enter(self.rust().session);
         let active = ACTIVE_CONFIG.lock().unwrap().clone();
         active.or_else(|| APP_ARGS.get().cloned()).is_some_and(|a| a.app_id.is_some_and(|id| id > 0))
     }
 
     pub fn send_window_command(self: Pin<&mut Self>, json: QString) {
+        let _session = enter(self.rust().session);
         let text = json.to_string();
         // Only the window commands the agent knows (agent input.rs).
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return };
@@ -2158,12 +2358,14 @@ impl qobject::StreamBridge {
     }
 
     pub unsafe fn set_popup_sink(self: Pin<&mut Self>, slot: i32, sink: *mut qobject::QVideoSink) {
+        let _session = enter(self.rust().session);
         if let Some(s) = POPUP_SINKS.get(slot.max(0) as usize) {
             *s.lock().unwrap() = (!sink.is_null()).then_some(sink as usize);
         }
     }
 
     pub fn open_app_window(self: Pin<&mut Self>, display_id: QString) {
+        let _session = enter(self.rust().session);
         let display = display_id.to_string();
         if !display.starts_with("window:") || display[7..].parse::<i64>().is_err() {
             return;
@@ -2176,6 +2378,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn open_full_remote(self: Pin<&mut Self>, display_id: QString, width: i32, height: i32) {
+        let _session = enter(self.rust().session);
         let display = display_id.to_string();
         if !is_monitor_id(&display) {
             return;
@@ -2198,6 +2401,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn full_remote_open(&self) -> bool {
+        let _session = enter(self.rust().session);
         let mut slot = FULL_REMOTE.lock().unwrap();
         let running = matches!(slot.as_mut().map(|c| c.try_wait()), Some(Ok(None)));
         if !running {
@@ -2208,6 +2412,7 @@ impl qobject::StreamBridge {
     }
 
     pub fn starts_full_screen(&self) -> bool {
+        let _session = enter(self.rust().session);
         std::env::var_os("LUNARIS_START_FULL_SCREEN").is_some()
     }
 }
@@ -2231,7 +2436,7 @@ fn another_client(display: &str) -> Option<std::process::Command> {
     command
         .env_remove("LUNARIS_START_FULL_SCREEN")
         .args(["--server", &args.server_url, "--host-id", &args.host_id, "--display", display])
-        .args(["--fps", &args.fps.to_string(), "--bitrate", &args.bitrate.to_string(), "--codec", &args.codec])
+        .args(["--fps", &session_fps(args.fps).to_string(), "--bitrate", &args.bitrate.to_string(), "--codec", &args.codec])
         .args(["--render-backend", &args.render_backend, "--input-protocol", &args.input_protocol])
         .args(["--host-name", &args.host_name])
         // The sign-in stays off the command line (other users can read it).
@@ -2363,10 +2568,12 @@ fn cursor_trace_enabled() -> bool {
 }
 
 /// The number of the newest `host_cursor` message used (0: none yet).
-static LAST_HOST_CURSOR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_HOST_CURSOR_SEQ: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 /// When that message came (milliseconds of `cursor_clock_ms`).
-static LAST_HOST_CURSOR_SEQ_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_HOST_CURSOR_SEQ_AT: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 /// How long a message can be late. After that long without a newer one, a
 /// lower number is a host that counts from 1 again (a new session, also one
@@ -2513,7 +2720,8 @@ fn handle_host_cursor_message(data: &[u8]) {
     // LUNARIS_CURSOR_TRACE=1: what the host says of its pointer, one line
     // each time it changes (not for a new position).
     if cursor_trace_enabled() {
-        static LAST: std::sync::Mutex<Option<(bool, String, bool, bool, bool)>> = std::sync::Mutex::new(None);
+        static LAST: crate::per_session::PerSession<std::sync::Mutex<Option<(bool, String, bool, bool, bool)>>> =
+            crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
         let has_image = !cursor.image_data_url.is_empty();
         let now = (visible, cursor.kind.clone(), in_window_move_size, pointer_maybe_in_picture, pointer_always_in_picture);
         let mut last = LAST.lock().unwrap();
@@ -2600,7 +2808,7 @@ async fn connect_webtransport_input(
     let stats = pc.get_stats(std::time::Instant::now(), StatsSelector::None).await;
     let selected = crate::connection_path::selected_pair(&stats);
     if let Some(pair) = selected {
-        if let Some(RTCStatsReportEntry::RemoteCandidate(remote)) = stats.get(&pair.remote_candidate_id) {
+        if let Some(RTCStatsReportEntry::RemoteCandidate(remote)) = crate::connection_path::candidate(&stats, &pair.remote_candidate_id) {
             if remote.candidate_type != RTCIceCandidateType::Relay {
                 if let Some(address) = remote.address.as_ref().filter(|a| !a.is_empty()) {
                     hosts.push(address.clone());
@@ -3078,6 +3286,9 @@ async fn handle_remote_track(
             const RTP_REORDER_LIMIT: usize = 1024;
             let (rtp_tx, mut rtp_rx) = tokio::sync::mpsc::channel(RTP_QUEUE_LIMIT);
             let track_clone_reader = Arc::clone(&track_clone);
+            // Bitrate "Auto" (0): judged by the packets as they come in.
+            let mut auto = if popup { None } else { crate::auto_bitrate::of_session() };
+            let send_time = crate::auto_bitrate::send_time_id();
             tokio::spawn(async move {
                 while let Some(event) = track_clone_reader.poll().await {
                     let rtp_packet = match event {
@@ -3087,6 +3298,18 @@ async fn handle_remote_track(
                     };
                     if rtp_packet.payload.is_empty() {
                         continue;
+                    }
+                    if let Some(auto) = auto.as_mut() {
+                        let sent = rtp_packet.header.get_extension(send_time).filter(|p| p.len() == 3);
+                        let sent = sent.map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]));
+                        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                        let size = rtp_packet.payload.len() + 12;
+                        if let Some(kbps) = auto.packet(rtp_packet.header.sequence_number, size, sent, clock, std::time::Instant::now()) {
+                            println!("Bitrate for this network: {kbps} kbps");
+                            if let Some(tx) = GENERAL_OUT.lock().unwrap().as_ref() {
+                                let _ = tx.send(serde_json::json!({ "type": "set_bitrate", "value": kbps }).to_string());
+                            }
+                        }
                     }
                     match rtp_tx.try_send(rtp_packet) {
                         Ok(()) => {
@@ -3119,7 +3342,7 @@ async fn handle_remote_track(
                 }
             });
 
-            let thread_handle = std::thread::spawn(move || {
+            let thread_handle = crate::per_session::spawn(move || {
                 let mut decoder = decoder;
                 let mut annex_b_buf = annex_b_buf;
                 let mut av1_assembler = av1_assembler;
@@ -4028,6 +4251,7 @@ fn track_has_more(event: Option<&TrackRemoteEvent>) -> bool {
 
 async fn setup_peer_connection(
     ice_servers: Option<Vec<common::RtcIceServer>>,
+    path: crate::connection_path::Path,
     outbox_tx: tokio::sync::mpsc::UnboundedSender<ClientMessage>,
     host_id: String,
     sink_wrapper: VideoSinkWrapper,
@@ -4218,7 +4442,12 @@ async fn setup_peer_connection(
     // The relay over TLS where UDP to it is blocked (turn-stream); kept as
     // long as the peer connection below.
     let mut relay_bridge = None;
-    let webrtc_ice_servers = if let Some(servers) = ice_servers {
+    // Google's STUN for a server that hands none over (older ones).
+    let ice_servers = ice_servers.unwrap_or_else(|| {
+        vec![common::RtcIceServer { urls: vec!["stun:stun.l.google.com:19302".to_string()], username: None, credential: None }]
+    });
+    let webrtc_ice_servers = {
+        let servers = path.servers(ice_servers);
         let (servers, bridge) = turn_stream::prepare(servers).await;
         relay_bridge = bridge;
         servers
@@ -4229,15 +4458,14 @@ async fn setup_peer_connection(
                 credential: s.credential.unwrap_or_default(),
             })
             .collect()
-    } else {
-        vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".to_string()],
-            ..Default::default()
-        }]
     };
 
     let config = RTCConfigurationBuilder::default()
         .with_ice_servers(webrtc_ice_servers)
+        .with_ice_transport_policy(match path {
+            crate::connection_path::Path::Relay => rtc::peer_connection::configuration::RTCIceTransportPolicy::Relay,
+            _ => rtc::peer_connection::configuration::RTCIceTransportPolicy::All,
+        })
         .build();
 
     let state = ConnState(Arc::new(std::sync::Mutex::new((
@@ -4329,10 +4557,10 @@ async fn send_relative_packet(
         if let Some(ref chan) = cached_chan {
             let mut cached_buffer_ok = true;
             if mouse_queue_limit > 0 {
-                static LAST_CHECK: std::sync::Mutex<Option<std::time::Instant>> =
-                    std::sync::Mutex::new(None);
-                static LAST_RESULT: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(true);
+                static LAST_CHECK: crate::per_session::PerSession<std::sync::Mutex<Option<std::time::Instant>>> =
+                    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
+                static LAST_RESULT: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+                    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(true));
                 let now = std::time::Instant::now();
                 let should_check = {
                     let mut guard = LAST_CHECK.lock().unwrap();
@@ -4382,10 +4610,13 @@ async fn run_webrtc_client_task(
     encoder: Option<String>,
     display_id: Option<String>,
     source_id: Option<String>,
+    connection_path: crate::connection_path::Path,
     sink_wrapper: VideoSinkWrapper,
     input_senders: Arc<Mutex<Option<super::input::InputSenders>>>,
     active_decoder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 ) -> Result<(), anyhow::Error> {
+    // Its screens are kept for Stream settings of the home window.
+    let of_the_host_itself = source_id.is_none() && host_id != "direct";
     // A computer reached by ID: the hub names the STUN servers.
     let mut id_ice = None;
     let (mut ws_write, mut ws_read): (crate::server_cert::WsTx, crate::server_cert::WsRx) = if server_url == crate::id_app::SERVER {
@@ -4433,8 +4664,9 @@ async fn run_webrtc_client_task(
         keyboard: kb_tx,
         mouse_abs: ma_tx,
         mouse_rel: mr_tx,
-        stream_width: width,
-        stream_height: height,
+        // Until the host says its own.
+        stream_width: asked_size(width, height).map_or(1920, |s| s.0),
+        stream_height: asked_size(width, height).map_or(1080, |s| s.1),
     };
     // A new connection: its host says its own size.
     super::input::set_stream_size(None);
@@ -4536,10 +4768,10 @@ async fn run_webrtc_client_task(
                 if let Some(ref chan) = cached_chan {
                     let mut cached_buffer_ok = true;
                     if mouse_queue_limit > 0 {
-                        static LAST_CHECK: std::sync::Mutex<Option<std::time::Instant>> =
-                            std::sync::Mutex::new(None);
-                        static LAST_RESULT: std::sync::atomic::AtomicBool =
-                            std::sync::atomic::AtomicBool::new(true);
+                        static LAST_CHECK: crate::per_session::PerSession<std::sync::Mutex<Option<std::time::Instant>>> =
+                            crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
+                        static LAST_RESULT: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+                            crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(true));
                         let now = std::time::Instant::now();
                         let should_check = {
                             let mut guard = LAST_CHECK.lock().unwrap();
@@ -4681,6 +4913,7 @@ async fn run_webrtc_client_task(
     // client's chroma setting).
     let (request_codec, request_chroma) = split_chroma_codec(&codec_str);
     let mut codec_str = codec_str;
+    let asked_bitrate = crate::auto_bitrate::begin(width, height, fps, bitrate);
 
     // Colourspace and range asked of the host (None: the host default); the
     // untagged-frame fallbacks of the renderers assume what was asked.
@@ -4693,10 +4926,10 @@ async fn run_webrtc_client_task(
     // The session request, sent with the codec to use.
     let request_template = SignalingMessage::RequestSession {
         host_id: host_id.clone(),
-        width: Some(width),
-        height: Some(height),
+        width: asked_size(width, height).map(|s| s.0),
+        height: asked_size(width, height).map(|s| s.1),
         fps: Some(fps),
-        bitrate: Some(bitrate),
+        bitrate: Some(asked_bitrate),
         codec: Some(request_codec.clone()),
         app_id,
         encoder,
@@ -4796,6 +5029,9 @@ async fn run_webrtc_client_task(
                             serde_json::to_string(&displays).unwrap_or_else(|_| "[]".to_string());
                         let encoders_json =
                             serde_json::to_string(&encoders).unwrap_or_else(|_| "[]".to_string());
+                        if of_the_host_itself {
+                            crate::computer_lists::seen(&host_id, crate::computer_lists::Lists::of(&displays, &encoders, gpu_info.as_deref(), host_os.as_deref()));
+                        }
                         *PENDING_CAPABILITIES.lock().unwrap() = Some(PendingCapabilities {
                             displays_json,
                             encoders_json,
@@ -4821,6 +5057,7 @@ async fn run_webrtc_client_task(
                         crate::decoder::set_host_picture_size(width.zip(height));
                         if let Some(size) = width.zip(height) {
                             super::input::set_stream_size(Some(size));
+                            crate::auto_bitrate::set_size(size.0, size.1);
                             *PENDING_VIDEO_SIZE.lock().unwrap() = Some(size);
                         }
                         let host_os = host_os.unwrap_or_default().to_ascii_lowercase();
@@ -4875,6 +5112,7 @@ async fn run_webrtc_client_task(
 
                             let (pc, pc_state) = match setup_peer_connection(
                                 ice_servers.or_else(|| id_ice.clone()),
+                                connection_path,
                                 outbox_tx.clone(),
                                 host_id.clone(),
                                 sink_wrapper.clone(),
@@ -4909,6 +5147,7 @@ async fn run_webrtc_client_task(
                             match RTCSessionDescription::offer(sdp.sdp.clone()) {
                                 Ok(rtc_sdp) => {
                                     println!("SDP Offer received:\n{}", sdp.sdp);
+                                    crate::auto_bitrate::read_offer(&sdp.sdp);
                                     if let Err(e) = pc.set_remote_description(rtc_sdp).await {
                                         eprintln!("Failed to set remote description: {:?}", e);
                                         continue;
@@ -5006,6 +5245,9 @@ async fn run_webrtc_client_task(
                             peer_connection = Some(pc);
                         }
                     }
+                    SignalingMessage::IceCandidate { candidate, .. } if !connection_path.takes(&candidate.candidate) => {
+                        println!("Skipped a remote candidate not on the chosen path ({:?})", connection_path);
+                    }
                     SignalingMessage::IceCandidate { candidate, .. } => {
                         let rtc_cand = RTCIceCandidateInit {
                             candidate: candidate.candidate,
@@ -5083,6 +5325,18 @@ async fn run_webrtc_client_task(
         let _ = pc.close().await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn the_names_and_what_an_encoder_takes() {
+        assert_eq!((size_name(0, 0).as_str(), size_name(1, 1).as_str(), size_name(1280, 720).as_str()), ("native", "screen", "1280x720"));
+        assert_eq!((encodable(2561, 1601), encodable(0, 0), encodable(9000, 5000)), ((2560, 1600), (1920, 1080), (7680, 4320)));
+        assert_eq!((session_size(0, 0), session_size(1280, 720)), ((0, 0), (1280, 720)));
+    }
 }
 
 #[cfg(test)]

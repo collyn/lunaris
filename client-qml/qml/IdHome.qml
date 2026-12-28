@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // The app's first screen: this computer's ID and password for someone who
-// helps here, and the box that reaches another computer by its ID. No
+// helps here (HerePanel.qml), and the box that reaches another computer by its ID. No
 // server and no account (home_bridge.rs `id`, id_app.rs). The very first
 // time it asks what the app is wanted for; this computer lets nobody in
 // before that was answered with "help me".
@@ -16,22 +16,23 @@ Item {
     property var home: null
     property var st: ({})
     readonly property var ids: st.id || ({})
-    readonly property var here: ids.here || ({})
-    readonly property bool sharing: here.enabled === true
-    readonly property bool agentHere: here.agent === "here"
     readonly property bool welcome: ids.welcome === true
     readonly property bool opening: String(st.connecting || "") !== ""
     // What went wrong with a stream or a link, else what was wrong with
     // what was typed here.
     property string localError: ""
     readonly property string errorText: localError !== "" ? I18n.t(localError) : I18n.tError(String(st.error || ""))
-    // Shown with the eye only, and not for longer than it takes to read out.
-    property bool passwordShown: false
-    property alias passwordHides: hidePassword.interval
-    Timer { id: hidePassword; interval: 30000; running: view.passwordShown; onTriggered: view.passwordShown = false }
-    // "ID copied", for a moment.
-    property string copiedText: ""
+    property alias passwordShown: herePanel.passwordShown
+    property alias passwordHides: herePanel.passwordHides
+    function invitation() { return herePanel.invitation(); }
+    /// This computer's ID and password are in the menu beside this page.
+    property bool panelBeside: false
     readonly property bool narrow: width < 760 || height < 460
+
+    /// How the computers are listed (HomeView.qml), kept by the window.
+    property alias look: computers.look
+    property alias type: computers.type
+    signal looked()
 
     signal serverRequested()
     /// This computer's own page (who may connect, its server).
@@ -56,7 +57,14 @@ Item {
     /// Lunadesk's page that connects by ID. The ID is after the "#": it
     /// stays in the browser.
     function webLink(id) { return "https://app.lunadesk.net/remote" + (id !== "" ? "#id=" + id : ""); }
-    property var openLink: function (link) { Qt.openUrlExternally(link); }
+    property var openLink: function (link) { return Qt.openUrlExternally(link); }
+    /// Opens a page and says so: a browser that is open already may take it
+    /// as a tab behind this window or on another screen.
+    function browse(link) {
+        linkSaid.link = link;
+        linkSaid.failed = openLink(link) === false;
+        linkGone.restart();
+    }
     function opened(id) { return (st.open || []).indexOf(id) >= 0; }
     function digitsOf(text) { return String(text || "").replace(/[\s-]/g, ""); }
     function computer(id) {
@@ -104,18 +112,6 @@ Item {
         passwordDialog.close();
     }
 
-    function copy(text, what) {
-        clip.text = text;
-        clip.selectAll();
-        clip.copy();
-        clip.text = "";
-        copiedText = what;
-        copiedTimer.restart();
-    }
-    function invitation() {
-        return I18n.t("My Lunaris ID: %1\nPassword: %2").arg(here.id || "").arg(here.password || "");
-    }
-
     function ago(seconds) {
         if (!seconds) return "";
         var days = Math.floor((Date.now() / 1000 - seconds) / 86400);
@@ -129,7 +125,7 @@ Item {
 
     onHomeChanged: reload()
     Component.onCompleted: reload()
-    onVisibleChanged: if (visible) reload(); else { passwordShown = false; passwordDialog.close(); chooser.close(); hereMenu.close(); passwordField.text = ""; }
+    onVisibleChanged: if (visible) reload(); else { passwordDialog.close(); passwordField.text = ""; }
 
     Connections {
         target: view.home
@@ -137,7 +133,6 @@ Item {
         function onChanged() { view.reload(); }
     }
     TextEdit { id: clip; visible: false }
-    Timer { id: copiedTimer; interval: 2500; onTriggered: view.copiedText = "" }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
@@ -229,18 +224,10 @@ Item {
         }
     }
 
-    // A label and its value, beside a bar.
-    component Barred: RowLayout {
-        default property alias content: barredColumn.data
-        Layout.fillWidth: true
-        spacing: 12
-        Rectangle { Layout.fillHeight: true; implicitWidth: 3; radius: 1.5; color: Theme.accent }
-        ColumnLayout { id: barredColumn; Layout.fillWidth: true; spacing: 0 }
-    }
-
     // ---- The screen ----
-    // This computer beside the others; all of it one page that scrolls in a
-    // narrow or low window (else only the list of computers does).
+    // This computer beside the box for another one, and under both the list
+    // of computers, as wide as the page; all of it one page that scrolls in
+    // a narrow or low window (else only the list does).
     Item {
         anchors.fill: parent
         visible: !view.welcome
@@ -266,146 +253,26 @@ Item {
                 columnSpacing: 40
                 rowSpacing: 24
 
-                // This computer: its ID and password, each beside a bar.
+                // This computer, unless the menu beside this page has it.
                 Item {
                     objectName: "idPanel"
+                    visible: !view.panelBeside
                     Layout.alignment: Qt.AlignTop
                     Layout.fillWidth: view.narrow
-                    Layout.preferredWidth: view.narrow ? -1 : 290
+                    Layout.preferredWidth: view.narrow ? -1 : Math.min(460, Math.round(page.width * 0.47))
                     // The other computer comes first in a narrow window.
                     Layout.row: view.narrow ? 1 : 0
                     Layout.column: 0
-                    Layout.rowSpan: view.narrow ? 1 : 2
-                    implicitHeight: hereColumn.implicitHeight + (view.narrow ? 24 : 0)
+                    implicitHeight: herePanel.implicitHeight + (view.narrow ? 24 : 0)
 
                     Rectangle { visible: view.narrow; width: parent.width; height: 1; color: Theme.border }
-                    ColumnLayout {
-                        id: hereColumn
+                    Rectangle { visible: !view.narrow; x: parent.width + page.columnSpacing / 2; width: 1; height: parent.height; color: Theme.border }
+                    HerePanel {
+                        id: herePanel
                         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                        spacing: 6
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text { Layout.fillWidth: true; text: I18n.t("This computer"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; elide: Text.ElideRight }
-                            BusyIndicator { visible: view.here.busy === true; running: visible; implicitWidth: 24; implicitHeight: 24 }
-                            Toggle {
-                                objectName: "idShare"
-                                Accessible.name: I18n.t("Let someone control this computer")
-                                enabled: view.here.busy !== true && view.here.agent !== "asking"
-                                // The switch shows what the computer does,
-                                // not what was pressed.
-                                checkable: false
-                                checked: view.sharing
-                                onClicked: view.home.idShare(!view.sharing)
-                            }
-                        }
-                        Text {
-                            objectName: "idOffText"
-                            visible: !view.sharing
-                            Layout.fillWidth: true
-                            text: view.here.agent === "asking" ? "" : I18n.t("Off. Nobody can connect to this computer by ID. You can still control others.")
-                            color: Theme.textMuted
-                            font.pixelSize: 14
-                            lineHeight: 1.2
-                            wrapMode: Text.WordWrap
-                        }
-                        Text {
-                            visible: view.sharing && view.here.guests === true
-                            Layout.fillWidth: true
-                            text: I18n.t("Give this ID and password to someone you trust, and they can control this computer.")
-                            color: Theme.textMuted
-                            font.pixelSize: 14
-                            lineHeight: 1.2
-                            wrapMode: Text.WordWrap
-                        }
-                        // Set up for accounts only: the password alone is
-                        // not enough, and the person should know.
-                        ColumnLayout {
-                            objectName: "idAccountsOnly"
-                            visible: view.sharing && view.here.guests !== true
-                            Layout.fillWidth: true
-                            spacing: 0
-                            Text { Layout.fillWidth: true; text: I18n.t("Only the Lunadesk accounts you allowed can connect."); color: Theme.textMuted; font.pixelSize: 14; wrapMode: Text.WordWrap }
-                            LinkButton { objectName: "idLetAnyone"; enabled: view.here.busy !== true; text: I18n.t("Let in anyone with the password"); onClicked: view.home.idLetAnyone() }
-                        }
-
-                        Barred {
-                            visible: view.sharing
-                            Layout.topMargin: 12
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text { Layout.fillWidth: true; text: "ID"; color: Theme.textMuted; font.pixelSize: 13 }
-                                IconButton { id: moreButton; objectName: "idMore"; iconName: "more"; tip: I18n.t("More"); onClicked: hereMenu.popup(this, 0, height) }
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Text {
-                                    objectName: "idHere"
-                                    Layout.fillWidth: true
-                                    Layout.maximumWidth: Math.ceil(implicitWidth) + 1
-                                    text: view.here.id || ""
-                                    color: Theme.textStrong
-                                    font.pixelSize: 25
-                                    fontSizeMode: Text.HorizontalFit
-                                    minimumPixelSize: 16
-                                    TapHandler { onTapped: view.copy(view.here.id, I18n.t("ID copied")) }
-                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                }
-                                IconButton { objectName: "idCopy"; iconName: "copy"; tip: I18n.t("Copy the ID"); onClicked: view.copy(view.here.id, I18n.t("ID copied")) }
-                                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
-                            }
-                        }
-                        Barred {
-                            visible: view.sharing
-                            Layout.topMargin: 12
-                            Text { Layout.fillWidth: true; text: I18n.t("Password"); color: Theme.textMuted; font.pixelSize: 13 }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-                                Text {
-                                    objectName: "idPassword"
-                                    Layout.fillWidth: true
-                                    text: view.passwordShown ? (view.here.password || "") : "••••••••"
-                                    textFormat: Text.PlainText
-                                    color: Theme.textStrong
-                                    font.pixelSize: 17
-                                    fontSizeMode: Text.HorizontalFit
-                                    minimumPixelSize: 12
-                                    elide: Text.ElideRight
-                                }
-                                IconButton { objectName: "idEye"; iconName: view.passwordShown ? "eyeOff" : "eye"; tip: view.passwordShown ? I18n.t("Hide the password") : I18n.t("Show the password"); onClicked: view.passwordShown = !view.passwordShown }
-                                IconButton { objectName: "idNewPassword"; iconName: "refresh"; tip: I18n.t("New password"); enabled: view.here.busy !== true; onClicked: view.home.idNewPassword() }
-                                IconButton { objectName: "idChoose"; iconName: "edit"; tip: I18n.t("Choose the password"); enabled: view.here.busy !== true; onClicked: chooser.open() }
-                            }
-                        }
-
-                        RowLayout {
-                            visible: view.sharing
-                            Layout.topMargin: 12
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: view.here.online === true ? Theme.success : Theme.warning }
-                            Text {
-                                objectName: "idOnline"
-                                Layout.fillWidth: true
-                                text: view.copiedText !== "" ? view.copiedText : view.here.online === true ? I18n.t("Ready for connections") : I18n.t("Connecting to Lunadesk…")
-                                color: Theme.textMuted
-                                font.pixelSize: 13
-                                wrapMode: Text.WordWrap
-                            }
-                        }
-                        Text {
-                            objectName: "idHereError"
-                            visible: text !== ""
-                            Layout.fillWidth: true
-                            // A password that was not taken says why.
-                            readonly property var m: view.st.machine || ({})
-                            text: view.here.error ? I18n.t(String(view.here.error)) : m.about === "id" && m.bad === true ? I18n.tError(String(m.said || "")) : ""
-                            textFormat: Text.PlainText
-                            color: Theme.danger
-                            font.pixelSize: 13
-                            wrapMode: Text.WordWrap
-                        }
+                        home: view.home
+                        roomy: view.narrow
+                        onSettingsRequested: view.settingsRequested()
                     }
                 }
 
@@ -414,7 +281,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
                     Layout.row: 0
-                    Layout.column: view.narrow ? 0 : 1
+                    Layout.column: view.narrow || view.panelBeside ? 0 : 1
+                    Layout.columnSpan: view.panelBeside && !view.narrow ? 2 : 1
                     spacing: 8
                     Text { Layout.fillWidth: true; text: I18n.t("Control another computer"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
                     Text { Layout.topMargin: 6; text: I18n.t("ID of the other computer"); color: Theme.text; font.pixelSize: 14 }
@@ -423,7 +291,8 @@ Item {
                         Layout.fillWidth: true
                         // The browser's button beside the other where it fits.
                         readonly property bool roomy: width >= 540
-                        columns: roomy ? 3 : 2
+                        function openWeb() { var d = view.digitsOf(idField.text); view.browse(view.webLink(/^\d{12}$/.test(d) ? d : "")); }
+                        columns: roomy || !view.narrow ? 3 : 2
                         columnSpacing: 10
                         rowSpacing: 8
                         InputField {
@@ -450,10 +319,19 @@ Item {
                         PrimaryButton { objectName: "idConnect"; implicitHeight: 46; leftPadding: 24; rightPadding: 24; text: view.opening ? I18n.t("Connecting…") : I18n.t("Connect"); enabled: !view.opening; onClicked: view.start(idField.text) }
                         SecondaryButton {
                             objectName: "idWeb"
+                            visible: idRow.roomy || view.narrow
                             implicitHeight: idRow.roomy ? 46 : 36
                             Layout.columnSpan: idRow.roomy ? 1 : 2
                             text: I18n.t("Open in the browser")
-                            onClicked: { var d = view.digitsOf(idField.text); view.openLink(view.webLink(/^\d{12}$/.test(d) ? d : "")); }
+                            onClicked: idRow.openWeb()
+                        }
+                        // The same with no room for the words: as on the cards.
+                        IconButton {
+                            objectName: "idWebSmall"
+                            visible: !idRow.roomy && !view.narrow
+                            implicitWidth: 40; implicitHeight: 40; iconSize: 20
+                            iconName: "globe"; tip: I18n.t("Open in the browser")
+                            onClicked: idRow.openWeb()
                         }
                     }
                     RowLayout {
@@ -470,7 +348,8 @@ Item {
                     id: computers
                     objectName: "homeView"
                     Layout.row: view.narrow ? 2 : 1
-                    Layout.column: view.narrow ? 0 : 1
+                    Layout.column: 0
+                    Layout.columnSpan: view.narrow ? 1 : 2
                     Layout.fillWidth: true
                     Layout.fillHeight: !view.narrow
                     Layout.minimumHeight: 0
@@ -479,9 +358,10 @@ Item {
                     flat: view.narrow
                     quiet: true
                     home: view.home
-                    openLink: function (link) { if (link !== "") view.openLink(link); }
+                    openLink: function (link) { if (link !== "") view.browse(link); }
                     onFilesOpened: (id) => view.filesOpened(id)
                     onSignInAsked: view.serverRequested()
+                    onLooked: view.looked()
                     onIdAsked: (id) => view.start(id)
                     onIdMenuAsked: (id, item) => { rowMenu.of = view.computer(id) || ({ id: id }); rowMenu.popup(item, 0, item.height); }
                     onReached: (y, size) => {
@@ -495,35 +375,10 @@ Item {
     }
 
     ThemedMenu {
-        id: hereMenu
-        MenuItem { objectName: "idCopyBoth"; text: I18n.t("Copy the ID and the password"); onTriggered: view.copy(view.invitation(), I18n.t("ID and password copied")) }
-        MenuItem { objectName: "idHereSettings"; text: I18n.t("Who can connect…"); onTriggered: view.settingsRequested() }
-    }
-    DialogFrame {
-        id: chooser
-        objectName: "idChooser"
-        width: Math.min(440, view.width - 32)
-        onOpened: chosenField.input.forceActiveFocus()
-        onClosed: chosenField.text = ""
-        function keep() { if (chosenField.text.trim() === "") return; view.home.machineId("password", chosenField.text); close(); }
-        contentItem: ColumnLayout {
-            spacing: 14
-            Text { Layout.fillWidth: true; text: I18n.t("Choose the password"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
-            InputField { id: chosenField; objectName: "idChosen"; password: true; input.maximumLength: 128; onAccepted: chooser.keep() }
-            Text { Layout.fillWidth: true; text: I18n.t("At least 12 characters (spaces do not count) and hard to guess; not the ID, the computer's name or your name."); color: Theme.textMuted; font.pixelSize: 13; wrapMode: Text.WordWrap }
-            RowLayout {
-                Layout.alignment: Qt.AlignRight
-                spacing: 10
-                SecondaryButton { text: I18n.t("Cancel"); onClicked: chooser.close() }
-                PrimaryButton { objectName: "idChooseKeep"; text: I18n.t("Save"); onClicked: chooser.keep() }
-            }
-        }
-    }
-
-    ThemedMenu {
         id: rowMenu
         property var of: ({})
-        MenuItem { objectName: "idRowWeb"; text: I18n.t("Open in the browser"); onTriggered: view.openLink(view.webLink(rowMenu.of.id)) }
+        MenuItem { objectName: "idRowWeb"; text: I18n.t("Open in the browser"); onTriggered: view.browse(view.webLink(rowMenu.of.id)) }
+        MenuItem { objectName: "idRowStream"; text: I18n.t("Stream settings…"); onTriggered: computers.streamSettings(rowMenu.of.id, view.nameOf(rowMenu.of.id)) }
         MenuItem { objectName: "idRename"; text: I18n.t("Name…"); onTriggered: { renameField.text = rowMenu.of.name || ""; renameDialog.of = rowMenu.of.id; renameDialog.open(); renameField.input.forceActiveFocus(); } }
         MenuItem { objectName: "idForget"; text: I18n.t("Remove from the list"); onTriggered: view.home.idForget(rowMenu.of.id) }
     }
@@ -578,6 +433,36 @@ Item {
                 SecondaryButton { implicitHeight: 42; text: I18n.t("Back"); onClicked: passwordDialog.close() }
                 PrimaryButton { objectName: "idPasswordConnect"; implicitHeight: 42; text: I18n.t("Connect"); onClicked: view.sendPassword() }
             }
+        }
+    }
+
+    Rectangle {
+        id: linkSaid
+        objectName: "linkSaid"
+        property string link: ""
+        property bool failed: false
+        visible: link !== ""
+        z: 10
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 20 }
+        width: Math.min(view.width - 32, saidRow.implicitWidth + 28)
+        height: saidRow.implicitHeight + 16
+        radius: Theme.radius
+        color: Theme.surface3
+        border.width: 1; border.color: Theme.borderStrong
+        Timer { id: linkGone; interval: 12000; onTriggered: linkSaid.link = "" }
+        RowLayout {
+            id: saidRow
+            anchors { fill: parent; leftMargin: 14; rightMargin: 8 }
+            spacing: 10
+            Text {
+                objectName: "linkSaidText"
+                Layout.fillWidth: true
+                text: linkSaid.failed ? I18n.t("The browser could not be opened. Copy the link and open it yourself.")
+                                      : I18n.t("Opened in your browser. It may be behind this window or on another screen.")
+                color: Theme.textStrong; font.pixelSize: 13; wrapMode: Text.WordWrap
+            }
+            SecondaryButton { objectName: "linkSaidCopy"; implicitHeight: 32; text: I18n.t("Copy link"); onClicked: { clip.text = linkSaid.link; clip.selectAll(); clip.copy(); clip.text = ""; linkSaid.link = ""; } }
+            IconButton { iconName: "close"; tip: I18n.t("Close"); onClicked: linkSaid.link = "" }
         }
     }
 }

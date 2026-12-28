@@ -37,12 +37,12 @@ Item {
 
         function test_maybe_alone_hides_nothing() {
             bridge.hostOsUpdated("Windows");
-            app.hostCursorMouseDown = true;
+            app.session.hostCursorMouseDown = true;
             bridge.hostCursorUpdated(100, 100, true, "arrow", false);
             bridge.pointerInPictureUpdated(true, false);
-            verify(app.pointerMaybeInPicture);
-            verify(!app.pointerFoundInPicture);
-            verify(!app.shouldHidePredictedCursor(), "only \"maybe\": the viewer's pointer stays");
+            verify(app.session.pointerMaybeInPicture);
+            verify(!app.session.pointerFoundInPicture);
+            verify(!app.session.shouldHidePredictedCursor(), "only \"maybe\": the viewer's pointer stays");
         }
 
         function test_found_hides_while_the_button_is_held_data() {
@@ -53,35 +53,35 @@ Item {
         function test_found_hides_while_the_button_is_held(data) {
             bridge.hostOsUpdated(data.tag);
             bridge.hostCursorUpdated(100, 100, true, "arrow", false);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
 
-            app.hostCursorMouseDown = true;
-            verify(!app.shouldHidePredictedCursor());
+            app.session.hostCursorMouseDown = true;
+            verify(!app.session.shouldHidePredictedCursor());
             bridge.pointerInPictureUpdated(true, false);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
             bridge.pointerInPictureUpdated(true, true);
-            verify(app.shouldHidePredictedCursor(), "found in the picture: hidden");
+            verify(app.session.shouldHidePredictedCursor(), "found in the picture: hidden");
 
             // The host's "maybe" went false, or the button was let go: shown again.
             bridge.pointerInPictureUpdated(false, false);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
             bridge.pointerInPictureUpdated(true, true);
-            verify(app.shouldHidePredictedCursor());
-            app.hostCursorMouseDown = false;
-            verify(!app.shouldHidePredictedCursor(), "no button held: never hidden");
+            verify(app.session.shouldHidePredictedCursor());
+            app.session.hostCursorMouseDown = false;
+            verify(!app.session.shouldHidePredictedCursor(), "no button held: never hidden");
         }
 
         function test_the_hosts_own_flag_still_hides() {
             bridge.hostOsUpdated("Windows");
-            app.hostCursorMouseDown = true;
+            app.session.hostCursorMouseDown = true;
             bridge.hostCursorUpdated(100, 100, true, "arrow", true);
-            verify(app.shouldHidePredictedCursor(), "in_window_move_size of a Windows host");
+            verify(app.session.shouldHidePredictedCursor(), "in_window_move_size of a Windows host");
             bridge.hostCursorUpdated(100, 100, true, "arrow", false);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
             // As before, that flag counts for a Windows host only.
             bridge.hostOsUpdated("linux");
             bridge.hostCursorUpdated(100, 100, true, "arrow", true);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
         }
 
         // What the stream view shows as a pointer: the system's pointer in
@@ -107,61 +107,61 @@ Item {
 
         function test_always_in_the_picture_shows_no_pointer(data) {
             bridge.hostOsUpdated(data.tag);
-            app.isStreamMode = true;
+            app.session.isStreamMode = true;
             // The person's mouse is over the picture: an ordinary host gets a pointer.
-            app.updateLocalCursorPrediction(10, 10);
-            verify(app.localCursorVisible);
-            verify(!app.shouldHidePredictedCursor());
+            app.session.updateLocalCursorPrediction(10, 10);
+            verify(app.session.localCursorVisible);
+            verify(!app.session.shouldHidePredictedCursor());
             verify(!pointers().systemBlank, "an ordinary host: the host-shaped pointer");
 
             bridge.pointerAlwaysInPictureUpdated(true);
-            verify(app.pointerAlwaysInPicture);
+            verify(app.session.pointerAlwaysInPicture);
             // No button held, and neither of the other two flags.
-            verify(!app.hostCursorMouseDown && !app.hostCursorInWindowMoveSize && !app.pointerFoundInPicture);
-            verify(app.shouldHidePredictedCursor());
+            verify(!app.session.hostCursorMouseDown && !app.session.hostCursorInWindowMoveSize && !app.session.pointerFoundInPicture);
+            verify(app.session.shouldHidePredictedCursor());
             verify(pointers().systemBlank, "absolute mode: no system pointer");
             verify(!pointers().drawn);
 
             // A cursor message that says "visible", a move, a button: still none.
             bridge.hostCursorUpdated(100, 100, true, "arrow", false);
-            app.updateLocalCursorPrediction(20, 20);
-            app.hostCursorMouseDown = true;
+            app.session.updateLocalCursorPrediction(20, 20);
+            app.session.hostCursorMouseDown = true;
             verify(pointers().systemBlank);
             verify(!pointers().drawn);
-            app.hostCursorMouseDown = false;
+            app.session.hostCursorMouseDown = false;
             verify(pointers().systemBlank);
 
             // "Show local cursor": still none over the picture.
-            app.hideLocalCursor = false;
+            app.session.hideLocalCursor = false;
             verify(pointers().systemBlank, "show local cursor: no system pointer either");
             verify(!pointers().drawn);
-            app.hideLocalCursor = true;
+            app.session.hideLocalCursor = true;
 
             // Pointer locked (relative mode): none drawn.
-            app.isPointerLocked = true;
+            app.session.isPointerLocked = true;
             verify(pointers().systemBlank, "pointer locked: no system pointer");
             verify(!pointers().drawn, "pointer locked: no drawn pointer");
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = false;
 
             // The session ends: the next one starts as an ordinary host's.
-            app.isStreamMode = false;
-            verify(!app.pointerAlwaysInPicture);
-            verify(!app.shouldHidePredictedCursor());
+            app.session.isStreamMode = false;
+            verify(!app.session.pointerAlwaysInPicture);
+            verify(!app.session.shouldHidePredictedCursor());
         }
 
         function test_an_ordinary_host_keeps_its_pointers() {
             bridge.hostOsUpdated("linux");
-            app.isStreamMode = true;
+            app.session.isStreamMode = true;
             bridge.pointerAlwaysInPictureUpdated(false);
             bridge.hostCursorUpdated(100, 100, true, "arrow", false);
-            app.updateLocalCursorPrediction(10, 10);
-            verify(!app.pointerAlwaysInPicture);
+            app.session.updateLocalCursorPrediction(10, 10);
+            verify(!app.session.pointerAlwaysInPicture);
             verify(!pointers().systemBlank, "the host-shaped system pointer");
             // Pointer locked: the pointer is drawn.
-            app.isPointerLocked = true;
+            app.session.isPointerLocked = true;
             verify(pointers().drawn, "pointer locked: the drawn pointer");
-            app.isPointerLocked = false;
-            app.isStreamMode = false;
+            app.session.isPointerLocked = false;
+            app.session.isStreamMode = false;
         }
 
         // The game mouse moves the host's pointer: while the pointer is
@@ -178,38 +178,38 @@ Item {
 
         function test_the_game_mouse_draws_the_hosts_pointer_where_it_is() {
             bridge.hostOsUpdated("windows");
-            app.isStreamMode = true;
-            app.gameMouseOn = true;
-            app.isPointerLocked = true;
+            app.session.isStreamMode = true;
+            app.session.gameMouseOn = true;
+            app.session.isPointerLocked = true;
             hostCursor(100, 50, true, "arrow", false);
-            verify(!app.shouldHidePredictedCursor());
+            verify(!app.session.shouldHidePredictedCursor());
             verify(pointers().drawn, "the host's pointer is drawn");
-            compare(app.localCursorX, 100);
-            compare(app.localCursorY, 50);
+            compare(app.session.localCursorX, 100);
+            compare(app.session.localCursorY, 50);
             // A locked move is drawn on the hand at once (the bridge adds it
             // to the host's position), then put back where the host says.
             bridge.lockedCursorMoved(140, 90);
-            compare(app.localCursorX, 140);
-            compare(app.localCursorY, 90);
+            compare(app.session.localCursorX, 140);
+            compare(app.session.localCursorY, 90);
             hostCursor(300, 200, true, "arrow", false);
-            compare(app.localCursorX, 300);
-            compare(app.localCursorY, 200);
+            compare(app.session.localCursorX, 300);
+            compare(app.session.localCursorY, 200);
             // A window dragged with the pointer locked: Windows draws its
             // pointer into the picture, and the buttons of a locked pointer
             // do not pass the stream's mouse area (hostCursorMouseDown stays
             // false): one pointer, the one in the picture.
-            verify(!app.hostCursorMouseDown);
+            verify(!app.session.hostCursorMouseDown);
             hostCursor(300, 200, true, "arrow", true);
-            verify(app.shouldHidePredictedCursor());
+            verify(app.session.shouldHidePredictedCursor());
             verify(!pointers().drawn, "the pointer in the picture only");
             hostCursor(320, 210, true, "arrow", false);
             verify(pointers().drawn, "drawn again after the drag");
             // In a game: hidden on the host, so none drawn.
             hostCursor(300, 200, false, "arrow", false);
             verify(!pointers().drawn, "the game's pointer only");
-            app.isPointerLocked = false;
-            app.gameMouseOn = false;
-            app.isStreamMode = false;
+            app.session.isPointerLocked = false;
+            app.session.gameMouseOn = false;
+            app.session.isStreamMode = false;
         }
     }
 }

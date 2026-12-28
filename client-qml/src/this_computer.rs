@@ -12,7 +12,10 @@
 //!     "codeNeeded": bool,
 //!     "update": { "latest", "newer", "how", "page" } | null,
 //!     "checking": bool,
-//!     "link": "<to open in the browser>" | "" }
+//!     "link": "<to open in the browser>" | "",
+//!     "ownServer": null (not looked yet) | { "installed": bool,
+//!       "is": "on"|"starting"|"off"|"failed"|"", "page": "", "answers": bool,
+//!       "setup": bool (it has no administrator yet) } }
 //!
 //! What it changes is done by the agent's own commands (own_command.rs),
 //! what it reads comes from them or from the running agent
@@ -22,6 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use agent::own_command::{self, CODE_NEEDED, MSG_FAILED};
+use agent::own_server;
 use approval_channel::Viewer;
 use serde_json::{json, Value};
 
@@ -50,10 +54,13 @@ struct State {
     checking: bool,
     /// A link the window opens in the browser.
     link: String,
+    /// The server on this computer (`ask_own_server`).
+    own_server: Option<Value>,
     seen: bool,
     version: u64,
     people_at: Option<Instant>,
     status_at: Option<Instant>,
+    own_server_at: Option<Instant>,
     update_at: Option<Instant>,
 }
 
@@ -99,6 +106,7 @@ impl State {
             })),
             "checking": self.checking,
             "link": self.link,
+            "ownServer": self.own_server,
         })
     }
 
@@ -125,6 +133,7 @@ pub fn seen(on: bool) {
         if s.seen != on {
             s.seen = on;
             s.status_at = None;
+            s.own_server_at = None;
             s.code_needed = false;
             s.say("", "", false);
         }
@@ -154,6 +163,51 @@ pub fn tick() {
     if update {
         check_update();
     }
+    // Only the page shows it.
+    if with(|s| s.seen && due(&mut s.own_server_at, STATUS_EVERY)) {
+        crate::home_bridge::spawn(ask_own_server());
+    }
+}
+
+/// Whether the server's page answers on this computer, and whether it waits
+/// for its first administrator (`GET /api/setup`).
+async fn server_page(port: u16) -> Option<bool> {
+    // Never through a proxy: it is this computer.
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().ok()?;
+    let said: Value = client.get(format!("http://127.0.0.1:{port}/api/setup")).send().await.ok()?.json().await.ok()?;
+    said["needed"].as_bool()
+}
+
+async fn ask_own_server() {
+    let found = tokio::task::spawn_blocking(own_server::look).await.ok().flatten();
+    let shown = match found {
+        None => json!({ "installed": false, "is": "", "page": "", "answers": false, "setup": false }),
+        Some(server) => {
+            let is = match server.is {
+                own_server::Is::On => "on",
+                own_server::Is::Starting => "starting",
+                own_server::Is::Off => "off",
+                own_server::Is::Failed => "failed",
+            };
+            let page = if server.is == own_server::Is::On { server_page(server.port).await } else { None };
+            json!({ "installed": true, "is": is, "page": format!("http://localhost:{}/", server.port), "answers": page.is_some(), "setup": page == Some(true) })
+        }
+    };
+    with(|s| {
+        if s.own_server.as_ref() != Some(&shown) {
+            s.own_server = Some(shown);
+            s.version += 1;
+        }
+    });
+}
+
+/// The server on this computer on or off.
+pub fn own_server(on: bool) {
+    change("ownServer", if on { "serverOn" } else { "serverOff" }, "", move || {
+        let done = own_server::switch(on);
+        with(|s| s.own_server_at = None);
+        done
+    });
 }
 
 async fn ask_people() {

@@ -15,6 +15,12 @@ QtObject {
         { value: "1280x720", label: "720p (HD)" },
         { value: "960x540", label: "540p" }
     ]
+    // The remote screen's own size (0 x 0 where a width and a height are
+    // kept; the web client's NATIVE_RESOLUTION).
+    readonly property var nativeChoice: ({ value: "native", label: "Native" })
+    // The screen this program is on, in its own pixels (kept as 1 x 1).
+    readonly property var screenChoice: ({ value: "screen", label: "This screen" })
+    function named(res) { return res === "native" || res === "screen"; }
     readonly property string defaultResolution: "1920x1080"
     readonly property var fps: [240, 144, 120, 90, 75, 60, 30]
     // The frame rate that fits a screen refreshing at `refreshHz`: a stream at
@@ -38,6 +44,13 @@ QtObject {
         }
         return list;
     }
+    // Besides the bitrates: what the network carries, up to more or less
+    // (auto_bitrate.rs, which has the same numbers).
+    readonly property var autoBitrates: [
+        { value: 0, label: "Auto (balanced)", small: "Follows the network. Good for most uses." },
+        { value: 1, label: "Auto (data saver)", small: "At most about 8 Mbps for 1080p at 60 FPS. For mobile and slow networks." },
+        { value: 2, label: "Auto (sharpest)", small: "Up to about 40 Mbps for 1080p at 60 FPS, while the network carries it." }
+    ]
     // kbps
     readonly property var bitrates: [2000, 5000, 8000, 10000, 15000, 20000, 30000, 40000, 50000, 75000, 100000, 150000]
     // "auto": the best codec both ends handle (see the client's codec choice)
@@ -84,31 +97,33 @@ QtObject {
     function baseBitrate(size, fps) {
         return 20000 * (size.width * size.height) / (1920 * 1080) * Math.pow(fps / 60, 0.6);
     }
-    function nearestBitrate(kbps) { return bitrates[nearestIndex(bitrates, kbps)]; }
-    function qualitySettings(preset, fullRes, list, hz) {
-        var host = sizeOf(fullRes);
+    function nearestBitrate(kbps) { return !(kbps > 2) ? (kbps || 0) : bitrates[nearestIndex(bitrates, kbps)]; }
+    function qualitySettings(preset, fullRes, list, hz, shown) {
+        // Native: the size shown, once it is known.
+        var host = sizeOf(named(fullRes) && shown ? shown : fullRes);
         var screenFps = fpsForRefresh(list, hz);
         if (preset === "smooth") {
             var larger = host.width > 1920 || host.height > 1080;
             var size = larger ? { width: 1920, height: 1080 } : host;
             var fps = Math.max(60, Math.min(screenFps, 144));
-            return { resolution: larger ? "1920x1080" : fullRes, fps: fps, bitrate: nearestBitrate(Math.max(5000, baseBitrate(size, fps) * 0.7)) };
+            return { resolution: larger ? "1920x1080" : fullRes, fps: fps, bitrate: 1, fixed: nearestBitrate(Math.max(5000, baseBitrate(size, fps) * 0.7)) };
         }
         if (preset === "sharp")
-            return { resolution: fullRes, fps: 60, bitrate: nearestBitrate(baseBitrate(host, 60) * 1.75) };
+            return { resolution: fullRes, fps: 60, bitrate: 2, fixed: nearestBitrate(baseBitrate(host, 60) * 1.75) };
         var autoFps = Math.min(screenFps, 120);
-        return { resolution: fullRes, fps: autoFps, bitrate: nearestBitrate(baseBitrate(host, autoFps)) };
+        return { resolution: fullRes, fps: autoFps, bitrate: 0, fixed: nearestBitrate(baseBitrate(host, autoFps)) };
     }
-    // Which preset the settings are, or "custom".
-    function presetOf(res, fps, bitrate, fullRes, list, hz) {
+    // Which preset the settings are, or "custom". The web page's
+    // presets name a bitrate (`fixed`): the same quality.
+    function presetOf(res, fps, bitrate, fullRes, list, hz, shown) {
         for (var i = 0; i < qualityPresets.length; i++) {
-            var s = qualitySettings(qualityPresets[i], fullRes, list, hz);
-            if (s.resolution === res && s.fps === fps && s.bitrate === bitrate) return qualityPresets[i];
+            var s = qualitySettings(qualityPresets[i], fullRes, list, hz, shown);
+            if (s.resolution === res && s.fps === fps && (s.bitrate === bitrate || s.fixed === bitrate)) return qualityPresets[i];
         }
         return "custom";
     }
 
-    function bitrateLabel(kbps) { return (kbps / 1000) + " Mbps"; }
+    function bitrateLabel(kbps) { return !(kbps > 2) ? autoBitrates[kbps || 0].label : (kbps / 1000) + " Mbps"; }
 
     function indexOfValue(list, value) {
         for (var i = 0; i < list.length; i++) {

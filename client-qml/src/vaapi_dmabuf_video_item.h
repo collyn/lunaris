@@ -7,6 +7,8 @@
 
 class VaapiDmabufVideoItem : public QQuickItem {
     Q_OBJECT
+    // Whose picture it shows (session_state.h).
+    Q_PROPERTY(int session READ session WRITE setSession NOTIFY sessionChanged)
     Q_PROPERTY(bool dmabufSupported READ dmabufSupported CONSTANT)
     Q_PROPERTY(bool dmabufActive READ dmabufActive NOTIFY dmabufActiveChanged)
 
@@ -17,12 +19,16 @@ public:
     bool dmabufSupported() const;
     bool dmabufActive() const;
 
+    int session() const { return m_session; }
+    void setSession(int session);
+
     static void registerTypes();
 
 public slots:
     void setDmabufActive(bool active);
 
 signals:
+    void sessionChanged();
     void dmabufActiveChanged();
 
 protected:
@@ -34,6 +40,7 @@ private slots:
     void renderNative();
 
 private:
+    int m_session = -1; // none yet
     void cleanupFrameLocked();
     void cleanupGlResources();
     bool ensureGlResources();

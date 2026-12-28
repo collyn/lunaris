@@ -107,7 +107,7 @@ pub fn http_base(base_url: &str) -> Option<String> {
 }
 
 /// A path segment, percent-encoded (ids such as `address:10.0.0.5:47990`).
-fn encode_segment(text: &str) -> String {
+pub(crate) fn encode_segment(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -121,7 +121,7 @@ fn encode_segment(text: &str) -> String {
 
 /// What the server said in a refusal: `{"error": "…"}` (handlers) or plain
 /// text (the sign-in check).
-fn refusal_text(body: &str) -> Option<String> {
+pub(crate) fn refusal_text(body: &str) -> Option<String> {
     let body = body.trim();
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         return v.get("error").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -186,6 +186,9 @@ pub struct Source {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    /// The id of its type ("vnc", "sunshine"…).
+    #[serde(default)]
+    pub connector: String,
     #[serde(default)]
     pub connector_name: String,
     #[serde(default)]
@@ -234,6 +237,8 @@ pub struct Host {
     /// How it is reached when it is not a Lunaris computer ("VNC",
     /// "RustDesk"…), "" for one that is.
     pub kind: String,
+    /// The id of that type ("vnc", "sunshine"…), "" for a Lunaris computer.
+    pub connector: String,
     /// The Lunaris computer it is reached through, "" for none.
     pub via: String,
     pub can_files: bool,
@@ -267,6 +272,7 @@ impl Host {
             needs_approval: false,
             // "RustDesk (by IP address)": how it was added says little here.
             kind: source.connector_name.split(" (").next().unwrap_or("").trim().to_string(),
+            connector: source.connector.trim().to_ascii_lowercase(),
             via: source.host_name.clone(),
             // Not known (its computer is away): offered, as on the web page.
             can_files: source.capabilities.is_none_or(|c| c.files),
@@ -293,6 +299,7 @@ impl Host {
             can_wake: info.can_wake,
             needs_approval: info.needs_approval,
             kind: String::new(),
+            connector: String::new(),
             via: String::new(),
             can_files: true,
         }
@@ -552,8 +559,9 @@ pub fn session_args(base_url: &str, token: &str, host_id: &str, host_name: &str)
         token: token.to_string(),
         width: 1920,
         height: 1080,
-        fps: 60,
-        bitrate: 8000,
+        // This screen's own rate, and what the network carries.
+        fps: 0,
+        bitrate: 0,
         codec: "h264".to_string(),
         app_id: None,
         mouse_queue_limit: 256,
@@ -566,6 +574,7 @@ pub fn session_args(base_url: &str, token: &str, host_id: &str, host_name: &str)
         source_id: None,
         untrusted: false,
         link_stream: None,
+        connection_path: Default::default(),
     })
 }
 
@@ -591,6 +600,7 @@ mod tests {
         let of = |h: &Host| (h.id.clone(), h.name.clone(), h.kind.clone(), h.status.clone(), h.can_files);
         assert_eq!(of(&shown[0]), ("g/den-2".into(), "den-2".into(), "RustDesk".into(), "Offline".into(), true));
         assert_eq!(of(&shown[1]), ("g/mac-1".into(), "mac".into(), "VNC".into(), "Online".into(), false));
+        assert_eq!((shown[0].connector.as_str(), shown[1].connector.as_str()), ("rustdesk", "vnc"));
         assert_eq!((shown[1].via.as_str(), shown[1].addresses.as_slice()), ("huypc", &["10.0.0.5:5900".to_string()][..]));
         assert_eq!(split_key("g/mac-1"), ("g", Some("mac-1")));
         assert_eq!(split_key("g"), ("g", None));
@@ -682,7 +692,7 @@ mod tests {
             json!({
                 "id": OFFICE, "name": "Office PC", "status": "Online", "os": "windows", "version": "0.11.2",
                 "addresses": ["192.168.10.45", "100.64.0.3"], "favourite": false, "lastUsed": 1_800_000_000u64,
-                "canWake": false, "needsApproval": false, "kind": "", "via": "", "canFiles": true
+                "canWake": false, "needsApproval": false, "kind": "", "connector": "", "via": "", "canFiles": true
             })
         );
         assert_eq!(value[0]["favourite"], json!(true));
@@ -706,7 +716,7 @@ mod tests {
             favourite,
             last_used: 0,
             can_wake: false,
-            needs_approval: false, kind: String::new(), via: String::new(), can_files: true,
+            needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
         }
     }
 
@@ -955,7 +965,7 @@ mod tests {
         assert_eq!(args.host_id, OFFICE);
         assert_eq!(args.host_name, "Office PC");
         assert!(!args.untrusted);
-        assert_eq!((args.width, args.height, args.fps, args.bitrate, args.codec.as_str()), (1920, 1080, 60, 8000, "h264"));
+        assert_eq!((args.width, args.height, args.fps, args.bitrate, args.codec.as_str()), (1920, 1080, 0, 0, "h264"));
         assert_eq!((args.app_id, args.display_id.as_deref(), args.source_id.as_deref(), args.encoder.as_deref()), (None, None, None, None));
         assert_eq!(args.input_protocol, "webrtc");
         assert_eq!(args.render_backend, crate::bridge::RENDER_BACKEND_AUTO_GPU);

@@ -167,6 +167,7 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
     // Force rerun if QML files change
+    println!("cargo:rerun-if-changed=src/session_state.h");
     println!("cargo:rerun-if-changed=src/gpu_video_item.h");
     println!("cargo:rerun-if-changed=src/gpu_video_item.cpp");
     println!("cargo:rerun-if-changed=src/d3d11_video_item.h");

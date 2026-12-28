@@ -22,6 +22,9 @@ Item {
 
     readonly property var paths: ({
         "monitor": "M3 4h18v12H3z M8 20h8 M12 16v4",
+        "windows": "M3 4h11v9H3z M10 11h11v9H10z M3 7h11 M10 14h11",
+        "display": "M3 5h18v12H3z M7 21h10 M9 9l-2 2 2 2 M15 9l2 2-2 2",
+        "network": "M12 3a2 2 0 1 0 0.01 0z M5 17a2 2 0 1 0 0.01 0z M19 17a2 2 0 1 0 0.01 0z M12 7v4 M12 11l-6 6 M12 11l6 6",
         "clock": "M12 3a9 9 0 1 0 0.01 0z M12 7v5l3 2",
         "star": "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z",
         "server": "M4 4h16v6H4z M4 14h16v6H4z M8 7h.01 M8 17h.01",

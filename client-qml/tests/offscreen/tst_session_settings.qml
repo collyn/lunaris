@@ -32,7 +32,7 @@ Item {
             bridge = findChild(app, "bridge");
             verify(bridge !== null);
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             panel = findChild(app, "sessionSettings");
             verify(panel !== null);
         }
@@ -109,9 +109,9 @@ Item {
             compare(ViewPrefs.displayMode, "stretch");
             compare(saved().displayMode, "stretch");
 
-            verify(!app.showStats);
+            verify(!app.session.showStats);
             flip(child("statsToggle"));
-            verify(app.showStats);
+            verify(app.session.showStats);
             verify(child("statsOverlay").visible);
 
             // The decoder is the stream's: it starts again with it.
@@ -119,15 +119,15 @@ Item {
             child("decoderCombo").picked("software");
             compare(bridge.configs.length, asked + 1);
             compare(bridge.configs[bridge.configs.length - 1].renderBackend, "software");
-            compare(app.renderBackend, "software");
+            compare(app.session.renderBackend, "software");
             compare(child("decoderCombo").value, "software");
         }
 
         function test_no_system_shortcuts_where_none_can_be_taken() {
-            app.isStreamMode = false;
+            app.session.isStreamMode = false;
             bridge.systemKeys = "window";
-            app.isStreamMode = true;
-            compare(app.systemKeysKind, "window");
+            app.session.isStreamMode = true;
+            compare(app.session.systemKeysKind, "window");
             openPanel();
             verify(!child("systemKeysCombo").visible);
             bridge.systemKeys = "grab";

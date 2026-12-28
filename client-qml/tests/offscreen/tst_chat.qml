@@ -36,7 +36,7 @@ Item {
             app.height = 760;
             bridge = findChild(app, "bridge");
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             bridge.settingsLoaded("1920x1080", 60, "auto", 20000, 256, "maycongty", false, "webrtc", "auto_gpu");
             bar = findChild(app, "simpleBar");
             chat = findChild(app, "chatPanel");

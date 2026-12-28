@@ -13,6 +13,8 @@ class QOpenGLVertexArrayObject;
 // type exists (main.qml names it) and does nothing.
 class IOSurfaceVideoItem : public QQuickItem {
     Q_OBJECT
+    // Whose picture it shows (session_state.h).
+    Q_PROPERTY(int session READ session WRITE setSession NOTIFY sessionChanged)
     Q_PROPERTY(bool surfaceSupported READ surfaceSupported CONSTANT)
     Q_PROPERTY(bool surfaceActive READ surfaceActive NOTIFY surfaceActiveChanged)
 
@@ -23,12 +25,16 @@ public:
     bool surfaceSupported() const;
     bool surfaceActive() const;
 
+    int session() const { return m_session; }
+    void setSession(int session);
+
     static void registerTypes();
 
 public slots:
     void setSurfaceActive(bool active);
 
 signals:
+    void sessionChanged();
     void surfaceActiveChanged();
 
 protected:
@@ -40,6 +46,7 @@ private slots:
     void renderNative();
 
 private:
+    int m_session = -1; // none yet
     void cleanupGlResources();
     bool ensureGlResources();
     bool attachPendingFrame(bool &moreQueued);

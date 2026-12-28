@@ -24,14 +24,24 @@ pub fn selected_pair(stats: &RTCStatsReport) -> Option<&RTCIceCandidatePairStats
     })
 }
 
+/// The candidate `id` of a pair. The pair names it by its own id, the
+/// report keeps it under "RTCLocalIceCandidate_<id>" (rtc 0.21,
+/// peer_connection/internal.rs), or "RTCRemoteIceCandidate_<id>".
+pub fn candidate<'a>(stats: &'a RTCStatsReport, id: &str) -> Option<&'a RTCStatsReportEntry> {
+    stats
+        .get(id)
+        .or_else(|| stats.get(&format!("RTCLocalIceCandidate_{id}")))
+        .or_else(|| stats.get(&format!("RTCRemoteIceCandidate_{id}")))
+}
+
 /// The "Network" row's text for the pair in use; `None` before there is one.
 pub fn connection_label(stats: &RTCStatsReport) -> Option<String> {
     let pair = selected_pair(stats)?;
-    let local = match stats.get(&pair.local_candidate_id) {
+    let local = match candidate(stats, &pair.local_candidate_id) {
         Some(RTCStatsReportEntry::LocalCandidate(c)) => c,
         _ => return None,
     };
-    let remote = match stats.get(&pair.remote_candidate_id) {
+    let remote = match candidate(stats, &pair.remote_candidate_id) {
         Some(RTCStatsReportEntry::RemoteCandidate(c)) => c,
         _ => return None,
     };
@@ -57,6 +67,54 @@ pub struct PathEnd<'a> {
     pub kind: &'a str,
     pub address: &'a str,
     pub url: &'a str,
+}
+
+/// Which way the picture may travel, chosen for a computer (the web page's
+/// Stream settings, Network: web/src/iceServers.ts `ConnectionPath`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Path {
+    /// The best one there is.
+    #[default]
+    Auto,
+    /// Only addresses of the LAN or a VPN: no server is asked.
+    Lan,
+    /// Straight between the two computers, never through a relay.
+    Direct,
+    /// Only through a TURN relay.
+    Relay,
+}
+
+impl Path {
+    /// The STUN and TURN servers to use on this path.
+    pub fn servers(self, servers: Vec<common::RtcIceServer>) -> Vec<common::RtcIceServer> {
+        match self {
+            Path::Auto | Path::Relay => servers,
+            Path::Lan => Vec::new(),
+            Path::Direct => servers
+                .into_iter()
+                .filter_map(|mut s| {
+                    s.urls.retain(|u| {
+                        let u = u.trim().to_ascii_lowercase();
+                        u.starts_with("stun:") || u.starts_with("stuns:")
+                    });
+                    (!s.urls.is_empty()).then(|| common::RtcIceServer { urls: s.urls, username: None, credential: None })
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether the other computer's candidate ("candidate:… typ host …") may
+    /// be tried on this path.
+    pub fn takes(self, candidate: &str) -> bool {
+        let fields: Vec<&str> = candidate.split_whitespace().collect();
+        let kind = fields.iter().position(|f| *f == "typ").and_then(|i| fields.get(i + 1)).copied().unwrap_or("");
+        match self {
+            Path::Auto | Path::Relay => true,
+            Path::Direct => kind != "relay",
+            Path::Lan => kind != "relay" && address_network(fields.get(4).copied().unwrap_or("")) != Network::Internet,
+        }
+    }
 }
 
 /// Which network an address is on.
@@ -134,6 +192,19 @@ fn turn_host(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_path_takes_only_its_own() {
+        let server = |url: &str| common::RtcIceServer { urls: vec![url.into()], username: Some("u".into()), credential: Some("c".into()) };
+        let all = || vec![server("stun:s.example:3478"), server("turn:t.example:3478"), server("turns:t.example:443?transport=tcp")];
+        let count = |path: Path| path.servers(all()).len();
+        assert_eq!((count(Path::Auto), count(Path::Relay), count(Path::Direct), count(Path::Lan)), (3, 3, 1, 0));
+        let line = |address: &str, kind: &str| format!("candidate:1 1 udp 2130706431 {address} 50000 typ {kind}");
+        assert!(Path::Lan.takes(&line("192.168.1.4", "host")) && Path::Lan.takes(&line("100.70.0.1", "host")));
+        assert!(!Path::Lan.takes(&line("203.0.113.9", "srflx")) && !Path::Lan.takes(&line("192.168.1.4", "relay")));
+        assert!(Path::Direct.takes(&line("203.0.113.9", "srflx")) && !Path::Direct.takes(&line("203.0.113.9", "relay")));
+        assert!(Path::Auto.takes(&line("203.0.113.9", "relay")) && Path::Relay.takes(&line("203.0.113.9", "relay")));
+    }
 
     fn end<'a>(kind: &'a str, address: &'a str, url: &'a str) -> PathEnd<'a> {
         PathEnd { kind, address, url }

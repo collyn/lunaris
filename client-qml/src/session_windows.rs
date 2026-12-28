@@ -8,6 +8,10 @@
 //! environment: one line of JSON, [`Handover`]; later lines are
 //! [`SHOW_LINE`]. A session that ends with something to say tells the home
 //! through the app's single-instance channel ([`ENDED`]).
+//!
+//! Or, when the person chose so (Settings), a tab of the home's window:
+//! another session of this process (per_session.rs), which the window
+//! takes from [`take_tabs`] and gives back with [`tab_ended`].
 
 use std::io::{BufRead, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
@@ -55,8 +59,26 @@ struct Ended {
 struct Open {
     number: u64,
     key: String,
-    stdin: ChildStdin,
+    place: Place,
 }
+
+/// Where a computer is shown.
+enum Place {
+    Window(ChildStdin),
+    /// By its session's number.
+    Tab(usize),
+}
+
+/// A tab the window is asked for: one to make, or one to bring forward.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct TabAsked {
+    session: usize,
+    name: String,
+}
+
+/// Computers are opened as tabs.
+static TABS: AtomicBool = AtomicBool::new(false);
+static TABS_ASKED: Mutex<Vec<TabAsked>> = Mutex::new(Vec::new());
 
 static OPEN: Mutex<Vec<Open>> = Mutex::new(Vec::new());
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -91,7 +113,16 @@ fn key_of(args: &AppArgs) -> String {
 /// Brings the window of `key` forward; false when it has none.
 pub fn show(key: &str) -> bool {
     let mut open = open_ones();
-    open.iter_mut().any(|o| o.key == key && writeln!(o.stdin, "{SHOW_LINE}").and_then(|_| o.stdin.flush()).is_ok())
+    open.iter_mut().any(|o| {
+        o.key == key
+            && match &mut o.place {
+                Place::Window(stdin) => writeln!(stdin, "{SHOW_LINE}").and_then(|_| stdin.flush()).is_ok(),
+                Place::Tab(session) => {
+                    ask_for_tab(TabAsked { session: *session, name: String::new() });
+                    true
+                }
+            }
+    })
 }
 
 /// The program of this app; on Linux also after an update replaced it.
@@ -118,6 +149,9 @@ pub fn start(args: AppArgs) {
         if show(&key_of(&args)) {
             return;
         }
+        if TABS.load(Ordering::SeqCst) && open_tab(&args) {
+            return;
+        }
         match open(&args) {
             Ok(()) => return,
             Err(e) => tracing::warn!("No window of its own for the session: {e}"),
@@ -129,6 +163,78 @@ pub fn start(args: AppArgs) {
 
 fn push(event: PendingDashboardEvent) {
     crate::bridge::PENDING_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+}
+
+// ------------------------------------------------------ tabs of the home
+
+/// Settings: computers are opened as tabs (from the next one on).
+pub fn use_tabs(on: bool) {
+    TABS.store(on, Ordering::SeqCst);
+}
+
+fn ask_for_tab(asked: TabAsked) {
+    TABS_ASKED.lock().unwrap_or_else(|e| e.into_inner()).push(asked);
+}
+
+/// Gives `args` a session of this process and asks the window for its tab;
+/// false when it is to have a window: an application's (it stands for that
+/// application's own window), or no session is free.
+fn open_tab(args: &AppArgs) -> bool {
+    if crate::bridge::app_window_args(args) {
+        return false;
+    }
+    let mut open = open_ones();
+    let taken = |n: usize| open.iter().any(|o| matches!(o.place, Place::Tab(t) if t == n));
+    let Some(session) = (1..crate::per_session::MOST).find(|n| !taken(*n)) else { return false };
+    {
+        let _session = crate::per_session::enter(session);
+        *crate::bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(args.clone());
+    }
+    let key = key_of(args);
+    tracing::info!("Opened a tab for {key} (session {session})");
+    open.push(Open { number: NUMBER.fetch_add(1, Ordering::SeqCst), key, place: Place::Tab(session) });
+    drop(open);
+    VERSION.fetch_add(1, Ordering::SeqCst);
+    let name = args.host_name.trim();
+    ask_for_tab(TabAsked { session, name: if name.is_empty() { args.host_id.clone() } else { name.to_string() } });
+    true
+}
+
+/// The session of the tab `key` has, for the test driver.
+#[cfg(feature = "test-home")]
+pub fn tab_of(key: &str) -> Option<usize> {
+    open_ones().iter().find(|o| o.key == key).and_then(|o| match o.place {
+        Place::Tab(session) => Some(session),
+        Place::Window(_) => None,
+    })
+}
+
+/// The tabs asked for since the last call, as JSON; "" for none.
+pub fn take_tabs() -> String {
+    let asked = std::mem::take(&mut *TABS_ASKED.lock().unwrap_or_else(|e| e.into_inner()));
+    if asked.is_empty() { String::new() } else { serde_json::to_string(&asked).unwrap_or_default() }
+}
+
+/// The tab of `session` is gone (its stream has stopped): the number is
+/// free again, and `message` is told as for a window ([`ended`]).
+pub fn tab_ended(session: usize, message: &str) {
+    let _session = crate::per_session::enter(session);
+    let name = name();
+    let id = {
+        let mut active = crate::bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        active.take().filter(crate::id_app::is_session).map(|a| a.host_id).unwrap_or_default()
+    };
+    open_ones().retain(|o| !matches!(o.place, Place::Tab(t) if t == session));
+    VERSION.fetch_add(1, Ordering::SeqCst);
+    if message.is_empty() {
+        return;
+    }
+    // A wrong password is asked for again instead (id_app.rs noted it).
+    if !id.is_empty() && crate::id_app::asks_again() == id {
+        return crate::want_page("connect");
+    }
+    let message = if name.is_empty() { message.to_string() } else { format!("{name}{NAME_ENDS}{message}") };
+    push(PendingDashboardEvent::LinkFailed { message });
 }
 
 fn open(args: &AppArgs) -> std::io::Result<()> {
@@ -151,7 +257,7 @@ fn open(args: &AppArgs) -> std::io::Result<()> {
     let number = NUMBER.fetch_add(1, Ordering::SeqCst);
     let key = key_of(args);
     tracing::info!("Opened a window for {} (pid {})", key, child.id());
-    open_ones().push(Open { number, key, stdin });
+    open_ones().push(Open { number, key, place: Place::Window(stdin) });
     VERSION.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let status = child.wait();
@@ -235,6 +341,37 @@ mod tests {
         assert_eq!(key_of(&args), "h1/nas-1");
         args.display_id = Some("2".into());
         assert_eq!(key_of(&args), "h1/nas-1#2");
+    }
+
+    #[test]
+    fn a_tab_has_a_session_of_its_own_until_it_ends() {
+        let first = crate::hosts::session_args("http://127.0.0.1:1", "t", "tab-1", "One").unwrap();
+        let mut second = crate::hosts::session_args("http://127.0.0.1:1", "t", "tab-2", "").unwrap();
+        second.host_name.clear();
+        assert!(open_tab(&first) && open_tab(&second));
+        assert_eq!(take_tabs(), r#"[{"session":1,"name":"One"},{"session":2,"name":"tab-2"}]"#);
+        assert_eq!(take_tabs(), "");
+        let of = |session| {
+            let _session = crate::per_session::enter(session);
+            name()
+        };
+        assert_eq!((of(1), of(2)), ("One".to_string(), String::new()));
+        // Asked for again: brought forward.
+        assert!(show("tab-1") && keys().contains(&"tab-1".to_string()));
+        assert_eq!(take_tabs(), r#"[{"session":1,"name":""}]"#);
+        // Closed: its number goes to the next one.
+        tab_ended(1, "");
+        assert!(!show("tab-1"));
+        let third = crate::hosts::session_args("http://127.0.0.1:1", "t", "tab-3", "Three").unwrap();
+        assert!(open_tab(&third));
+        assert_eq!(of(1), "Three");
+        tab_ended(1, "");
+        tab_ended(2, "");
+        // An application's window is no tab.
+        let mut app = first;
+        app.app_id = Some(3);
+        assert!(!open_tab(&app));
+        take_tabs();
     }
 
     #[test]

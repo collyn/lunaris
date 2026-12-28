@@ -549,6 +549,35 @@ pub(crate) fn spawn(work: impl std::future::Future<Output = ()> + Send + 'static
     });
 }
 
+/// For host_settings.rs: the sign-in now,
+pub(crate) fn signed_in_as() -> Option<SignedIn> {
+    with(|h| h.account().cloned())
+}
+
+/// the server no longer takes `account`,
+pub(crate) fn ended_by_server(account: &SignedIn) {
+    let mine = with(|h| {
+        let mine = h.account().is_some_and(|a| a.token == account.token);
+        if mine {
+            h.signed_out(hosts::MSG_SIGNED_OUT);
+        }
+        mine
+    });
+    if mine {
+        forget_locally();
+    }
+}
+
+/// a sentence for the home,
+pub(crate) fn say_error(message: &str) {
+    with(|h| h.say(message, ""));
+}
+
+/// and the computers read again.
+pub(crate) fn list_again() {
+    refresh_hosts(true);
+}
+
 /// Reads the saved sign-in (once, at start, before anything connects): the
 /// connections opened with its token then say who they are
 /// (`account::user_agent_for`), in a window of one session too.
@@ -610,6 +639,7 @@ pub fn stays_open() -> bool {
 /// forgotten on this computer.
 fn forget_locally() {
     account::use_sign_in(None);
+    crate::last_picture::forget_the_servers();
     if let Err(e) = account::forget_sign_in() {
         tracing::warn!("The saved sign-in could not be removed: {}", e);
     }
@@ -1080,6 +1110,47 @@ pub mod home_qobject {
         #[qinvokable]
         fn open_files(self: Pin<&mut HomeBridge>, id: QString) -> bool;
 
+        /// The picture a session of the computer `id` starts with, as JSON
+        /// ("" = every computer's): { width, height, fps, bitrate, codec,
+        /// own }; `own`: chosen for this computer.
+        #[qinvokable]
+        fn stream_of(self: &HomeBridge, id: QString) -> QString;
+        /// Another one for it, as `stream_of` gives it; "" = as every computer.
+        #[qinvokable]
+        fn set_stream(self: Pin<&mut HomeBridge>, id: QString, values: QString);
+        /// The settings of `id` are looked at ("" = no more): what it has to
+        /// choose from is `state.lists` (computer_lists.rs).
+        #[qinvokable]
+        fn stream_open(self: Pin<&mut HomeBridge>, id: QString, online: bool);
+        /// For those settings: this screen's refresh rate (Hz), how this
+        /// window system gives a window the system's shortcuts, and the
+        /// controllers, as StreamBridge has them.
+        #[qinvokable]
+        fn screen_refresh_rate(self: &HomeBridge) -> f64;
+        /// What the cards show of the computers, by their ids:
+        /// { id: { picture: address of the last one seen, screens: how many } }.
+        #[qinvokable]
+        fn looks(self: &HomeBridge) -> QString;
+        #[qinvokable]
+        fn system_keys_support(self: &HomeBridge) -> QString;
+        #[qinvokable]
+        fn gamepads_json(self: &HomeBridge) -> QString;
+        #[qinvokable]
+        fn vibrate_gamepad(self: &HomeBridge, slot: i32);
+        /// A computer's own settings (host_settings.rs, `state.computer`).
+        #[qinvokable]
+        fn host_open(self: Pin<&mut HomeBridge>, id: QString);
+        #[qinvokable]
+        fn host_close(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn host_load(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn host_save(self: Pin<&mut HomeBridge>, changes: QString);
+        #[qinvokable]
+        fn host_password(self: Pin<&mut HomeBridge>, action: QString, value: QString);
+        #[qinvokable]
+        fn host_rename(self: Pin<&mut HomeBridge>, id: QString, name: QString);
+
         /// Computers reached by ID (id_app.rs). `id_connect`: "" when it is
         /// being opened, else why not; `password` "" uses the remembered one.
         #[qinvokable]
@@ -1118,6 +1189,9 @@ pub mod home_qobject {
         fn machine_leave(self: Pin<&mut HomeBridge>);
         #[qinvokable]
         fn machine_restart(self: Pin<&mut HomeBridge>);
+        /// The Lunaris server on this computer on or off.
+        #[qinvokable]
+        fn machine_server(self: Pin<&mut HomeBridge>, on: bool);
         #[qinvokable]
         fn machine_autostart(self: Pin<&mut HomeBridge>, on: bool);
         /// Ends one viewer's session.
@@ -1137,6 +1211,15 @@ pub mod home_qobject {
         /// none): told to the home's window.
         #[qinvokable]
         fn session_ended(self: Pin<&mut HomeBridge>, message: QString);
+        /// Computers are opened as tabs of this window (Settings).
+        #[qinvokable]
+        fn set_tabs(self: Pin<&mut HomeBridge>, on: bool);
+        /// The tabs to open or to bring forward, as JSON; "" for none.
+        #[qinvokable]
+        fn take_tabs(self: Pin<&mut HomeBridge>) -> QString;
+        /// The tab of `session` closed, with a sentence or "".
+        #[qinvokable]
+        fn tab_ended(self: Pin<&mut HomeBridge>, session: i32, message: QString);
         /// The name of the computer this window shows, "" for none.
         #[qinvokable]
         fn session_name(self: &HomeBridge) -> QString;
@@ -1162,7 +1245,7 @@ impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
         // All only grow.
-        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version();
+        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1175,7 +1258,73 @@ impl home_qobject::HomeBridge {
         // The computers with a window of their own now.
         state["open"] = serde_json::json!(crate::session_windows::keys());
         state["machine"] = crate::this_computer::state();
+        state["computer"] = crate::host_settings::state();
+        state["lists"] = crate::computer_lists::state();
         QString::from(&state.to_string())
+    }
+
+    pub fn stream_of(&self, id: QString) -> QString {
+        QString::from(&crate::stream_memory::of_computer(&id.to_string()).to_string())
+    }
+
+    pub fn set_stream(self: Pin<&mut Self>, id: QString, values: QString) {
+        crate::stream_memory::choose(&id.to_string(), &values.to_string());
+    }
+
+    pub fn stream_open(self: Pin<&mut Self>, id: QString, online: bool) {
+        crate::computer_lists::open(&id.to_string(), online);
+    }
+
+    pub fn looks(&self) -> QString {
+        let mut looks = serde_json::Map::new();
+        for (id, screens) in crate::computer_lists::screens() {
+            looks.insert(id, serde_json::json!({ "screens": screens }));
+        }
+        for (id, picture) in crate::last_picture::addresses() {
+            looks.entry(id).or_insert_with(|| serde_json::json!({}))["picture"] = picture;
+        }
+        QString::from(&serde_json::Value::Object(looks).to_string())
+    }
+
+    pub fn screen_refresh_rate(&self) -> f64 {
+        crate::bridge::screen_hz()
+    }
+
+    pub fn system_keys_support(&self) -> QString {
+        QString::from(crate::bridge::system_keys_kind())
+    }
+
+    pub fn gamepads_json(&self) -> QString {
+        crate::gamepad::start();
+        QString::from(&crate::gamepad::pads_json())
+    }
+
+    pub fn vibrate_gamepad(&self, slot: i32) {
+        crate::gamepad::vibrate(slot);
+    }
+
+    pub fn host_open(self: Pin<&mut Self>, id: QString) {
+        crate::host_settings::open(&id.to_string());
+    }
+
+    pub fn host_close(self: Pin<&mut Self>) {
+        crate::host_settings::close();
+    }
+
+    pub fn host_load(self: Pin<&mut Self>) {
+        crate::host_settings::load();
+    }
+
+    pub fn host_save(self: Pin<&mut Self>, changes: QString) {
+        crate::host_settings::save(&changes.to_string());
+    }
+
+    pub fn host_password(self: Pin<&mut Self>, action: QString, value: QString) {
+        crate::host_settings::password(&action.to_string(), &value.to_string());
+    }
+
+    pub fn host_rename(self: Pin<&mut Self>, id: QString, name: QString) {
+        crate::host_settings::rename(&id.to_string(), &name.to_string());
     }
 
     pub fn id_connect(self: Pin<&mut Self>, id: QString, password: QString, remember: bool) -> QString {
@@ -1230,6 +1379,10 @@ impl home_qobject::HomeBridge {
         crate::this_computer::leave();
     }
 
+    pub fn machine_server(self: Pin<&mut Self>, on: bool) {
+        crate::this_computer::own_server(on);
+    }
+
     pub fn machine_restart(self: Pin<&mut Self>) {
         crate::this_computer::restart();
     }
@@ -1260,6 +1413,20 @@ impl home_qobject::HomeBridge {
 
     pub fn session_name(&self) -> QString {
         QString::from(crate::session_windows::name().as_str())
+    }
+
+    pub fn set_tabs(self: Pin<&mut Self>, on: bool) {
+        crate::session_windows::use_tabs(on);
+    }
+
+    pub fn take_tabs(self: Pin<&mut Self>) -> QString {
+        QString::from(&crate::session_windows::take_tabs())
+    }
+
+    pub fn tab_ended(self: Pin<&mut Self>, session: i32, message: QString) {
+        if let Some(session) = usize::try_from(session).ok().filter(|s| *s > 0) {
+            crate::session_windows::tab_ended(session, &message.to_string());
+        }
     }
 
     pub fn session_ended(self: Pin<&mut Self>, message: QString) {
@@ -1354,6 +1521,9 @@ impl home_qobject::HomeBridge {
 ///   files|<computer's name>   opens its file connection (no stream), waits for it
 ///   me                        asks the server whether the sign-in is still good
 ///   connect|<computer's name>|<seconds>   opens its stream, watches it that long
+///   tabs                      computers are opened as tabs from here on
+///   tab|<computer's name>|<seconds>   opens its tab or brings it forward, then
+///                             says how every tab's stream does
 ///   endstream                 ends the stream as one that failed does, waits for the home
 ///   sleep|<seconds>           then says where the window is (`homeActive`)
 ///   device                    asks the server for a sign-in code, waits for it
@@ -1458,6 +1628,52 @@ mod test_driver {
                             "connection": stats.as_ref().map(|s| s.connection_type.clone()),
                         });
                     }
+                    ["tabs"] => crate::session_windows::use_tabs(true),
+                    // A computer's own settings: `open` a computer's, then `save`
+                    // the changes, `password` an action and a value, `rename` it.
+                    ["settings", action, rest @ ..] => {
+                        let id = |name: &str| with(|h| h.hosts.iter().find(|host| host.name == name || host.id == name).map(|host| host.id.clone())).unwrap_or_default();
+                        match (*action, rest) {
+                            ("open", [name]) => crate::host_settings::open(&id(name)),
+                            ("save", [changes]) => crate::host_settings::save(changes),
+                            ("password", [action, value]) => crate::host_settings::password(action, value),
+                            ("rename", [name, to]) => crate::host_settings::rename(&id(name), to),
+                            ("stream", [name, values]) => crate::stream_memory::choose(&id(name), values),
+                            ("lists", [name]) => crate::computer_lists::open(&id(name), true),
+                            _ => {}
+                        }
+                        wait_settled();
+                        extra = crate::host_settings::state();
+                        if *action == "lists" {
+                            extra = crate::computer_lists::state();
+                        }
+                        if let ("stream", [name, _]) = (*action, rest) {
+                            extra = crate::stream_memory::of_computer(&id(name));
+                        }
+                    }
+                    ["tab", name, seconds] => {
+                        let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));
+                        let opened = connect_to(id.as_deref().unwrap_or(name));
+                        std::thread::sleep(Duration::from_secs(seconds.parse().unwrap_or(5)));
+                        let sessions: Vec<Value> = with(|h| h.hosts.iter().map(|host| (host.id.clone(), host.name.clone())).collect::<Vec<_>>())
+                            .into_iter()
+                            .filter_map(|(id, name)| crate::session_windows::tab_of(&id).map(|session| (session, name)))
+                            .map(|(session, name)| {
+                                let _session = crate::per_session::enter(session);
+                                let stats = crate::bridge::STREAM_STATS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                json!({
+                                    "session": session, "name": name, "front": crate::per_session::in_front(),
+                                    "picture": crate::bridge::PICTURE_SHOWN.load(Ordering::Relaxed),
+                                    "fps": stats.as_ref().map(|s| s.fps),
+                                    "connection": stats.as_ref().map(|s| s.connection_type.clone()),
+                                    "codec": stats.as_ref().map(|s| s.negotiated_codec.clone()),
+                                    "decode": stats.as_ref().map(|s| s.decode_backend.clone()),
+                                    "present": stats.as_ref().map(|s| s.present_backend.clone()),
+                                })
+                            })
+                            .collect();
+                        extra = json!({ "opened": opened, "tabs": sessions });
+                    }
                     ["endstream"] => {
                         *crate::bridge::STREAM_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some("Ended by the test".to_string());
                         let until = Instant::now() + Duration::from_secs(10);
@@ -1544,7 +1760,7 @@ mod tests {
             favourite: false,
             last_used: 0,
             can_wake: false,
-            needs_approval: false, kind: String::new(), via: String::new(), can_files: true,
+            needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
         }
     }
 

@@ -219,15 +219,12 @@ Item {
                 spacing: 10
 
                 // Heading.
-                Image {
+                BrandMark {
+                    size: 34
                     Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 40
+                    Layout.preferredWidth: width
+                    Layout.preferredHeight: size
                     visible: !view.compact && view.step !== "device" && !view.question
-                    source: "icon.png"
-                    sourceSize.width: 80
-                    sourceSize.height: 80
-                    fillMode: Image.PreserveAspectFit
                 }
                 Text {
                     objectName: "signInTitle"

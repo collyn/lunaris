@@ -4,4 +4,5 @@ import QtQuick
 Item {
     property bool d3d11Supported: false
     property bool d3d11Active: false
+    property int session: -1
 }

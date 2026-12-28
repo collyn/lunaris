@@ -9,10 +9,11 @@
 //! one after another, both ways, folders included; identical files are
 //! skipped and interrupted ones resume (`.lunaris-part` on either side).
 
+use crate::per_session::PerSession;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -34,15 +35,17 @@ const MAX_BUFFERED: usize = 4 * 1024 * 1024;
 const PART: &str = ".lunaris-part";
 
 fn runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
+    static RT: PerSession<tokio::runtime::Runtime> = PerSession::new(|| {
+        let session = crate::per_session::current();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("lunaris-files")
+            .on_thread_start(move || crate::per_session::belongs_to(session))
             .enable_all()
             .build()
             .expect("file transfer runtime")
-    })
+    });
+    &RT
 }
 
 // ---------------------------------------------------------------- state
@@ -96,10 +99,14 @@ struct Shared {
     jobs: Vec<Job>,
 }
 
-static STATE: Mutex<Option<Shared>> = Mutex::new(None);
-static VERSION: AtomicU64 = AtomicU64::new(1);
-static CONN: Mutex<Option<Arc<Conn>>> = Mutex::new(None);
-static WORKER: AtomicBool = AtomicBool::new(false);
+static STATE: PerSession<Mutex<Option<Shared>>> =
+    PerSession::new(|| Mutex::new(None));
+static VERSION: PerSession<AtomicU64> =
+    PerSession::new(|| AtomicU64::new(1));
+static CONN: PerSession<Mutex<Option<Arc<Conn>>>> =
+    PerSession::new(|| Mutex::new(None));
+static WORKER: PerSession<AtomicBool> =
+    PerSession::new(|| AtomicBool::new(false));
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn with_state<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
@@ -889,7 +896,8 @@ fn kick() {
 }
 
 fn progress(id: &str, done: u64) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static LAST: PerSession<Mutex<Option<Instant>>> =
+        PerSession::new(|| Mutex::new(None));
     let mut last = LAST.lock().unwrap();
     if last.map(|t| t.elapsed() < Duration::from_millis(150)).unwrap_or(false) {
         // Keep the number fresh without bumping the version too often.

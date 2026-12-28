@@ -1,5 +1,6 @@
 #include "video_helper.h"
 #include "gpu_video_item.h"
+#include "session_state.h"
 #include "round_corners.h"
 #include <QQuickWindow>
 #include "host_cursor.h"
@@ -131,8 +132,6 @@ struct CudaApi {
 
 static CudaApi g_cudaApi;
 static bool g_cudaSupported = false;
-static bool g_streamActive = false;
-static std::atomic_bool g_cudaRenderFailed{false};
 
 struct PendingCudaFrame {
     uint64_t cuda_ctx = 0;
@@ -145,9 +144,17 @@ struct PendingCudaFrame {
     bool new_frame = false;
 };
 
-static PendingCudaFrame g_pendingFrame;
-static QMutex g_frameMutex;
-static GpuVideoItem* g_activeItem = nullptr;
+
+namespace { // the other items have a SessionState too
+struct SessionState {
+    bool streamActive = false;
+    std::atomic_bool cudaRenderFailed{false};
+    PendingCudaFrame pendingFrame;
+    QMutex frameMutex;
+    GpuVideoItem* activeItem = nullptr;
+};
+PerSession<SessionState> st;
+}
 
 // OpenGL Function Pointers for shader/VBO operations (resolved via QOpenGLContext)
 static QOpenGLFunctions* gl = nullptr;
@@ -160,10 +167,10 @@ static void checkGlError(const char* op) {
 }
 
 static void markCudaGlFailed(const char* reason) {
-    g_cudaRenderFailed.store(true, std::memory_order_release);
+    st->cudaRenderFailed.store(true, std::memory_order_release);
     std::cerr << "Lunaris: CUDA-GL renderer disabled: " << reason << std::endl;
-    if (g_activeItem) {
-        QMetaObject::invokeMethod(g_activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
+    if (st->activeItem) {
+        QMetaObject::invokeMethod(st->activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
     }
 }
 
@@ -172,7 +179,6 @@ static void markCudaGlFailed(const char* reason) {
 
 GpuVideoItem::GpuVideoItem(QQuickItem *parent) : QQuickItem(parent), m_cudaActive(false) {
     std::cerr << "Lunaris: GpuVideoItem constructor called." << std::endl;
-    g_activeItem = this;
     setFlag(ItemHasContents, true);
     connect(this, &QQuickItem::windowChanged, this, &GpuVideoItem::handleWindowChanged);
 
@@ -190,7 +196,8 @@ GpuVideoItem::GpuVideoItem(QQuickItem *parent) : QQuickItem(parent), m_cudaActiv
 }
 
 GpuVideoItem::~GpuVideoItem() {
-    g_activeItem = nullptr;
+    SessionScope scope(m_session);
+    if (st->activeItem == this) st->activeItem = nullptr;
     cleanupCudaGL(true);
 }
 
@@ -208,6 +215,20 @@ void GpuVideoItem::setCudaActive(bool active) {
         m_cudaActive = active;
         emit cudaActiveChanged();
     }
+}
+
+void GpuVideoItem::setSession(int session) {
+    if (m_session == session) return;
+    if (m_session >= 0) {
+        SessionScope before(m_session);
+        if (st->activeItem == this) st->activeItem = nullptr;
+    }
+    m_session = session;
+    {
+        SessionScope scope(m_session);
+        st->activeItem = this;
+    }
+    emit sessionChanged();
 }
 
 void GpuVideoItem::registerTypes() {
@@ -472,7 +493,7 @@ public:
 };
 
 void GpuVideoItem::cleanupCudaGL(bool skipCuda) {
-    QMutexLocker frameLocker(&g_frameMutex);
+    QMutexLocker frameLocker(&st->frameMutex);
     QMutexLocker locker(&m_mutex);
     if (!m_texturesInitialized && !m_cudaInitialized) return;
 
@@ -510,22 +531,23 @@ void GpuVideoItem::cleanupCudaGL(bool skipCuda) {
 }
 
 void GpuVideoItem::renderNative() {
-    if (!g_cudaSupported) return;
+    SessionScope scope(m_session);
+    if (!g_cudaSupported || !lunaris_session_in_front()) return;
     // Once CUDA-GL has failed for this stream the decoder falls back to
     // CPU/QVideoSink; don't retry (and re-log) the failing setup every frame.
     // set_cuda_stream_active(true) clears the flag for the next stream.
-    if (g_cudaRenderFailed.load(std::memory_order_acquire)) return;
+    if (st->cudaRenderFailed.load(std::memory_order_acquire)) return;
     if (!QOpenGLContext::currentContext()) {
         if (m_cudaActive) setCudaActive(false);
         return;
     }
 
-    QMutexLocker frameLocker(&g_frameMutex);
+    QMutexLocker frameLocker(&st->frameMutex);
     QMutexLocker locker(&m_mutex);
-    if (!g_pendingFrame.new_frame && !m_texturesInitialized) return;
+    if (!st->pendingFrame.new_frame && !m_texturesInitialized) return;
 
-    if (g_pendingFrame.new_frame) {
-        m_cudaContext = (void*)g_pendingFrame.cuda_ctx;
+    if (st->pendingFrame.new_frame) {
+        m_cudaContext = (void*)st->pendingFrame.cuda_ctx;
     }
 
     if (!m_cudaInitialized) {
@@ -547,8 +569,8 @@ void GpuVideoItem::renderNative() {
         return;
     }
 
-    int width = g_pendingFrame.width;
-    int height = g_pendingFrame.height;
+    int width = st->pendingFrame.width;
+    int height = st->pendingFrame.height;
 
     // Initialize or resize textures if video dimensions changed
     if (width != m_videoWidth || height != m_videoHeight) {
@@ -597,7 +619,7 @@ void GpuVideoItem::renderNative() {
     }
 
     // Perform CUDA to GL copy if there is a new frame
-    if (g_pendingFrame.new_frame) {
+    if (st->pendingFrame.new_frame) {
         CUgraphicsResource resources[2] = { (CUgraphicsResource)m_cudaYRes, (CUgraphicsResource)m_cudaUvRes };
         int ret = g_cudaApi.cuGraphicsMapResources(2, resources, nullptr);
         if (ret == 0) {
@@ -613,8 +635,8 @@ void GpuVideoItem::renderNative() {
             CUDA_MEMCPY2D copyY;
             std::memset(&copyY, 0, sizeof(copyY));
             copyY.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-            copyY.srcDevice = (CUdeviceptr)g_pendingFrame.y_ptr;
-            copyY.srcPitch = g_pendingFrame.y_stride;
+            copyY.srcDevice = (CUdeviceptr)st->pendingFrame.y_ptr;
+            copyY.srcPitch = st->pendingFrame.y_stride;
             copyY.dstMemoryType = CU_MEMORYTYPE_ARRAY;
             copyY.dstArray = yArray;
             copyY.WidthInBytes = width;
@@ -624,8 +646,8 @@ void GpuVideoItem::renderNative() {
             CUDA_MEMCPY2D copyUv;
             std::memset(&copyUv, 0, sizeof(copyUv));
             copyUv.srcMemoryType = CU_MEMORYTYPE_DEVICE;
-            copyUv.srcDevice = (CUdeviceptr)g_pendingFrame.uv_ptr;
-            copyUv.srcPitch = g_pendingFrame.uv_stride;
+            copyUv.srcDevice = (CUdeviceptr)st->pendingFrame.uv_ptr;
+            copyUv.srcPitch = st->pendingFrame.uv_stride;
             copyUv.dstMemoryType = CU_MEMORYTYPE_ARRAY;
             copyUv.dstArray = uvArray;
             copyUv.WidthInBytes = width;
@@ -643,7 +665,7 @@ void GpuVideoItem::renderNative() {
             markCudaGlFailed("cuGraphicsMapResources failed");
             return;
         }
-        g_pendingFrame.new_frame = false;
+        st->pendingFrame.new_frame = false;
     }
 
     // Calculate viewport based on item geometry in the QML scene
@@ -714,21 +736,21 @@ QSGNode* GpuVideoItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) 
 
 // C-linkage FFI implementation called by Rust
 extern "C" void deliver_cuda_frame(uint64_t cuda_ctx, uint64_t y_ptr, int y_stride, uint64_t uv_ptr, int uv_stride, int width, int height) {
-    QMutexLocker locker(&g_frameMutex);
-    g_pendingFrame.cuda_ctx = cuda_ctx;
-    g_pendingFrame.y_ptr = y_ptr;
-    g_pendingFrame.y_stride = y_stride;
-    g_pendingFrame.uv_ptr = uv_ptr;
-    g_pendingFrame.uv_stride = uv_stride;
-    g_pendingFrame.width = width;
-    g_pendingFrame.height = height;
-    g_pendingFrame.new_frame = true;
+    QMutexLocker locker(&st->frameMutex);
+    st->pendingFrame.cuda_ctx = cuda_ctx;
+    st->pendingFrame.y_ptr = y_ptr;
+    st->pendingFrame.y_stride = y_stride;
+    st->pendingFrame.uv_ptr = uv_ptr;
+    st->pendingFrame.uv_stride = uv_stride;
+    st->pendingFrame.width = width;
+    st->pendingFrame.height = height;
+    st->pendingFrame.new_frame = true;
 
-    if (g_activeItem) {
+    if (st->activeItem) {
         // Set cudaActive to true thread-safely
-        QMetaObject::invokeMethod(g_activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, true));
+        QMetaObject::invokeMethod(st->activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, true));
         // Trigger a redraw of the QQuickItem
-        QMetaObject::invokeMethod(g_activeItem, "update", Qt::QueuedConnection);
+        if (lunaris_session_in_front()) QMetaObject::invokeMethod(st->activeItem, "update", Qt::QueuedConnection);
     }
 }
 
@@ -745,28 +767,28 @@ extern "C" void register_gpu_video_item_type() {
 }
 
 extern "C" bool cuda_gl_render_failed() {
-    return g_cudaRenderFailed.load(std::memory_order_acquire);
+    return st->cudaRenderFailed.load(std::memory_order_acquire);
 }
 
 extern "C" void set_cuda_stream_active(bool active) {
-    g_streamActive = active;
+    st->streamActive = active;
     if (active) {
-        g_cudaRenderFailed.store(false, std::memory_order_release);
-        if (g_activeItem) {
-            QMetaObject::invokeMethod(g_activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
+        st->cudaRenderFailed.store(false, std::memory_order_release);
+        if (st->activeItem) {
+            QMetaObject::invokeMethod(st->activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
         }
     } else {
         {
-            QMutexLocker locker(&g_frameMutex);
-            g_pendingFrame.cuda_ctx = 0;
-            g_pendingFrame.y_ptr = 0;
-            g_pendingFrame.uv_ptr = 0;
-            g_pendingFrame.new_frame = false;
+            QMutexLocker locker(&st->frameMutex);
+            st->pendingFrame.cuda_ctx = 0;
+            st->pendingFrame.y_ptr = 0;
+            st->pendingFrame.uv_ptr = 0;
+            st->pendingFrame.new_frame = false;
         }
 
-        if (g_activeItem) {
-            g_activeItem->cleanupCudaGL(true);
-            QMetaObject::invokeMethod(g_activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
+        if (st->activeItem) {
+            st->activeItem->cleanupCudaGL(true);
+            QMetaObject::invokeMethod(st->activeItem, "setCudaActive", Qt::QueuedConnection, Q_ARG(bool, false));
         }
     }
 }

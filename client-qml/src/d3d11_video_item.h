@@ -5,6 +5,8 @@
 
 class D3D11VideoItem : public QQuickItem {
     Q_OBJECT
+    // Whose picture it shows (session_state.h).
+    Q_PROPERTY(int session READ session WRITE setSession NOTIFY sessionChanged)
     Q_PROPERTY(bool d3d11Supported READ d3d11Supported CONSTANT)
     Q_PROPERTY(bool d3d11Active READ d3d11Active NOTIFY d3d11ActiveChanged)
 
@@ -15,12 +17,16 @@ public:
     bool d3d11Supported() const;
     bool d3d11Active() const;
 
+    int session() const { return m_session; }
+    void setSession(int session);
+
     static void registerTypes();
 
 public slots:
     void setD3d11Active(bool active);
 
 signals:
+    void sessionChanged();
     void d3d11ActiveChanged();
 
 protected:
@@ -32,6 +38,7 @@ private slots:
     void releaseRenderResources();
 
 private:
+    int m_session = -1; // none yet
     bool m_d3d11Active = false;
 };
 

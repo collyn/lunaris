@@ -41,6 +41,9 @@ void warp_cursor_helper(int x, int y);
 // Refresh rate in Hz of the screen the app's window is on (the primary screen
 // before a window exists), 0 when unknown.
 double window_screen_refresh_rate();
+// That screen's own size in pixels, 0 when unknown.
+int window_screen_width();
+int window_screen_height();
 // Asks the window system for the key combinations it keeps for itself
 // (Alt+Tab, the Super key, ...) while `grab`, for the stream window
 // (keyboard_grab.cpp).

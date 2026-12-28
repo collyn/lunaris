@@ -33,9 +33,9 @@ Item {
             app.height = 760;
             bridge = findChild(app, "bridge");
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             bridge.settingsLoaded("1920x1080", 60, "auto", 20000, 256, "maycongty", false, "webrtc", "auto_gpu");
-            app.pingMs = 4;
+            app.session.pingMs = 4;
             bar = findChild(app, "simpleBar");
             verify(bar !== null);
             tryCompare(bar, "shown", true);
@@ -156,7 +156,7 @@ Item {
             shot("top-picture-resolution");
             pressChoice("1280x720");
             compare(last().res, "1280x720");
-            compare(app.streamWidth, 1280);
+            compare(app.session.streamWidth, 1280);
             compare(bar.sub, "");
             compare(bar.menu, "picture", "the menu stays open for the next setting");
             compare(findChild(app, "setting-resolution").value, "720p (HD)");
@@ -178,7 +178,7 @@ Item {
             pressChoice("software");
             compare(last().renderBackend, "software");
             compare(last().disableCuda, true);
-            compare(app.renderBackend, "software");
+            compare(app.session.renderBackend, "software");
             // Back without choosing changes nothing.
             var sent = bridge.configs.length;
             press("setting-codec");
@@ -302,7 +302,7 @@ Item {
             click(row("virtualOpen"));
             compare(asked().id, "virtual:alone");
             compare(asked().fps, 30);
-            compare(app.askedDisplay, "virtual:alone");
+            compare(app.session.askedDisplay, "virtual:alone");
             compare(findChild(app, "setting-fps") === null, true, "the Picture menu is closed");
             compare(bar.settings.fps, 30, "the bar shows the new rate");
 
@@ -340,7 +340,7 @@ Item {
             press("setting-inputProtocol");
             pressChoice("webtransport");
             compare(last().inputProtocol, "webtransport");
-            compare(app.activeInputProtocol, "webtransport");
+            compare(app.session.activeInputProtocol, "webtransport");
             // The pointer speed: a slider under the queue limit, kept in
             // ViewPrefs and given to the bridge.
             var speed = findChild(app, "setting-mouseSpeed");
@@ -361,9 +361,9 @@ Item {
             ViewPrefs.mouseSpeed = 100;
             // The lock closes the menu: the pointer is in the picture now.
             press("lockRow");
-            verify(app.isPointerLocked);
+            verify(app.session.isPointerLocked);
             compare(bar.menu, "");
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = false;
         }
 
         // What an older version kept for the Advanced bar: the one bar is shown.
@@ -381,17 +381,18 @@ Item {
         }
 
         function test_quality_sets_frame_rate_and_bitrate() {
-            // 1080p on a 60 Hz screen: Automatic 20 Mbps, Smooth 15, Sharp 30 (40 is as near: the lower wins).
+            // 1080p on a 60 Hz screen: Automatic follows the network, the others too, up to less or more.
             bar.qualityPicked("smooth");
-            compare(bridge.configs[bridge.configs.length - 1].bitrate, 15000);
+            compare(bridge.configs[bridge.configs.length - 1].bitrate, 1);
             compare(bridge.configs[bridge.configs.length - 1].fps, 60);
             compare(bar.quality, "smooth");
             bar.qualityPicked("sharp");
-            compare(bridge.configs[bridge.configs.length - 1].bitrate, 30000);
+            compare(bridge.configs[bridge.configs.length - 1].bitrate, 2);
             compare(bar.quality, "sharp");
             bar.qualityPicked("auto");
-            compare(bridge.configs[bridge.configs.length - 1].bitrate, 20000);
+            compare(bridge.configs[bridge.configs.length - 1].bitrate, 0);
             compare(bar.quality, "auto");
+            compare(findChild(app, "setting-bitrate") ? findChild(app, "setting-bitrate").value : "Auto (balanced)", "Auto (balanced)");
         }
 
         function test_more_switches() {
@@ -399,7 +400,7 @@ Item {
             bar.soundToggled();
             compare(ViewPrefs.audioEnabled, false);
             bar.statsToggled();
-            verify(app.showStats);
+            verify(app.session.showStats);
             bar.vsyncToggled();
             compare(ViewPrefs.vsync, true);
             compare(saved().vsync, true);
@@ -418,15 +419,15 @@ Item {
         // with a Windows computer; a computer without usbip-win2 says why
         // instead of switching; turning it on locks the pointer at once.
         function test_game_mouse() {
-            verify(!app.gameMouseOffered, "not before the computer is known to be a Windows one");
+            verify(!app.session.gameMouseOffered, "not before the computer is known to be a Windows one");
             verify(!bar.gameMouseOffered);
 
             // Windows without usbip-win2: offered, with the reason; a click
             // changes nothing and sends nothing.
             bridge.hostOsUpdated("windows");
             bridge.gameMouseUpdated("none");
-            verify(app.gameMouseOffered);
-            compare(app.gameMouseWhy, "Needs usbip-win2");
+            verify(app.session.gameMouseOffered);
+            compare(app.session.gameMouseWhy, "Needs usbip-win2");
             press("simpleMouseButton");
             var row = findChild(app, "gameMouseRow");
             verify(row !== null && row.visible, "its line in the Mouse menu");
@@ -434,48 +435,48 @@ Item {
             shot("game-mouse-not-installed");
             var sentBefore = bridge.gameMice.length;
             press("gameMouseRow");
-            verify(!app.gameMouseOn);
-            verify(!app.isPointerLocked);
+            verify(!app.session.gameMouseOn);
+            verify(!app.session.isPointerLocked);
             compare(bridge.gameMice.length, sentBefore);
             verify(findChild(app, "shareToast").text.indexOf("usbip-win2") !== -1, "the click says what is missing");
 
             // With it: on, said to the host, kept for this computer, and
             // the pointer is locked without a click on the picture.
             bridge.gameMouseUpdated("usbip");
-            compare(app.gameMouseWhy, "");
+            compare(app.session.gameMouseWhy, "");
             press("gameMouseRow");
-            verify(app.gameMouseOn);
-            verify(app.gameMouseActive);
-            verify(app.isPointerLocked);
+            verify(app.session.gameMouseOn);
+            verify(app.session.gameMouseActive);
+            verify(app.session.isPointerLocked);
             compare(bridge.gameMice[bridge.gameMice.length - 1], true);
             compare(saved().gameMouseHosts, ["stub-host"]);
             wait(300);
             shot("game-mouse-on");
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = false;
             bar.gameMouseToggled();
-            verify(!app.gameMouseOn);
+            verify(!app.session.gameMouseOn);
             compare(bridge.gameMice[bridge.gameMice.length - 1], false);
             compare(saved().gameMouseHosts, []);
             bar.gameMouseToggled();
-            verify(app.gameMouseOn);
+            verify(app.session.gameMouseOn);
 
             // A computer that loses usbip-win2 (seen at the next session):
             // the choice is kept, nothing is active.
             bridge.gameMouseUpdated("none");
-            verify(app.gameMouseOn);
-            verify(!app.gameMouseActive);
+            verify(app.session.gameMouseOn);
+            verify(!app.session.gameMouseActive);
 
             // An older server and agent do not say: the switch works.
             bridge.gameMouseUpdated("");
-            verify(app.gameMouseActive);
-            app.isPointerLocked = false;
-            app.setGameMouse(false);
+            verify(app.session.gameMouseActive);
+            app.session.isPointerLocked = false;
+            app.session.setGameMouse(false);
         }
 
         function test_hide_and_bring_back() {
             bar.close();
             verify(!bar.shown);
-            app.openBar();
+            app.session.openBar();
             verify(bar.shown);
         }
     }

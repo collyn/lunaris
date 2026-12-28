@@ -181,4 +181,8 @@ StubBridge {
     property var stores: ({})
     function loadStore(name) { return stub.stores[name] || ""; }
     function saveStore(name, json) { var s = stub.stores; s[name] = json; stub.stores = s; }
+    function useSession(n) { session = n; }
+    property int session: 0
+    property int cameToFront: 0
+    function comeToFront() { cameToFront += 1; }
 }

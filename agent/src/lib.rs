@@ -45,6 +45,7 @@ mod mac_permissions;
 mod input;
 pub mod lunadesk;
 pub mod own_command;
+pub mod own_server;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;

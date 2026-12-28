@@ -30,9 +30,9 @@ Item {
             verify(app !== null);
             bridge = findChild(app, "bridge");
             verify(bridge !== null);
-            app.windowActive = false;
-            app.streamViewFocused = false;
-            app.pointerOverStream = false;
+            app.session.windowActive = false;
+            app.session.streamViewFocused = false;
+            app.session.pointerOverStream = false;
         }
 
         function cleanup() {
@@ -43,10 +43,10 @@ Item {
 
         // The stream view has the keyboard: the window is active, the view focused.
         function giveKeyboard() {
-            app.isStreamMode = true;
-            app.windowActive = true;
-            app.streamViewFocused = true;
-            verify(app.streamHasKeyboard);
+            app.session.isStreamMode = true;
+            app.session.windowActive = true;
+            app.session.streamViewFocused = true;
+            verify(app.session.streamHasKeyboard);
         }
 
         function lastGrab() {
@@ -61,16 +61,16 @@ Item {
             giveKeyboard();
             compare(bridge.keysReleased, 0);
             // Alt+Tab taken by this computer: another window is active now.
-            app.windowActive = false;
+            app.session.windowActive = false;
             compare(bridge.keysReleased, 1);
-            app.windowActive = true;
+            app.session.windowActive = true;
             compare(bridge.keysReleased, 1, "coming back lets nothing go");
             // A dialog of the app takes the focus.
-            app.streamViewFocused = false;
+            app.session.streamViewFocused = false;
             compare(bridge.keysReleased, 2);
-            app.streamViewFocused = true;
+            app.session.streamViewFocused = true;
             // The stream ends.
-            app.isStreamMode = false;
+            app.session.isStreamMode = false;
             compare(bridge.keysReleased, 3);
         }
 
@@ -102,7 +102,7 @@ Item {
         }
 
         function test_the_rule(data) {
-            compare(app.wantsSystemKeys.apply(app, data.args), data.wanted);
+            compare(app.session.wantsSystemKeys.apply(app, data.args), data.wanted);
         }
 
         // Wayland: the request stays while the stream is shown. GNOME's
@@ -111,29 +111,29 @@ Item {
         function test_a_compositor_keeps_the_request_while_the_window_is_not_active() {
             bridge.systemKeys = "compositor";
             app.visible = true;
-            app.isStreamMode = true;
-            compare(app.systemKeysKind, "compositor");
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.isStreamMode = true;
+            compare(app.session.systemKeysKind, "compositor");
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             compare(bridge.keyboardGrabs.length, 1);
-            app.windowActive = true;
-            app.streamViewFocused = true;
-            app.pointerOverStream = true;
-            app.windowActive = false;
-            app.pointerOverStream = false;
+            app.session.windowActive = true;
+            app.session.streamViewFocused = true;
+            app.session.pointerOverStream = true;
+            app.session.windowActive = false;
+            app.session.pointerOverStream = false;
             wait(400);
-            compare(app.systemKeysGrabbed, true);
+            compare(app.session.systemKeysGrabbed, true);
             compare(bridge.keyboardGrabs.length, 1, "asked once, never taken back");
             // Ctrl+Alt+Esc takes it back; the window hidden too.
-            app.pauseSystemKeys();
+            app.session.pauseSystemKeys();
             compare(lastGrab(), false);
-            app.systemKeysPaused = false;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.systemKeysPaused = false;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             app.visible = false;
             compare(lastGrab(), false);
             // Shown again (a new surface): asked again.
             app.visible = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
-            app.isStreamMode = false;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
+            app.session.isStreamMode = false;
             compare(lastGrab(), false);
             app.visible = false;
         }
@@ -141,127 +141,127 @@ Item {
         function test_no_way_to_take_them_asks_for_nothing() {
             bridge.systemKeys = "no";
             giveKeyboard();
-            app.pointerOverStream = true;
-            app.isPointerLocked = true;
+            app.session.pointerOverStream = true;
+            app.session.isPointerLocked = true;
             wait(400);
             compare(bridge.keyboardGrabs.length, 0);
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = false;
         }
 
         function test_inside_the_app_only_grabs_with_the_pointer_lock() {
             bridge.systemKeys = "window";
             giveKeyboard();
-            app.pointerOverStream = true;
+            app.session.pointerOverStream = true;
             wait(400);
             compare(bridge.keyboardGrabs.length, 0);
-            app.isPointerLocked = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
+            app.session.isPointerLocked = false;
             compare(lastGrab(), false);
         }
 
         function test_always_follows_the_pointer_and_the_window() {
             giveKeyboard();
             compare(bridge.keyboardGrabs.length, 0, "pointer not over the picture: nothing asked");
-            app.pointerOverStream = true;
-            verify(app.systemKeysWanted);
+            app.session.pointerOverStream = true;
+            verify(app.session.systemKeysWanted);
             compare(bridge.keyboardGrabs.length, 0, "asked shortly after, not at once");
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             compare(lastGrab(), true);
             // The pointer leaves the picture: given back at once.
-            app.pointerOverStream = false;
-            compare(app.systemKeysGrabbed, false);
+            app.session.pointerOverStream = false;
+            compare(app.session.systemKeysGrabbed, false);
             compare(lastGrab(), false);
             // Back over it, then another window is activated: given back at
             // once, and the held keys let go.
-            app.pointerOverStream = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.pointerOverStream = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             var released = bridge.keysReleased;
-            app.windowActive = false;
-            compare(app.systemKeysGrabbed, false);
+            app.session.windowActive = false;
+            compare(app.session.systemKeysGrabbed, false);
             compare(lastGrab(), false);
             compare(bridge.keysReleased, released + 1);
         }
 
         function test_a_short_visit_asks_for_nothing() {
             giveKeyboard();
-            app.pointerOverStream = true;
-            app.pointerOverStream = false;
+            app.session.pointerOverStream = true;
+            app.session.pointerOverStream = false;
             wait(400);
             compare(bridge.keyboardGrabs.length, 0);
         }
 
         function test_ctrl_alt_esc_gives_them_back_until_a_click() {
             giveKeyboard();
-            app.pointerOverStream = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.pointerOverStream = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             // What the Ctrl+Alt+Esc shortcut and holding Esc do.
-            app.pauseSystemKeys();
-            compare(app.systemKeysGrabbed, false);
+            app.session.pauseSystemKeys();
+            compare(app.session.systemKeysGrabbed, false);
             compare(lastGrab(), false);
             wait(400);
-            compare(app.systemKeysGrabbed, false, "stays with this computer");
+            compare(app.session.systemKeysGrabbed, false, "stays with this computer");
             // A click in the picture (streamMouseArea.onPressed) sends them again.
-            app.systemKeysPaused = false;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.systemKeysPaused = false;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
         }
 
         function test_leaving_and_coming_back_ends_the_pause() {
             giveKeyboard();
-            app.pointerOverStream = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
-            app.pauseSystemKeys();
-            app.windowActive = false;
-            verify(!app.systemKeysPaused);
-            app.windowActive = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.pointerOverStream = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
+            app.session.pauseSystemKeys();
+            app.session.windowActive = false;
+            verify(!app.session.systemKeysPaused);
+            app.session.windowActive = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
         }
 
         function test_off_never_asks() {
             ViewPrefs.systemKeys = "off";
             giveKeyboard();
-            app.pointerOverStream = true;
-            app.isPointerLocked = true;
+            app.session.pointerOverStream = true;
+            app.session.isPointerLocked = true;
             wait(400);
             compare(bridge.keyboardGrabs.length, 0);
-            app.isPointerLocked = false;
+            app.session.isPointerLocked = false;
         }
 
         function test_fullscreen_only_in_full_screen() {
             ViewPrefs.systemKeys = "fullscreen";
             giveKeyboard();
-            app.pointerOverStream = true;
+            app.session.pointerOverStream = true;
             wait(400);
             compare(bridge.keyboardGrabs.length, 0, "a window: nothing asked");
             app.visibility = Window.FullScreen;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             app.visibility = Window.Windowed;
-            compare(app.systemKeysGrabbed, false);
+            compare(app.session.systemKeysGrabbed, false);
             app.visible = false;
         }
 
         function test_changing_the_setting_applies_at_once() {
             giveKeyboard();
-            app.pointerOverStream = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
+            app.session.pointerOverStream = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             ViewPrefs.systemKeys = "off";
-            compare(app.systemKeysGrabbed, false);
+            compare(app.session.systemKeysGrabbed, false);
             compare(lastGrab(), false);
         }
 
         function test_the_stream_ending_gives_them_back() {
             giveKeyboard();
-            app.pointerOverStream = true;
-            tryCompare(app, "systemKeysGrabbed", true, 2000);
-            app.isStreamMode = false;
-            compare(app.systemKeysGrabbed, false);
+            app.session.pointerOverStream = true;
+            tryCompare(app.session, "systemKeysGrabbed", true, 2000);
+            app.session.isStreamMode = false;
+            compare(app.session.systemKeysGrabbed, false);
             compare(lastGrab(), false);
         }
 
         // "Send keys" in the stream menu: down in order, up in the opposite one.
         function test_a_combination_is_pressed_and_let_go() {
-            app.isStreamMode = true;
-            app.sendKeyCombo([Qt.Key_Control, Qt.Key_Shift, Qt.Key_Escape]);
+            app.session.isStreamMode = true;
+            app.session.sendKeyCombo([Qt.Key_Control, Qt.Key_Shift, Qt.Key_Escape]);
             compare(bridge.keyEvents, [
                 [Qt.Key_Control, true], [Qt.Key_Shift, true], [Qt.Key_Escape, true],
                 [Qt.Key_Escape, false], [Qt.Key_Shift, false], [Qt.Key_Control, false]
@@ -269,7 +269,7 @@ Item {
         }
 
         function test_the_menu_sends_what_it_names() {
-            app.isStreamMode = true;
+            app.session.isStreamMode = true;
             var bar = findChild(app, "simpleBar");
             verify(bar !== null);
             bar.keysRequested([Qt.Key_Alt, Qt.Key_Tab]);

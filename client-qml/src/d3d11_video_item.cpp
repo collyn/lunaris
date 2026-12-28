@@ -16,6 +16,7 @@
 //    around every use of the render context, which Qt does not give us).
 
 #include "d3d11_video_item.h"
+#include "session_state.h"
 #include "video_helper.h"
 
 #include <QQuickWindow>
@@ -49,16 +50,20 @@ extern "C" {
 #endif
 
 namespace {
-std::atomic_bool g_d3d11RenderFailed{false};
-std::atomic_bool g_d3d11StreamActive{false};
-D3D11VideoItem *g_activeItem = nullptr;
+// What does not need Direct3D (the rest: RenderState below).
+struct SessionState {
+    std::atomic_bool d3d11RenderFailed{false};
+    std::atomic_bool d3d11StreamActive{false};
+    D3D11VideoItem *activeItem = nullptr;
+};
+PerSession<SessionState> st;
 
 // Only called from the Direct3D11 code paths (Q_OS_WIN).
 [[maybe_unused]] void markD3d11Failed(const char *reason) {
-    g_d3d11RenderFailed.store(true, std::memory_order_release);
+    st->d3d11RenderFailed.store(true, std::memory_order_release);
     std::cerr << "Lunaris: D3D11 renderer disabled: " << reason << std::endl;
-    if (g_activeItem) {
-        QMetaObject::invokeMethod(g_activeItem, "setD3d11Active", Qt::QueuedConnection, Q_ARG(bool, false));
+    if (st->activeItem) {
+        QMetaObject::invokeMethod(st->activeItem, "setD3d11Active", Qt::QueuedConnection, Q_ARG(bool, false));
     }
 }
 
@@ -67,7 +72,7 @@ using Microsoft::WRL::ComPtr;
 
 // Asks the window to render once (any thread).
 void requestWindowUpdate() {
-    QQuickItem *item = g_activeItem;
+    QQuickItem *item = st->activeItem;
     if (!item) return;
     QMetaObject::invokeMethod(item, [item]() {
         if (QQuickWindow *w = item->window()) w->update();
@@ -387,18 +392,6 @@ void getFrameChromaCositingOffsets(const AVFrame *frame, std::array<float, 2> &c
 
 // ── Shared state ───────────────────────────────────────────────────────
 
-// Qt's render device and its immediate context (d3d11va.h:73-74 types).
-// The device is published to the decoder thread; the context is only used on
-// the render thread.
-std::mutex g_qtDeviceMutex;
-std::condition_variable g_qtDeviceCv;
-ComPtr<ID3D11Device5> g_renderDevice;
-ComPtr<ID3D11DeviceContext4> g_renderContext;
-QQuickWindow *g_window = nullptr;
-
-// Serialises the render hook with releaseRenderResources().
-std::mutex g_renderMutex;
-
 // FFmpeg's lock for the decode device context (d3d11va.cpp:1501-1512; SDL
 // mutexes are recursive).
 std::recursive_mutex g_decodeContextLock;
@@ -424,71 +417,88 @@ struct FrameResources {
     std::vector<std::array<ComPtr<ID3D11ShaderResourceView>, 2>> srvs;
 };
 
-// Written by the decoder thread (setup, get_format), read by the render thread.
-std::mutex g_sessionMutex;
-std::shared_ptr<DecodeSession> g_session;
-std::shared_ptr<FrameResources> g_frameResources;
+// Everything on Qt's device, for each session: a tab that goes takes
+// nothing from another.
+struct RenderState {
+    // Qt's render device and its immediate context (d3d11va.h:73-74 types).
+    // The device is published to the decoder thread; the context is only used on
+    // the render thread.
+    std::mutex qtDeviceMutex;
+    std::condition_variable qtDeviceCv;
+    ComPtr<ID3D11Device5> renderDevice;
+    ComPtr<ID3D11DeviceContext4> renderContext;
+    QQuickWindow *window = nullptr;
 
-// Frame hand-off. The pending frame is the newest one not rendered yet; the
-// displayed frame stays referenced until the next one is rendered (what
-// Moonlight's Pacer does; d3d11va.cpp:1083-1086).
-std::mutex g_frameMutex;
-AVFrame *g_pendingFrame = nullptr;
-AVFrame *g_displayedFrame = nullptr;
+    // Serialises the render hook with releaseRenderResources().
+    std::mutex renderMutex;
 
-// Set when the stream ends: the render thread drops its per-stream state.
-std::atomic_bool g_resetRenderState{false};
+    // Written by the decoder thread (setup, get_format), read by the render thread.
+    std::mutex sessionMutex;
+    std::shared_ptr<DecodeSession> session;
+    std::shared_ptr<FrameResources> frameResources;
 
-// ── Render-thread-only state ───────────────────────────────────────────
-ComPtr<ID3D11VertexShader> g_vertexShader;
-ComPtr<ID3D11InputLayout> g_inputLayout;
-std::array<ComPtr<ID3D11PixelShader>, PIXEL_SHADERS_COUNT> g_videoPixelShaders;
-ComPtr<ID3D11SamplerState> g_sampler;
-ComPtr<ID3D11Buffer> g_indexBuffer;
-ComPtr<ID3D11BlendState> g_videoBlendState;
-// Not in Moonlight (its swap chain has no depth buffer and default state):
-// Qt's render target comes with a depth buffer, so depth is turned off, and
-// the rasterizer state is the D3D11 default without scissor.
-ComPtr<ID3D11DepthStencilState> g_depthState;
-ComPtr<ID3D11RasterizerState> g_rasterState;
-ComPtr<ID3D11Buffer> g_videoVertexBuffer;
-ComPtr<ID3D11Buffer> g_cscConstantBuffer;
-bool g_shadersReady = false;
-bool g_reportedActive = false;
-const void *g_lastSession = nullptr;
+    // Frame hand-off. The pending frame is the newest one not rendered yet; the
+    // displayed frame stays referenced until the next one is rendered (what
+    // Moonlight's Pacer does; d3d11va.cpp:1083-1086).
+    std::mutex frameMutex;
+    AVFrame *pendingFrame = nullptr;
+    AVFrame *displayedFrame = nullptr;
 
-// hasFrameFormatChanged() state, moonlight-qt renderer.h:565-572
-int g_lastFrameWidth = 0;
-int g_lastFrameHeight = 0;
-AVPixelFormat g_lastFramePixelFormat = AV_PIX_FMT_NONE;
-AVColorRange g_lastColorRange = AVCOL_RANGE_UNSPECIFIED;
-AVColorPrimaries g_lastColorPrimaries = AVCOL_PRI_UNSPECIFIED;
-AVColorTransferCharacteristic g_lastColorTrc = AVCOL_TRC_UNSPECIFIED;
-AVColorSpace g_lastColorSpace = AVCOL_SPC_UNSPECIFIED;
-AVChromaLocation g_lastChromaLocation = AVCHROMA_LOC_UNSPECIFIED;
+    // Set when the stream ends: the render thread drops its per-stream state.
+    std::atomic_bool resetRenderState{false};
+
+    // ── Render-thread-only state ───────────────────────────────────────────
+    ComPtr<ID3D11VertexShader> vertexShader;
+    ComPtr<ID3D11InputLayout> inputLayout;
+    std::array<ComPtr<ID3D11PixelShader>, PIXEL_SHADERS_COUNT> videoPixelShaders;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11Buffer> indexBuffer;
+    ComPtr<ID3D11BlendState> videoBlendState;
+    // Not in Moonlight (its swap chain has no depth buffer and default state):
+    // Qt's render target comes with a depth buffer, so depth is turned off, and
+    // the rasterizer state is the D3D11 default without scissor.
+    ComPtr<ID3D11DepthStencilState> depthState;
+    ComPtr<ID3D11RasterizerState> rasterState;
+    ComPtr<ID3D11Buffer> videoVertexBuffer;
+    ComPtr<ID3D11Buffer> cscConstantBuffer;
+    bool shadersReady = false;
+    bool reportedActive = false;
+    const void *lastSession = nullptr;
+
+    // hasFrameFormatChanged() state, moonlight-qt renderer.h:565-572
+    int lastFrameWidth = 0;
+    int lastFrameHeight = 0;
+    AVPixelFormat lastFramePixelFormat = AV_PIX_FMT_NONE;
+    AVColorRange lastColorRange = AVCOL_RANGE_UNSPECIFIED;
+    AVColorPrimaries lastColorPrimaries = AVCOL_PRI_UNSPECIFIED;
+    AVColorTransferCharacteristic lastColorTrc = AVCOL_TRC_UNSPECIFIED;
+    AVColorSpace lastColorSpace = AVCOL_SPC_UNSPECIFIED;
+    AVChromaLocation lastChromaLocation = AVCHROMA_LOC_UNSPECIFIED;
+};
+PerSession<RenderState> rs;
 
 // moonlight-qt renderer.h:488-512
 bool hasFrameFormatChanged(const AVFrame *frame) {
     AVPixelFormat format = getFrameSwPixelFormat(frame);
-    if (frame->width == g_lastFrameWidth &&
-        frame->height == g_lastFrameHeight &&
-        format == g_lastFramePixelFormat &&
-        frame->color_range == g_lastColorRange &&
-        frame->color_primaries == g_lastColorPrimaries &&
-        frame->color_trc == g_lastColorTrc &&
-        frame->colorspace == g_lastColorSpace &&
-        frame->chroma_location == g_lastChromaLocation) {
+    if (frame->width == rs->lastFrameWidth &&
+        frame->height == rs->lastFrameHeight &&
+        format == rs->lastFramePixelFormat &&
+        frame->color_range == rs->lastColorRange &&
+        frame->color_primaries == rs->lastColorPrimaries &&
+        frame->color_trc == rs->lastColorTrc &&
+        frame->colorspace == rs->lastColorSpace &&
+        frame->chroma_location == rs->lastChromaLocation) {
         return false;
     }
 
-    g_lastFrameWidth = frame->width;
-    g_lastFrameHeight = frame->height;
-    g_lastFramePixelFormat = format;
-    g_lastColorRange = frame->color_range;
-    g_lastColorPrimaries = frame->color_primaries;
-    g_lastColorTrc = frame->color_trc;
-    g_lastColorSpace = frame->colorspace;
-    g_lastChromaLocation = frame->chroma_location;
+    rs->lastFrameWidth = frame->width;
+    rs->lastFrameHeight = frame->height;
+    rs->lastFramePixelFormat = format;
+    rs->lastColorRange = frame->color_range;
+    rs->lastColorPrimaries = frame->color_primaries;
+    rs->lastColorTrc = frame->color_trc;
+    rs->lastColorSpace = frame->colorspace;
+    rs->lastChromaLocation = frame->chroma_location;
     return true;
 }
 
@@ -500,11 +510,11 @@ void freeFrame(AVFrame *&frame) {
 void dropHeldFrames() {
     AVFrame *pending = nullptr, *displayed = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_frameMutex);
-        pending = g_pendingFrame;
-        displayed = g_displayedFrame;
-        g_pendingFrame = nullptr;
-        g_displayedFrame = nullptr;
+        std::lock_guard<std::mutex> lock(rs->frameMutex);
+        pending = rs->pendingFrame;
+        displayed = rs->displayedFrame;
+        rs->pendingFrame = nullptr;
+        rs->displayedFrame = nullptr;
     }
     freeFrame(pending);
     freeFrame(displayed);
@@ -512,46 +522,46 @@ void dropHeldFrames() {
 
 // Per-stream render objects; the device-level ones (shaders, states) stay.
 void resetStreamRenderState() {
-    g_videoVertexBuffer.Reset();
-    g_cscConstantBuffer.Reset();
-    g_lastFrameWidth = 0;
-    g_lastFrameHeight = 0;
-    g_lastFramePixelFormat = AV_PIX_FMT_NONE;
-    g_lastColorRange = AVCOL_RANGE_UNSPECIFIED;
-    g_lastColorPrimaries = AVCOL_PRI_UNSPECIFIED;
-    g_lastColorTrc = AVCOL_TRC_UNSPECIFIED;
-    g_lastColorSpace = AVCOL_SPC_UNSPECIFIED;
-    g_lastChromaLocation = AVCHROMA_LOC_UNSPECIFIED;
-    g_reportedActive = false;
+    rs->videoVertexBuffer.Reset();
+    rs->cscConstantBuffer.Reset();
+    rs->lastFrameWidth = 0;
+    rs->lastFrameHeight = 0;
+    rs->lastFramePixelFormat = AV_PIX_FMT_NONE;
+    rs->lastColorRange = AVCOL_RANGE_UNSPECIFIED;
+    rs->lastColorPrimaries = AVCOL_PRI_UNSPECIFIED;
+    rs->lastColorTrc = AVCOL_TRC_UNSPECIFIED;
+    rs->lastColorSpace = AVCOL_SPC_UNSPECIFIED;
+    rs->lastChromaLocation = AVCHROMA_LOC_UNSPECIFIED;
+    rs->reportedActive = false;
 }
 
-// Everything created on Qt's device. Called with g_renderMutex held.
+// Everything created on Qt's device. Called with renderMutex held.
 void releaseAllRenderObjects() {
     resetStreamRenderState();
-    for (auto &shader : g_videoPixelShaders) shader.Reset();
-    g_vertexShader.Reset();
-    g_inputLayout.Reset();
-    g_sampler.Reset();
-    g_indexBuffer.Reset();
-    g_videoBlendState.Reset();
-    g_depthState.Reset();
-    g_rasterState.Reset();
-    g_shadersReady = false;
-    if (g_renderContext) {
-        g_renderContext.Reset();
+    for (auto &shader : rs->videoPixelShaders) shader.Reset();
+    rs->vertexShader.Reset();
+    rs->inputLayout.Reset();
+    rs->sampler.Reset();
+    rs->indexBuffer.Reset();
+    rs->videoBlendState.Reset();
+    rs->depthState.Reset();
+    rs->rasterState.Reset();
+    rs->shadersReady = false;
+    if (rs->renderContext) {
+        rs->renderContext.Reset();
     }
     {
-        std::lock_guard<std::mutex> lock(g_qtDeviceMutex);
-        g_renderDevice.Reset();
+        std::lock_guard<std::mutex> lock(rs->qtDeviceMutex);
+        rs->renderDevice.Reset();
     }
-    g_window = nullptr;
+    rs->window = nullptr;
 }
 
 /// Captures Qt's D3D11 device (render thread). Runs on every render, whether or
 /// not a frame is pending, so that the decoder thread can find the device
 /// before the stream starts.
 void captureQtDevice(QQuickWindow *window) {
-    if (g_renderContext && g_window == window) return;
+    if (rs->renderContext && rs->window == window) return;
 
     QSGRendererInterface *rif = window->rendererInterface();
     if (!rif || rif->graphicsApi() != QSGRendererInterface::Direct3D11) return;
@@ -573,13 +583,13 @@ void captureQtDevice(QQuickWindow *window) {
         return;
     }
 
-    g_renderContext = context4;
-    g_window = window;
+    rs->renderContext = context4;
+    rs->window = window;
     {
-        std::lock_guard<std::mutex> lock(g_qtDeviceMutex);
-        g_renderDevice = device5;
+        std::lock_guard<std::mutex> lock(rs->qtDeviceMutex);
+        rs->renderDevice = device5;
     }
-    g_qtDeviceCv.notify_all();
+    rs->qtDeviceCv.notify_all();
 }
 
 // moonlight-qt d3d11va.cpp:134-173
@@ -779,8 +789,8 @@ bool setupFrameRenderingResources(ID3D11Device5 *renderDevice, AVHWFramesContext
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(g_sessionMutex);
-    g_frameResources = res;
+    std::lock_guard<std::mutex> lock(rs->sessionMutex);
+    rs->frameResources = res;
     return true;
 }
 
@@ -800,7 +810,7 @@ bool setupRenderingResources(ID3D11Device *device) {
         return false;
     }
 
-    hr = device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g_vertexShader);
+    hr = device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &rs->vertexShader);
     if (FAILED(hr)) {
         markD3d11Failed("ID3D11Device::CreateVertexShader() failed");
         return false;
@@ -811,7 +821,7 @@ bool setupRenderingResources(ID3D11Device *device) {
         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
-    hr = device->CreateInputLayout(vertexDesc, ARRAYSIZE(vertexDesc), vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &g_inputLayout);
+    hr = device->CreateInputLayout(vertexDesc, ARRAYSIZE(vertexDesc), vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &rs->inputLayout);
     if (FAILED(hr)) {
         markD3d11Failed("ID3D11Device::CreateInputLayout() failed");
         return false;
@@ -835,7 +845,7 @@ bool setupRenderingResources(ID3D11Device *device) {
             return false;
         }
 
-        hr = device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &g_videoPixelShaders[i]);
+        hr = device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &rs->videoPixelShaders[i]);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreatePixelShader() failed");
             return false;
@@ -855,7 +865,7 @@ bool setupRenderingResources(ID3D11Device *device) {
         samplerDesc.MinLOD = 0.0f;
         samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 
-        hr = device->CreateSamplerState(&samplerDesc, &g_sampler);
+        hr = device->CreateSamplerState(&samplerDesc, &rs->sampler);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreateSamplerState() failed");
             return false;
@@ -877,7 +887,7 @@ bool setupRenderingResources(ID3D11Device *device) {
         indexBufferData.pSysMem = indexes;
         indexBufferData.SysMemPitch = sizeof(int);
 
-        hr = device->CreateBuffer(&indexBufferDesc, &indexBufferData, &g_indexBuffer);
+        hr = device->CreateBuffer(&indexBufferDesc, &indexBufferData, &rs->indexBuffer);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreateBuffer() failed");
             return false;
@@ -892,19 +902,19 @@ bool setupRenderingResources(ID3D11Device *device) {
         blendDesc.RenderTarget[0].BlendEnable = FALSE;
         blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 
-        hr = device->CreateBlendState(&blendDesc, &g_videoBlendState);
+        hr = device->CreateBlendState(&blendDesc, &rs->videoBlendState);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreateBlendState() failed");
             return false;
         }
     }
 
-    // Qt-specific state, see the comment at g_depthState.
+    // Qt-specific state, see the comment at depthState.
     {
         D3D11_DEPTH_STENCIL_DESC depthDesc = {};
         depthDesc.DepthEnable = FALSE;
         depthDesc.StencilEnable = FALSE;
-        hr = device->CreateDepthStencilState(&depthDesc, &g_depthState);
+        hr = device->CreateDepthStencilState(&depthDesc, &rs->depthState);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreateDepthStencilState() failed");
             return false;
@@ -914,14 +924,14 @@ bool setupRenderingResources(ID3D11Device *device) {
         rastDesc.FillMode = D3D11_FILL_SOLID;
         rastDesc.CullMode = D3D11_CULL_BACK;
         rastDesc.DepthClipEnable = TRUE;
-        hr = device->CreateRasterizerState(&rastDesc, &g_rasterState);
+        hr = device->CreateRasterizerState(&rastDesc, &rs->rasterState);
         if (FAILED(hr)) {
             markD3d11Failed("ID3D11Device::CreateRasterizerState() failed");
             return false;
         }
     }
 
-    g_shadersReady = true;
+    rs->shadersReady = true;
     return true;
 }
 
@@ -929,7 +939,7 @@ bool setupRenderingResources(ID3D11Device *device) {
 // the item's viewport (Lunaris letterboxes in QML) instead of scaling the
 // source into the window.
 void bindVideoVertexBuffer(ID3D11Device *device, ID3D11DeviceContext *ctx, bool frameChanged, AVFrame *frame) {
-    if (frameChanged || !g_videoVertexBuffer) {
+    if (frameChanged || !rs->videoVertexBuffer) {
         // Normalized device coordinates of the whole viewport
         struct { float x, y, w, h; } renderRect = { -1.0f, -1.0f, 2.0f, 2.0f };
 
@@ -957,7 +967,7 @@ void bindVideoVertexBuffer(ID3D11Device *device, ID3D11DeviceContext *ctx, bool 
         D3D11_SUBRESOURCE_DATA vbData = {};
         vbData.pSysMem = verts;
 
-        HRESULT hr = device->CreateBuffer(&vbDesc, &vbData, g_videoVertexBuffer.ReleaseAndGetAddressOf());
+        HRESULT hr = device->CreateBuffer(&vbDesc, &vbData, rs->videoVertexBuffer.ReleaseAndGetAddressOf());
         if (FAILED(hr)) {
             std::cerr << "Lunaris: ID3D11Device::CreateBuffer() failed: " << std::hex << hr << std::dec << std::endl;
             return;
@@ -967,7 +977,7 @@ void bindVideoVertexBuffer(ID3D11Device *device, ID3D11DeviceContext *ctx, bool 
     // Bind video rendering vertex buffer
     UINT stride = sizeof(VERTEX);
     UINT offset = 0;
-    ctx->IASetVertexBuffers(0, 1, g_videoVertexBuffer.GetAddressOf(), &stride, &offset);
+    ctx->IASetVertexBuffers(0, 1, rs->videoVertexBuffer.GetAddressOf(), &stride, &offset);
 }
 
 // moonlight-qt d3d11va.cpp:946-1019 (bindColorConversion). Moonlight's
@@ -978,20 +988,20 @@ void bindColorConversion(ID3D11Device *device, ID3D11DeviceContext *ctx, DXGI_FO
     auto framesContext = (AVHWFramesContext *)frame->hw_frames_ctx->data;
 
     if (textureFormat == DXGI_FORMAT_AYUV) {
-        ctx->PSSetShader(g_videoPixelShaders[GENERIC_AYUV].Get(), nullptr, 0);
+        ctx->PSSetShader(rs->videoPixelShaders[GENERIC_AYUV].Get(), nullptr, 0);
     }
     else if (textureFormat == DXGI_FORMAT_Y410) {
-        ctx->PSSetShader(g_videoPixelShaders[GENERIC_Y410].Get(), nullptr, 0);
+        ctx->PSSetShader(rs->videoPixelShaders[GENERIC_Y410].Get(), nullptr, 0);
     }
     else {
         // We'll need to use the generic 4:2:0 shader for this colorspace and color range combo
-        ctx->PSSetShader(g_videoPixelShaders[GENERIC_YUV_420].Get(), nullptr, 0);
+        ctx->PSSetShader(rs->videoPixelShaders[GENERIC_YUV_420].Get(), nullptr, 0);
     }
 
     // If nothing has changed since last frame, the constant buffer is reused.
     // (Moonlight leaves it bound on its own context; Qt's context state is not
     // ours across frames, so it is bound again below.)
-    if (frameChanged || !g_cscConstantBuffer) {
+    if (frameChanged || !rs->cscConstantBuffer) {
         D3D11_BUFFER_DESC constDesc = {};
         constDesc.ByteWidth = sizeof(CSC_CONST_BUF);
         constDesc.Usage = D3D11_USAGE_IMMUTABLE;
@@ -1028,20 +1038,20 @@ void bindColorConversion(ID3D11Device *device, ID3D11DeviceContext *ctx, DXGI_FO
         D3D11_SUBRESOURCE_DATA constData = {};
         constData.pSysMem = &constBuf;
 
-        HRESULT hr = device->CreateBuffer(&constDesc, &constData, g_cscConstantBuffer.ReleaseAndGetAddressOf());
+        HRESULT hr = device->CreateBuffer(&constDesc, &constData, rs->cscConstantBuffer.ReleaseAndGetAddressOf());
         if (FAILED(hr)) {
             std::cerr << "Lunaris: ID3D11Device::CreateBuffer() failed: " << std::hex << hr << std::dec << std::endl;
             return;
         }
     }
-    ctx->PSSetConstantBuffers(0, 1, g_cscConstantBuffer.GetAddressOf());
+    ctx->PSSetConstantBuffers(0, 1, rs->cscConstantBuffer.GetAddressOf());
 }
 
 // moonlight-qt d3d11va.cpp:1022-1096 (renderVideo), separate-devices + bind
 // branch. Returns false when the frame was not drawn.
 bool renderVideo(DecodeSession &session, const FrameResources &res, AVFrame *frame) {
-    ID3D11DeviceContext4 *ctx = g_renderContext.Get();
-    ID3D11Device *device = g_renderDevice.Get();
+    ID3D11DeviceContext4 *ctx = rs->renderContext.Get();
+    ID3D11Device *device = rs->renderDevice.Get();
 
     // Insert a fence to force the render context to wait for the decode context to finish writing
     lockContext(nullptr);
@@ -1102,13 +1112,13 @@ const char *fenceTypeName(SupportedFenceType t) {
 // ── C++ member functions ───────────────────────────────────────────────
 
 D3D11VideoItem::D3D11VideoItem(QQuickItem *parent) : QQuickItem(parent) {
-    g_activeItem = this;
     setFlag(ItemHasContents, true);
     connect(this, &QQuickItem::windowChanged, this, &D3D11VideoItem::handleWindowChanged);
 }
 
 D3D11VideoItem::~D3D11VideoItem() {
-    g_activeItem = nullptr;
+    SessionScope scope(m_session);
+    if (st->activeItem == this) st->activeItem = nullptr;
 #if defined(Q_OS_WIN)
     releaseRenderResources();
 #endif
@@ -1131,6 +1141,20 @@ void D3D11VideoItem::setD3d11Active(bool active) {
     update();
 }
 
+void D3D11VideoItem::setSession(int session) {
+    if (m_session == session) return;
+    if (m_session >= 0) {
+        SessionScope before(m_session);
+        if (st->activeItem == this) st->activeItem = nullptr;
+    }
+    m_session = session;
+    {
+        SessionScope scope(m_session);
+        st->activeItem = this;
+    }
+    emit sessionChanged();
+}
+
 void D3D11VideoItem::registerTypes() {
     qmlRegisterType<D3D11VideoItem>("com.lunaris.client.gpu", 1, 0, "D3D11VideoItem");
 }
@@ -1150,16 +1174,18 @@ QSGNode *D3D11VideoItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
 }
 
 void D3D11VideoItem::releaseRenderResources() {
+    SessionScope scope(m_session);
 #if defined(Q_OS_WIN)
-    std::lock_guard<std::mutex> lock(g_renderMutex);
+    std::lock_guard<std::mutex> lock(rs->renderMutex);
     releaseAllRenderObjects();
     dropHeldFrames();
 #endif
 }
 
 void D3D11VideoItem::renderNative() {
+    SessionScope scope(m_session);
 #if defined(Q_OS_WIN)
-    std::lock_guard<std::mutex> renderLock(g_renderMutex);
+    std::lock_guard<std::mutex> renderLock(rs->renderMutex);
 
     QQuickWindow *window = this->window();
     if (!window) return;
@@ -1167,40 +1193,41 @@ void D3D11VideoItem::renderNative() {
     // Qt's device, captured on every render so the decoder thread can find it.
     captureQtDevice(window);
 
-    if (g_resetRenderState.exchange(false)) {
+    if (rs->resetRenderState.exchange(false)) {
         resetStreamRenderState();
     }
 
-    if (!g_d3d11StreamActive.load() || d3d11_render_failed()) {
+    if (!st->d3d11StreamActive.load() || d3d11_render_failed()) {
         dropHeldFrames();
         return;
     }
-    if (!g_renderContext) return;
+    // The newest picture waits for the tab to be shown again.
+    if (!rs->renderContext || !lunaris_session_in_front()) return;
 
     std::shared_ptr<DecodeSession> session;
     std::shared_ptr<FrameResources> res;
     {
-        std::lock_guard<std::mutex> lock(g_sessionMutex);
-        session = g_session;
-        res = g_frameResources;
+        std::lock_guard<std::mutex> lock(rs->sessionMutex);
+        session = rs->session;
+        res = rs->frameResources;
     }
     if (!session || !res) return;
-    if (session.get() != g_lastSession) {
+    if (session.get() != rs->lastSession) {
         resetStreamRenderState();
-        g_lastSession = session.get();
+        rs->lastSession = session.get();
     }
 
-    if (!g_shadersReady && !setupRenderingResources(g_renderDevice.Get())) return;
+    if (!rs->shadersReady && !setupRenderingResources(rs->renderDevice.Get())) return;
 
     // The newest frame if there is one; Qt redraws the whole window on every
     // render, so the frame on display is drawn again when no new one arrived.
     AVFrame *newFrame = nullptr;
     AVFrame *frame = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_frameMutex);
-        newFrame = g_pendingFrame;
-        g_pendingFrame = nullptr;
-        frame = newFrame ? newFrame : g_displayedFrame;
+        std::lock_guard<std::mutex> lock(rs->frameMutex);
+        newFrame = rs->pendingFrame;
+        rs->pendingFrame = nullptr;
+        frame = newFrame ? newFrame : rs->displayedFrame;
     }
     if (!frame) return;
 
@@ -1211,7 +1238,7 @@ void D3D11VideoItem::renderNative() {
         return;
     }
 
-    ID3D11DeviceContext4 *ctx = g_renderContext.Get();
+    ID3D11DeviceContext4 *ctx = rs->renderContext.Get();
 
     // Render with beginExternalCommands → D3D11 → endExternalCommands.
     window->beginExternalCommands();
@@ -1238,13 +1265,13 @@ void D3D11VideoItem::renderNative() {
     // (d3d11va.cpp:1559, 1566-1603, 1651-1664, 1699-1707) is set per draw,
     // because Qt's passes change it.
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(g_vertexShader.Get(), nullptr, 0);
-    ctx->IASetInputLayout(g_inputLayout.Get());
-    ctx->PSSetSamplers(0, 1, g_sampler.GetAddressOf());
-    ctx->IASetIndexBuffer(g_indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
-    ctx->OMSetBlendState(g_videoBlendState.Get(), nullptr, 0xffffffff);
-    ctx->OMSetDepthStencilState(g_depthState.Get(), 0);
-    ctx->RSSetState(g_rasterState.Get());
+    ctx->VSSetShader(rs->vertexShader.Get(), nullptr, 0);
+    ctx->IASetInputLayout(rs->inputLayout.Get());
+    ctx->PSSetSamplers(0, 1, rs->sampler.GetAddressOf());
+    ctx->IASetIndexBuffer(rs->indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    ctx->OMSetBlendState(rs->videoBlendState.Get(), nullptr, 0xffffffff);
+    ctx->OMSetDepthStencilState(rs->depthState.Get(), 0);
+    ctx->RSSetState(rs->rasterState.Get());
 
     bool drawn = renderVideo(*session, *res, frame);
 
@@ -1261,15 +1288,15 @@ void D3D11VideoItem::renderNative() {
         // been rendered (d3d11va.cpp:1083-1086).
         AVFrame *old = nullptr;
         {
-            std::lock_guard<std::mutex> lock(g_frameMutex);
-            old = g_displayedFrame;
-            g_displayedFrame = newFrame;
+            std::lock_guard<std::mutex> lock(rs->frameMutex);
+            old = rs->displayedFrame;
+            rs->displayedFrame = newFrame;
         }
         freeFrame(old);
     }
 
-    if (drawn && !g_reportedActive) {
-        g_reportedActive = true;
+    if (drawn && !rs->reportedActive) {
+        rs->reportedActive = true;
         QMetaObject::invokeMethod(this, "setD3d11Active", Qt::QueuedConnection, Q_ARG(bool, true));
     }
 #endif
@@ -1293,14 +1320,14 @@ extern "C" uint64_t d3d11_setup_decoder_device() {
     // Qt's device is captured by the render hook; wait for a render if needed.
     ComPtr<ID3D11Device5> renderDevice;
     {
-        std::unique_lock<std::mutex> lk(g_qtDeviceMutex);
+        std::unique_lock<std::mutex> lk(rs->qtDeviceMutex);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (!g_renderDevice) {
+        while (!rs->renderDevice) {
             requestWindowUpdate();
             if (std::chrono::steady_clock::now() >= deadline) break;
-            g_qtDeviceCv.wait_for(lk, std::chrono::milliseconds(100));
+            rs->qtDeviceCv.wait_for(lk, std::chrono::milliseconds(100));
         }
-        renderDevice = g_renderDevice;
+        renderDevice = rs->renderDevice;
     }
     if (!renderDevice) {
         markD3d11Failed("Qt's Direct3D 11 device is not available (scene graph is not on Direct3D 11, or the window is not rendering)");
@@ -1449,11 +1476,11 @@ extern "C" uint64_t d3d11_setup_decoder_device() {
     }
 
     {
-        std::lock_guard<std::mutex> lock(g_sessionMutex);
-        g_session = session;
-        g_frameResources.reset();
+        std::lock_guard<std::mutex> lock(rs->sessionMutex);
+        rs->session = session;
+        rs->frameResources.reset();
     }
-    g_resetRenderState.store(true);
+    rs->resetRenderState.store(true);
 
     std::fprintf(stderr, "Lunaris: D3D11 present: decoder texture access: bind (fence: %s)\n", fenceTypeName(fenceType));
     std::fprintf(stderr, "Lunaris: D3D11 present: using separate device for decoding and rendering\n");
@@ -1473,12 +1500,12 @@ extern "C" bool d3d11_prepare_decoder_context_in_get_format(uint64_t codec_ctx, 
     std::shared_ptr<DecodeSession> session;
     ComPtr<ID3D11Device5> renderDevice;
     {
-        std::lock_guard<std::mutex> lock(g_sessionMutex);
-        session = g_session;
+        std::lock_guard<std::mutex> lock(rs->sessionMutex);
+        session = rs->session;
     }
     {
-        std::lock_guard<std::mutex> lock(g_qtDeviceMutex);
-        renderDevice = g_renderDevice;
+        std::lock_guard<std::mutex> lock(rs->qtDeviceMutex);
+        renderDevice = rs->renderDevice;
     }
     if (!context || !session || !renderDevice || !context->hw_device_ctx) {
         markD3d11Failed("no decode session in get_format");
@@ -1531,19 +1558,19 @@ extern "C" bool d3d11_prepare_decoder_context_in_get_format(uint64_t codec_ctx, 
 
 extern "C" bool deliver_d3d11_frame(uint64_t frame_ptr) {
 #if defined(Q_OS_WIN)
-    if (!g_d3d11StreamActive.load() || d3d11_render_failed() || frame_ptr == 0)
+    if (!st->d3d11StreamActive.load() || d3d11_render_failed() || frame_ptr == 0)
         return false;
 
     AVFrame *replaced = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_frameMutex);
-        replaced = g_pendingFrame;
-        g_pendingFrame = (AVFrame *)(uintptr_t)frame_ptr;
+        std::lock_guard<std::mutex> lock(rs->frameMutex);
+        replaced = rs->pendingFrame;
+        rs->pendingFrame = (AVFrame *)(uintptr_t)frame_ptr;
     }
     // A frame that was never rendered is replaced by the newer one.
     freeFrame(replaced);
 
-    requestWindowUpdate();
+    if (lunaris_session_in_front()) requestWindowUpdate();
     return true;
 #else
     (void)frame_ptr;
@@ -1552,14 +1579,14 @@ extern "C" bool deliver_d3d11_frame(uint64_t frame_ptr) {
 }
 
 extern "C" bool d3d11_render_failed() {
-    return g_d3d11RenderFailed.load(std::memory_order_acquire);
+    return st->d3d11RenderFailed.load(std::memory_order_acquire);
 }
 
 extern "C" void set_d3d11_stream_active(bool active) {
-    g_d3d11StreamActive.store(active);
+    st->d3d11StreamActive.store(active);
     if (active) {
         // A new stream decides again whether the path is usable.
-        g_d3d11RenderFailed.store(false, std::memory_order_release);
+        st->d3d11RenderFailed.store(false, std::memory_order_release);
         return;
     }
 #if defined(Q_OS_WIN)
@@ -1567,17 +1594,17 @@ extern "C" void set_d3d11_stream_active(bool active) {
         // The decode device, fences and views are shared with the render
         // thread through shared_ptr copies, so dropping ours is safe; the
         // render thread drops its own per-stream objects at its next render.
-        std::lock_guard<std::mutex> lock(g_sessionMutex);
-        g_session.reset();
-        g_frameResources.reset();
+        std::lock_guard<std::mutex> lock(rs->sessionMutex);
+        rs->session.reset();
+        rs->frameResources.reset();
     }
     // The frames are in use by the render thread; it drops them when it sees
     // the stream is inactive (renderNative).
-    g_resetRenderState.store(true);
+    rs->resetRenderState.store(true);
     requestWindowUpdate();
 #endif
-    if (g_activeItem) {
-        QMetaObject::invokeMethod(g_activeItem, "setD3d11Active",
+    if (st->activeItem) {
+        QMetaObject::invokeMethod(st->activeItem, "setD3d11Active",
                                   Qt::QueuedConnection, Q_ARG(bool, false));
     }
 }

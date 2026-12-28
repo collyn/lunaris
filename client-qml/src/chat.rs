@@ -35,11 +35,14 @@ struct State {
     sent: HashSet<String>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
-static VERSION: AtomicU64 = AtomicU64::new(1);
+static STATE: crate::per_session::PerSession<Mutex<Option<State>>> =
+    crate::per_session::PerSession::new(|| Mutex::new(None));
+static VERSION: crate::per_session::PerSession<AtomicU64> =
+    crate::per_session::PerSession::new(|| AtomicU64::new(1));
 static SEQ: AtomicU64 = AtomicU64::new(0);
 /// The computer the lines kept are of.
-static LAST_HOST: Mutex<Option<String>> = Mutex::new(None);
+static LAST_HOST: crate::per_session::PerSession<Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| Mutex::new(None));
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().unwrap();

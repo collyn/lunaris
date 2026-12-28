@@ -59,16 +59,43 @@ QtObject {
     function idLetAnyone() { note(["idLetAnyone"]); }
     function idNewPassword() { note(["idNewPassword"]); }
     function openFiles(id) { note(["openFiles", id]); return true; }
+    // A computer's picture and its own settings (HostStream.qml, HostSettings.qml).
+    property var streams: ({})
+    function streamOf(id) { return JSON.stringify(streams[id] || { width: 1920, height: 1080, fps: 0, bitrate: 0, codec: "h264", own: false }); }
+    function streamOpen(id, online) { note(["streamOpen", id, online]); put({ lists: { id: id, asking: online, displays: [], encoders: [], gpu: "", os: "" } }); }
+    function putLists(part) { var l = JSON.parse(JSON.stringify(st.lists || {})); for (var k in part) l[k] = part[k]; put({ lists: l }); }
+    property var seenOf: ({})
+    function looks() { return JSON.stringify(seenOf); }
+    function screenRefreshRate() { return 75; }
+    property string systemKeys: "grab"
+    function systemKeysSupport() { return systemKeys; }
+    function gamepadsJson() { return JSON.stringify({ pads: [] }); }
+    function vibrateGamepad(slot) { note(["vibrateGamepad", slot]); }
+    function setStream(id, values) { note(["setStream", id, values]); }
+    function putComputer(part) { var c = JSON.parse(JSON.stringify(st.computer || {})); for (var k in part) c[k] = part[k]; put({ computer: c }); }
+    function hostOpen(id) { note(["hostOpen", id]); put({ computer: { id: id, busy: true, loadError: "", error: "", notice: "", values: null, password: null } }); }
+    function hostClose() { note(["hostClose"]); put({ computer: { id: "", busy: false, loadError: "", error: "", notice: "", values: null, password: null } }); }
+    function hostLoad() { note(["hostLoad"]); }
+    function hostSave(changes) { note(["hostSave", changes]); }
+    function hostPassword(action, value) { note(["hostPassword", action, value]); }
+    function hostRename(id, name) { note(["hostRename", id, name]); }
     // This computer's agent (ThisComputer.qml).
     property string page: ""
     function takePage() { var p = page; page = ""; return p; }
     function putMachine(part) { var m = JSON.parse(JSON.stringify(st.machine || {})); for (var k in part) m[k] = part[k]; put({ machine: m }); }
     function machineSeen(on) { seen = on; }
     property bool seen: false
+    // The tabs: what the app asks for next, as takeTabs() gives it.
+    property bool tabs: false
+    property string tabsAsked: ""
+    function setTabs(on) { tabs = on; }
+    function takeTabs() { var t = tabsAsked; tabsAsked = ""; return t; }
+    function tabEnded(session, message) { note(["tabEnded", session, message]); }
     function machineLinkOpened() { note(["machineLinkOpened"]); var s = JSON.parse(JSON.stringify(st)); s.machine.link = ""; st = s; }
     function machineJoin(code) { note(["machineJoin", code]); }
     function machineSignIn(url, user, password, code) { note(["machineSignIn", url, user, password, code]); }
     function machineLeave() { note(["machineLeave"]); }
+    function machineServer(on) { note(["machineServer", on]); }
     function machineRestart() { note(["machineRestart"]); }
     function machineAutostart(on) { note(["machineAutostart", on]); }
     function machineDisconnect(id) { note(["machineDisconnect", id]); }

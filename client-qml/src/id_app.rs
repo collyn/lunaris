@@ -357,6 +357,7 @@ pub fn rename(id: &str, name: &str) {
 
 /// Takes a computer off the list, with its password and its known key.
 pub fn forget(id: &str) {
+    crate::last_picture::forget(id);
     let remembered = change(|s| {
         let had = s.computer(id).is_some_and(|c| c.remembered);
         s.saved.computers.retain(|c| c.id != id);
@@ -378,15 +379,16 @@ pub fn asked_again() {
     });
 }
 
-fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
+pub(crate) fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
     let mut args = AppArgs {
         host_id: id.to_string(),
         server_url: SERVER.to_string(),
         token: password.to_string(),
         width: 1920,
         height: 1080,
-        fps: 60,
-        bitrate: 8000,
+        // This screen's own rate, and what the network carries.
+        fps: 0,
+        bitrate: 0,
         codec: "h264".to_string(),
         app_id: None,
         mouse_queue_limit: 256,
@@ -399,6 +401,7 @@ fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
         source_id: None,
         untrusted: false,
         link_stream: None,
+        connection_path: Default::default(),
     };
     crate::stream_memory::apply_defaults(&mut args);
     args

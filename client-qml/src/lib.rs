@@ -5,6 +5,7 @@ use cxx_qt_lib::{QQmlApplicationEngine, QUrl};
 
 pub mod audio;
 pub mod audio_order;
+pub mod auto_bitrate;
 pub mod av1_rtp;
 pub mod bridge;
 pub mod chat;
@@ -17,7 +18,11 @@ pub mod home_bridge;
 pub mod hosts;
 pub mod id_app;
 pub mod id_passwords;
+pub mod last_picture;
 pub mod luma_tap;
+pub mod computer_lists;
+pub mod host_settings;
+pub mod per_session;
 pub mod pointer_in_picture;
 pub mod input;
 pub mod locked_pointer;
@@ -489,6 +494,7 @@ fn parse_cli_args(
             // Typed by the user on this computer's command line.
             untrusted: false,
             link_stream: None,
+            connection_path: Default::default(),
         })
     } else {
         None

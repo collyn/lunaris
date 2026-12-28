@@ -9,6 +9,8 @@ Item {
     property string title: ""
     default property alias body: column.data
     readonly property bool narrow: width < 600
+    // The widest its blocks get; a page of two columns (PageColumns) has more.
+    property int widest: 760
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
     Flickable {
@@ -25,7 +27,7 @@ Item {
             id: column
             x: Math.max(page.narrow ? 12 : 28, Math.round((scroller.width - width) / 2))
             y: 24
-            width: Math.min(scroller.width - (page.narrow ? 24 : 56), 760)
+            width: Math.min(scroller.width - (page.narrow ? 24 : 56), page.widest)
             spacing: 16
             Text { Layout.fillWidth: true; Layout.bottomMargin: 4; text: page.title; color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
         }

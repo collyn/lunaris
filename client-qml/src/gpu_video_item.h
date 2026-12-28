@@ -7,6 +7,8 @@
 
 class GpuVideoItem : public QQuickItem {
     Q_OBJECT
+    // Whose picture it shows (session_state.h).
+    Q_PROPERTY(int session READ session WRITE setSession NOTIFY sessionChanged)
     Q_PROPERTY(bool cudaSupported READ cudaSupported CONSTANT)
     Q_PROPERTY(bool cudaActive READ cudaActive NOTIFY cudaActiveChanged)
 public:
@@ -17,12 +19,16 @@ public:
     bool cudaActive() const;
     void cleanupCudaGL(bool skipCuda = false);
 
+    int session() const { return m_session; }
+    void setSession(int session);
+
     static void registerTypes();
 
 public slots:
     void setCudaActive(bool active);
 
 signals:
+    void sessionChanged();
     void cudaActiveChanged();
 
 protected:
@@ -33,6 +39,7 @@ private slots:
     void renderNative();
 
 private:
+    int m_session = -1; // none yet
     void initCudaGL();
 
     QMutex m_mutex;

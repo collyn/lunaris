@@ -9,14 +9,15 @@ import "../../qml"
 // Pictures to out/.
 Item {
     id: root
-    width: 1000
-    height: 660
+    width: 1300
+    height: 760
 
     readonly property string outDir: String(Qt.resolvedUrl("out")).replace(/^file:\/\//, "")
 
     Component { id: bridgeComponent; HomeBridge {} }
     Component { id: viewComponent; IdHome {} }
     Item { id: frame; width: 960; height: 620 }
+    TextEdit { id: paste; visible: false }
     SignalSpy { id: serverAsked; signalName: "serverRequested" }
 
     TestCase {
@@ -53,6 +54,19 @@ Item {
         }
         function shot(name) { wait(250); grabImage(root).save(root.outDir + "/id-home-" + name + ".png"); }
         function part(name) { var p = findChild(root.Window.window.contentItem, name) || findChild(view, name); verify(p !== null, name); return p; }
+        // Brings a card's part into the window, as a person scrolls to it.
+        function shown(id) {
+            var grid = findChild(view, "homeGrid");
+            for (var i = 0; i < grid.count; i++) if (grid.model.get(i).hostId === id) grid.positionViewAtIndex(i, GridView.Contain);
+            wait(20);
+        }
+        function pressOn(what, id) { shown(id); mouseClick(part(what + id)); }
+        function fromMenu(name) {
+            mouseClick(part("idMore"));
+            tryVerify(function () { return part(name).visible; });
+            mouseClick(part(name));
+        }
+        function linkOff() { part("linkSaid").link = ""; }
         function dialog() { return findChild(view, "idPasswordDialog"); }
 
         function test_the_switch_says_what_the_computer_does() {
@@ -102,10 +116,16 @@ Item {
             view.visible = false;
             view.visible = true;
             compare(part("idPassword").text, "••••••••");
-            mouseClick(part("idNewPassword"));
+            fromMenu("idNewPassword");
+            tryVerify(function () { return home.calls.length === 1; });
             compare(home.calls, [["idNewPassword"]]);
             mouseClick(part("idCopy"));
             compare(part("idOnline").text, "ID copied");
+            mouseClick(part("idCopyPassword"));
+            compare(part("idOnline").text, "Password copied");
+            paste.text = "";
+            paste.paste();
+            compare(paste.text, "k7m4 x9qp 2rdz");
             mouseClick(part("idMore"));
             tryVerify(function () { return part("idCopyBoth").visible; });
             shot("more");
@@ -116,7 +136,7 @@ Item {
 
         function test_a_password_of_ones_own() {
             home.putHere({ enabled: true, online: true });
-            mouseClick(part("idChoose"));
+            fromMenu("idChoose");
             tryVerify(function () { return part("idChooser").opened; });
             part("idChosen").text = "three green boats 7";
             shot("choose");
@@ -138,9 +158,9 @@ Item {
         function test_an_id_opens_in_the_browser_too() {
             var links = [];
             view.openLink = function (link) { links.push(link); };
-            mouseClick(part("idWeb"));
+            mouseClick(part("idWebSmall"));
             part("idField").text = "730 158 492 616";
-            mouseClick(part("idWeb"));
+            mouseClick(part("idWebSmall"));
             compare(links, ["https://app.lunadesk.net/remote", "https://app.lunadesk.net/remote#id=730158492616"]);
         }
 
@@ -150,7 +170,7 @@ Item {
             wait(50);
             compare(part("connect-730158492616").text, "Show window");
             compare(part("connect-111222333444").text, "Connect");
-            mouseClick(part("connect-730158492616"));
+            pressOn("connect-", "730158492616");
             compare(home.calls, [["showWindow", "730158492616"]]);
             verify(!dialog().visible);
         }
@@ -186,7 +206,7 @@ Item {
         function test_the_password_is_asked_and_sent() {
             home.putId({ recent: two });
             wait(50);
-            mouseClick(part("connect-730158492616"));
+            pressOn("connect-", "730158492616");
             tryCompare(dialog(), "opened", true);
             var inside = dialog().contentItem;
             compare(findChild(inside, "idPasswordTitle").text, "Connect to Mum's PC");
@@ -210,7 +230,7 @@ Item {
         function test_a_remembered_password_is_not_asked_until_it_is_wrong() {
             home.putId({ recent: two });
             wait(50);
-            mouseClick(part("connect-111222333444"));
+            pressOn("connect-", "111222333444");
             compare(home.calls[home.calls.length - 1], ["idConnect", "111222333444", "", false]);
             verify(!dialog().visible);
             home.putId({ askAgain: "111222333444" });
@@ -261,23 +281,65 @@ Item {
             compare(part("address-730158492616").text, "730 158 492 616");
             verify(!part("star-730158492616").visible);
             verify(!part("files-730158492616").visible);
-            verify(!part("more-a").visible);
+            verify(part("more-a").visible);
             shot("both");
             var links = [];
             view.openLink = function (link) { links.push(link); };
-            mouseClick(part("web-730158492616"));
+            // A card is seen whole in a low window too.
+            var grid = part("homeGrid");
+            verify(grid.cellHeight <= grid.height, grid.cellHeight + " in " + grid.height);
+            shot("cards");
+            pressOn("web-", "730158492616");
             compare(links, ["https://app.lunadesk.net/remote#id=730158492616"]);
+            // It is said, as the page may come up out of sight.
+            verify(part("linkSaid").visible);
+            verify(part("linkSaidText").text.indexOf("Opened in your browser") === 0);
+            shot("browser");
+            mouseClick(part("linkSaidCopy"));
+            verify(!part("linkSaid").visible);
+            paste.clear(); paste.paste();
+            compare(paste.text, links[0]);
+            view.openLink = function () { return false; };
+            view.browse("https://x");
+            verify(part("linkSaidText").text.indexOf("could not be opened") > 0);
+            view.openLink = function (link) { links.push(link); };
+            linkOff();
             part("homeView").query = "492 616";
             compare(part("homeView").shownCount, 1);
             part("homeView").query = "";
-            mouseClick(part("more-730158492616"));
+            pressOn("more-", "730158492616");
             tryVerify(function () { return part("idForget").visible; });
             mouseClick(part("idForget"));
             tryVerify(function () { return home.calls.some(function (c) { return c[0] === "idForget" && c[1] === "730158492616"; }); });
             part("homeGrid").positionViewAtEnd();
             wait(50);
-            mouseClick(part("connect-a"));
+            pressOn("connect-", "a");
             compare(home.calls[home.calls.length - 1], ["connectTo", "a"]);
+        }
+
+        function test_the_list_has_the_whole_width() {
+            home.putHere({ enabled: true, online: true });
+            var six = [];
+            for (var i = 0; i < 6; i++) six.push({ id: "h" + i, name: "PC " + i, status: i % 3 ? "Online" : "Offline", os: ["windows", "linux", "macos"][i % 3], addresses: ["10.0.0." + i], favourite: false, lastUsed: 5 });
+            home.put({ server: "https://desk.example", signedIn: true, username: "alice", hosts: six });
+            // (The window's size as it opens, without its menu; a smaller one.)
+            [[1080, 720, 3], [960, 620, 3], [780, 600, 2]].forEach(function (size) {
+                frame.width = size[0]; frame.height = size[1];
+                ["en", "vi"].forEach(function (lang) {
+                    I18n.lang = lang;
+                    wait(80);
+                    var name = size[0] + " " + lang;
+                    compare(part("homeGrid").columns, size[2], name);
+                    var panel = part("idPanel"), list = part("homeView");
+                    compare(Math.round(list.mapToItem(frame, 0, 0).x), Math.round(panel.mapToItem(frame, 0, 0).x), name);
+                    verify(list.mapToItem(frame, 0, 0).y >= panel.mapToItem(frame, 0, panel.height).y, name);
+                    ["idWebSmall", "idWeb"].forEach(function (n) { var b = part(n); verify(!b.visible || b.mapToItem(frame, b.width, 0).x <= frame.width - 20, n + name); });
+                    verify(part("idWebSmall").visible !== part("idWeb").visible);
+                    compare(part("idHere").truncated, false);
+                    if (size[0] > 800) verify(panel.height < 150, name + " " + panel.height);
+                    shot("wide-" + size[0] + "-" + lang);
+                });
+            });
         }
 
         function test_the_keys_scroll_a_narrow_page() {

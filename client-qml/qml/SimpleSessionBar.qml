@@ -188,11 +188,14 @@ Item {
                 return { value: q, label: q === "auto" ? I18n.t("Automatic (recommended)") : qualityName(q), small: qualityHelp(q) };
             });
         if (name === "resolution")
-            return StreamOptions.resolutions.map(function (r) { return { value: r.value, label: r.label, small: r.value.replace("x", " × ") }; });
+            return [{ value: "native", label: I18n.t("Native"), small: I18n.t("The remote screen's own size") },
+                    { value: "screen", label: I18n.t("This screen"), small: I18n.t("As large as the screen you are looking at") }].concat(
+                StreamOptions.resolutions.map(function (r) { return { value: r.value, label: r.label, small: r.value.replace("x", " × ") }; }));
         if (name === "fps")
             return settings.fpsPresets.map(function (f) { return { value: f, label: f + " FPS", small: "" }; });
         if (name === "bitrate")
-            return StreamOptions.bitrates.map(function (b) { return { value: b, label: StreamOptions.bitrateLabel(b), small: "" }; });
+            return StreamOptions.autoBitrates.map(function (a) { return { value: a.value, label: I18n.t(a.label), small: I18n.t(a.small) }; }).concat(
+                StreamOptions.bitrates.map(function (b) { return { value: b, label: StreamOptions.bitrateLabel(b), small: "" }; }));
         if (name === "codec")
             return StreamOptions.codecs.map(function (c) {
                 var usable = c.value === "auto" || usableCodecs.length === 0 || usableCodecs.indexOf(c.value) !== -1;

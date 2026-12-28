@@ -66,6 +66,13 @@ Item {
             wait(100);
         }
         // The computer's card, by a part of it ("connect-a", "files-b").
+        // Brings a card's part into the window, as a person scrolls to it.
+        function shown(id) {
+            var grid = findChild(homeView, "homeGrid");
+            for (var i = 0; i < grid.count; i++) if (grid.model.get(i).hostId === id) grid.positionViewAtIndex(i, GridView.Contain);
+            wait(20);
+        }
+        function pressOn(what, id) { shown(id); mouseClick(part(what + id)); }
         function part(name) {
             var found = findChild(homeView, name);
             verify(found !== null, name);
@@ -73,7 +80,7 @@ Item {
         }
 
         function test_the_window_starts_with_the_ids() {
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             verify(idHome.visible);
             verify(!signInView.visible);
             verify(homeView.visible);
@@ -125,6 +132,46 @@ Item {
             verify(findChild(app, "appSettings").visible);
         }
 
+        function test_this_computers_id_is_in_the_menu_where_it_fits() {
+            signIn();
+            var bar = findChild(app, "navBar"), panel = findChild(bar, "navPanel"), own = findChild(idHome, "idPanel");
+            home.putHere({ agent: "here", enabled: true, online: true, id: "482 913 067 251" });
+            app.width = 1280;
+            wait(80);
+            verify(panel.visible && !own.visible);
+            verify(!findChild(bar, "navState").visible, "the panel says so");
+            compare(findChild(homeView, "homeGrid").columns, 3);
+            compare(findChild(panel, "idHere").text, "482 913 067 251");
+            verify(findChild(bar, "nav-connect").mapToItem(bar, 0, 0).y > panel.y + panel.height);
+            shot("side");
+            I18n.lang = "vi"; wait(80);
+            verify(!findChild(panel, "idPanelTitle").truncated);
+            shot("side-vi"); I18n.lang = "en";
+            mouseClick(findChild(panel, "idEye"));
+            verify(panel.passwordShown);
+            shot("side-password");
+            mouseClick(findChild(panel, "idShare"));
+            compare(home.calls[home.calls.length - 1], ["idShare", false]);
+            // Off, and with someone connected.
+            home.putHere({ enabled: false });
+            home.putMachine({ people: [{ id: "x", name: "alice", since: 1, viewerId: "" }] });
+            wait(50);
+            verify(findChild(bar, "navState").visible);
+            shot("side-off");
+            // From every page.
+            go("settings");
+            verify(panel.visible);
+            go("connect");
+            // Little height, or a small menu: on the page again.
+            app.height = 500; wait(80);
+            verify(!panel.visible && own.visible);
+            verify(findChild(bar, "nav-settings").mapToItem(bar, 0, 42).y < findChild(bar, "navState").y);
+            shot("side-low");
+            app.height = 720; app.width = 800; wait(80);
+            verify(!panel.visible && own.visible);
+            app.width = 1100;
+        }
+
         function test_nothing_beside_the_first_question() {
             home.putId({ welcome: true });
             verify(!findChild(app, "navBar").visible);
@@ -170,7 +217,7 @@ Item {
             home.page = "here";
             bridge.deeplinkReceived("");
             verify(findChild(app, "thisComputer").visible);
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             go("connect");
             bridge.deeplinkReceived("");
             verify(idHome.visible);
@@ -179,23 +226,23 @@ Item {
         function test_a_computer_opened_by_its_id_has_no_chat_and_no_files() {
             bridge.byId = true;
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             verify(!idHome.visible);
             verify(!findChild(app, "simpleChatButton").visible);
             verify(!findChild(app, "simpleFilesButton").visible);
-            verify(!app.filesAllowed);
+            verify(!app.session.filesAllowed);
             // Its end comes back to the IDs, with the reason.
             bridge.streamFailed("That computer did not answer.");
             verify(idHome.visible);
             compare(findChild(idHome, "idNoticeText").text, "That computer did not answer.");
             bridge.byId = false;
             bridge.deeplinkReceived("lunaris://connect");
-            verify(!app.byId);
+            verify(!app.session.byId);
         }
 
         function test_the_sign_in_of_a_server() {
             app.showPage("sign-in");
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             verify(signInView.visible);
             verify(!homeView.visible);
             compare(app.title, "Lunaris");
@@ -233,12 +280,12 @@ Item {
 
         function test_a_card_opens_the_stream_and_its_end_comes_back() {
             signIn();
-            mouseClick(part("connect-b"));
+            pressOn("connect-", "b");
             compare(home.calls, [["connectTo", "b"]]);
             // The bridge then starts the session, as a trusted link does.
             home.put({ connecting: "b" });
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             compare(bridge.started, 1);
             verify(!homeView.visible);
             verify(!signInView.visible);
@@ -247,9 +294,9 @@ Item {
 
             // Left with the session bar's "end": the computers again.
             var stopped = bridge.stopped;
-            app.title = "Build server";
-            app.endSession();
-            verify(!app.isStreamMode);
+            app.session.title = "Build server";
+            app.session.endSession();
+            verify(!app.session.isStreamMode);
             verify(bridge.stopped > stopped);
             verify(homeView.visible);
             compare(home.active, true);
@@ -267,15 +314,15 @@ Item {
             // Named by its computer (several windows can be open).
             home.shownName = "mac";
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             compare(app.title, "mac");
             var stopped = bridge.stopped;
-            app.endSession();
+            app.session.endSession();
             compare(quits, 1);
             verify(bridge.stopped > stopped);
             verify(app.exitRequested);
             // No sign-in window is put in the stream's place.
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             verify(!signInView.visible);
             verify(!homeView.visible);
             compare(home.calls, [["dismiss"], ["sessionEnded", ""]]);
@@ -294,11 +341,11 @@ Item {
             app.quitApp = function() { quits++; };
             signIn();
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             // The computer went away mid-stream (bridge.rs says so).
             bridge.streamFailed("The connection to the remote computer was lost.");
             compare(quits, 0);
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             verify(homeView.visible);
             var line = findChild(idHome, "idNoticeText");
             verify(line !== null);
@@ -310,9 +357,9 @@ Item {
         function test_a_stream_that_fails_says_why_on_the_list() {
             signIn();
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             bridge.streamFailed("The remote computer refused the connection.");
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             verify(homeView.visible);
             wait(50);
             var line = findChild(idHome, "idNotice");
@@ -321,12 +368,12 @@ Item {
             shot("stream-failed");
             // The next stream takes the sentence away.
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             compare(JSON.parse(home.state()).error, "");
 
             // The other side closed it, with its reason.
             bridge.sourceStatus("ended", "The computer is shutting down");
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             wait(50);
             compare(findChild(idHome, "idNoticeText").text, "The other computer closed the session: The computer is shutting down");
         }
@@ -335,10 +382,10 @@ Item {
             app.showPage("sign-in");
             verify(signInView.visible);
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             verify(!signInView.visible);
-            app.endSession();
-            verify(!app.isStreamMode);
+            app.session.endSession();
+            verify(!app.session.isStreamMode);
             verify(signInView.visible);
             // A link that could not be used is said on the form.
             bridge.linkFailed("This link could not be used: it may have expired. Open it again from the web page.");
@@ -357,7 +404,7 @@ Item {
             signIn();
             // A second start of the app without a link: FOCUS.
             bridge.deeplinkReceived("");
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             verify(homeView.visible);
             compare(bridge.started, 0);
         }
@@ -370,10 +417,10 @@ Item {
             bridge.filesOpen = true;
             bridge.filesLocal = { "/home/me": { path: "/home/me", parent: null, entries: [] } };
             bridge.filesSetState({ host: "Office PC", connected: true, status: "", error: "" });
-            mouseClick(part("files-a"));
+            pressOn("files-", "a");
             compare(home.calls, [["openFiles", "a"]]);
             verify(files.visible);
-            verify(!app.isStreamMode);
+            verify(!app.session.isStreamMode);
             // The list is not refreshed behind the file manager.
             compare(home.active, false);
             shot("files");
@@ -383,10 +430,10 @@ Item {
             compare(home.active, true);
 
             // A link that starts a stream meanwhile takes the file manager away.
-            mouseClick(part("files-a"));
+            pressOn("files-", "a");
             verify(files.visible);
             bridge.deeplinkReceived("lunaris://connect");
-            verify(app.isStreamMode);
+            verify(app.session.isStreamMode);
             verify(!files.visible);
         }
 
@@ -395,7 +442,7 @@ Item {
             var files = findChild(app, "homeFiles");
             // The bridge found no session for it (the stub's file connection is off).
             bridge.filesOpen = false;
-            mouseClick(part("files-a"));
+            pressOn("files-", "a");
             verify(!files.visible);
             verify(homeView.visible);
         }

@@ -37,6 +37,11 @@ QtObject {
     // to photon at 60 Hz); in full screen it may tear. Linux only (main.qml
     // vsyncSwitchable): elsewhere the picture always waits for the screen.
     property bool vsync: false
+    // The statistics overlay as a session starts (off: it covers a part of
+    // the picture).
+    property bool showStats: false
+    // "Advanced" of a computer's stream settings is unfolded.
+    property bool advancedStream: false
     // The session bar (SimpleSessionBar.qml): where it sits ("top" | "left" |
     // "right" | "float": a round button), where that button is (fractions
     // of the stream area), and whether the bar stays shown. `barStyle` is
@@ -72,7 +77,7 @@ QtObject {
     function toJson() {
         return JSON.stringify({ displayMode: displayMode, audioEnabled: audioEnabled, volume: volume,
                                 recordMicrophone: recordMicrophone, hostMute: hostMute, hostPrivacy: hostPrivacy, clipboardSync: clipboardSync, fileTransfer: fileTransfer, gamepad: gamepad, mouseSpeed: mouseSpeed,
-                                systemKeys: systemKeys, vsync: vsync,
+                                systemKeys: systemKeys, vsync: vsync, showStats: showStats, advancedStream: advancedStream,
                                 barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
                                 appWindowStats: appWindowStats, gameMouseHosts: gameMouseHosts });
     }
@@ -91,6 +96,8 @@ QtObject {
             if (typeof p.gamepad === "boolean") gamepad = p.gamepad;
             if (typeof p.mouseSpeed === "number" && isFinite(p.mouseSpeed)) mouseSpeed = Math.max(10, Math.min(300, Math.round(p.mouseSpeed)));
             if (["off", "fullscreen", "always"].indexOf(p.systemKeys) !== -1) systemKeys = p.systemKeys;
+            if (typeof p.showStats === "boolean") showStats = p.showStats;
+            if (typeof p.advancedStream === "boolean") advancedStream = p.advancedStream;
             if (typeof p.vsync === "boolean") vsync = p.vsync;
             if (p.barStyle === "simple" || p.barStyle === "advanced") barStyle = p.barStyle;
             if (["top", "left", "right", "float"].indexOf(p.barPlace) !== -1) barPlace = p.barPlace;

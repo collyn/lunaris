@@ -19,7 +19,8 @@ struct SendRawFrame {
 }
 unsafe impl Send for SendRawFrame {}
 
-static ACTIVE_CUDA_FRAME: std::sync::Mutex<Option<SendRawFrame>> = std::sync::Mutex::new(None);
+static ACTIVE_CUDA_FRAME: crate::per_session::PerSession<std::sync::Mutex<Option<SendRawFrame>>> =
+    crate::per_session::PerSession::new(|| std::sync::Mutex::new(None));
 
 pub fn clear_active_cuda_frame() {
     let mut lock = ACTIVE_CUDA_FRAME.lock().unwrap();
@@ -96,8 +97,8 @@ pub struct BgrxFrame {
 /// The encoderCscMode asked of the host for this session (GameStream:
 /// bit 0 = full range, bits 1.. = colourspace 0 Rec. 601, 1 Rec. 709,
 /// 2 Rec. 2020); the default when nothing was asked.
-static REQUESTED_ENCODER_CSC_MODE: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(crate::bridge::HOST_DEFAULT_ENCODER_CSC_MODE);
+static REQUESTED_ENCODER_CSC_MODE: crate::per_session::PerSession<std::sync::atomic::AtomicI32> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicI32::new(crate::bridge::HOST_DEFAULT_ENCODER_CSC_MODE));
 
 /// Store the request of the session (also handed to the C++ renderers).
 pub fn set_requested_encoder_csc_mode(mode: i32) {
@@ -107,7 +108,8 @@ pub fn set_requested_encoder_csc_mode(mode: i32) {
 
 /// LUNARIS_FRAME_TRACE: mean luma (0..255) of a 16x16 square in the middle
 /// of the last decoded frame, -1 when unread; logged with the frame.
-static TRACED_LUMA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static TRACED_LUMA: crate::per_session::PerSession<std::sync::atomic::AtomicI32> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicI32::new(-1));
 
 /// The luma read from the last frame (-1: none), and forget it.
 pub fn take_traced_luma() -> i32 {
@@ -133,7 +135,8 @@ unsafe fn trace_luma(frame: *mut ffi::AVFrame) {
 
 /// The picture's size as the host's encoder was given it (EncoderStatus),
 /// width << 32 | height; 0 when the host did not say (older agents).
-static HOST_PICTURE_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HOST_PICTURE_SIZE: crate::per_session::PerSession<std::sync::atomic::AtomicU64> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU64::new(0));
 
 /// Store the size the host says its picture has (None: unknown).
 pub fn set_host_picture_size(size: Option<(u32, u32)>) {
@@ -1114,6 +1117,10 @@ impl HardwareDecoder {
         // to the renderer below as always.
         if crate::pointer_in_picture::frame_wanted() {
             unsafe { crate::luma_tap::offer(gpu_frame, bt709, full_range) };
+        }
+        // Now and then one is kept for the computer's card (last_picture).
+        if !self.own_picture && crate::last_picture::due() {
+            unsafe { crate::last_picture::offer(gpu_frame, bt709, full_range) };
         }
         let is_cuda = format == ffi::AVPixelFormat::AV_PIX_FMT_CUDA as i32;
         let cuda_gl_failed = crate::bridge::qobject::cuda_gl_render_failed();

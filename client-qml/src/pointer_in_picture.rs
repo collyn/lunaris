@@ -543,11 +543,14 @@ impl Tracker {
 
 // ---- The one tracker of the running client ----
 
-static TRACKER: Mutex<Option<Tracker>> = Mutex::new(None);
+static TRACKER: crate::per_session::PerSession<Mutex<Option<Tracker>>> =
+    crate::per_session::PerSession::new(|| Mutex::new(None));
 /// A frame's luma is wanted (a drag is on and undecided, no check running).
-static WANTED: AtomicBool = AtomicBool::new(false);
+static WANTED: crate::per_session::PerSession<AtomicBool> =
+    crate::per_session::PerSession::new(|| AtomicBool::new(false));
 /// (maybe, in the picture) changed since the UI last asked.
-static CHANGED: AtomicBool = AtomicBool::new(false);
+static CHANGED: crate::per_session::PerSession<AtomicBool> =
+    crate::per_session::PerSession::new(|| AtomicBool::new(false));
 
 fn with_tracker<R>(f: impl FnOnce(&mut Tracker) -> R) -> R {
     let mut guard = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,14 +645,15 @@ pub type LumaReader = Box<dyn FnOnce(&Plan) -> Option<Vec<u8>> + Send>;
 /// frame it kept a reference to), then the cursor is looked for. The
 /// decode thread does not wait for any of it.
 pub fn submit(plan: Plan, read: LumaReader) {
-    static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<(Plan, LumaReader)>>> =
+    static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<(usize, Plan, LumaReader)>>> =
         std::sync::OnceLock::new();
     let worker = WORKER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(Plan, LumaReader)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Plan, LumaReader)>();
         std::thread::Builder::new()
             .name("pointer-in-picture".to_string())
             .spawn(move || {
-                while let Ok((plan, read)) = rx.recv() {
+                while let Ok((session, plan, read)) = rx.recv() {
+                    let _session = crate::per_session::enter(session);
                     match read(&plan) {
                         Some(luma) => {
                             let found = plan.check(&luma);
@@ -664,7 +668,7 @@ pub fn submit(plan: Plan, read: LumaReader) {
     });
     match worker {
         Some(tx) => {
-            if let Err(std::sync::mpsc::SendError((plan, _))) = tx.send((plan, read)) {
+            if let Err(std::sync::mpsc::SendError((_, plan, _))) = tx.send((crate::per_session::current(), plan, read)) {
                 abandon(plan);
             }
         }

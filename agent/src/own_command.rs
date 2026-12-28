@@ -50,17 +50,27 @@ pub fn run(args: &[&str]) -> Result<(), String> {
 /// Blocks until it is done. The error is a sentence for the person.
 #[cfg(windows)]
 pub fn run(args: &[&str]) -> Result<(), String> {
+    // Words of this program only, never something typed: nothing to quote.
+    if !args.iter().all(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err(MSG_FAILED.into());
+    }
+    match elevated(&program().ok_or(MSG_NOT_INSTALLED)?, &format!("--system {}", args.join(" ")))? {
+        0 => Ok(()),
+        _ => Err(MSG_FAILED.into()),
+    }
+}
+
+/// Runs `file` as administrator (one question of Windows), without a window,
+/// and waits for it: its exit status.
+#[cfg(windows)]
+pub(crate) fn elevated(file: &std::path::Path, parameters: &str) -> Result<u32, String> {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
-    // Words of this program only, never something typed: nothing to quote.
-    if !args.iter().all(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
-        return Err(MSG_FAILED.into());
-    }
-    let file = HSTRING::from(program().ok_or(MSG_NOT_INSTALLED)?.as_os_str());
-    let parameters = HSTRING::from(format!("--system {}", args.join(" ")));
+    let file = HSTRING::from(file.as_os_str());
+    let parameters = HSTRING::from(parameters);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -78,11 +88,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         let mut code = 1u32;
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
         let _ = CloseHandle(info.hProcess);
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(MSG_FAILED.into())
-        }
+        Ok(code)
     }
 }
 

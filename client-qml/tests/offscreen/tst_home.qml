@@ -30,6 +30,7 @@ Item {
         height: 720
     }
 
+    Image { id: picture; visible: false }
     TestCase {
         name: "Home"
         when: windowShown
@@ -74,6 +75,7 @@ Item {
             if (home) home.destroy();
             view = null;
             home = null;
+            ViewPrefs.advancedStream = false;
             I18n.lang = "en";
         }
 
@@ -110,10 +112,17 @@ Item {
             fail("no " + name);
             return null;
         }
+        // Brings a card's part into the window, as a person scrolls to it.
+        function shown(id) {
+            var grid = findChild(view, "homeGrid");
+            for (var i = 0; i < grid.count; i++) if (grid.model.get(i).hostId === id) grid.positionViewAtIndex(i, GridView.Contain);
+            wait(20);
+        }
         function press(name) {
-            var b = name.indexOf("-") > 0 ? part(name) : findChild(view, name);
+            var b = name.indexOf("-") > 0 && name.indexOf("home") !== 0 ? part(name) : findChild(view, name);
             verify(b !== null, name);
             verify(b.visible, name + " is shown");
+            if (name.indexOf("-") > 0 && name.indexOf("home") !== 0) shown(name.slice(name.indexOf("-") + 1));
             mouseClick(b);
             wait(50);
         }
@@ -127,6 +136,384 @@ Item {
         function inside(item, outer) {
             var p = item.mapToItem(outer, 0, 0);
             return p.x >= -0.5 && p.y >= -0.5 && p.x + item.width <= outer.width + 0.5 && p.y + item.height <= outer.height + 0.5;
+        }
+
+        readonly property var mixed: six.concat([
+            { id: "a/r", name: "Till", status: "Online", os: "", addresses: ["10.0.0.9:5900"], kind: "VNC", connector: "vnc", via: "Office PC", favourite: false, lastUsed: 0, canFiles: false },
+            { id: "a/s", name: "Games", status: "Online", os: "", addresses: ["10.0.0.8"], kind: "Sunshine / GameStream", connector: "sunshine", via: "", favourite: false, lastUsed: 0, canFiles: false }
+        ])
+        function withKinds() {
+            home.put({ hosts: mixed, id: { recent: [{ id: "730158492616", shown: "730 158 492 616", name: "Mum's PC", lastUsed: 5 }] } });
+        }
+
+        // In a dialog or a menu, which lie over the view.
+        function over(name) { var p = findChild(root.Window.window.contentItem, name) || findChild(view, name); verify(p !== null, name); return p; }
+        function choose(id, entry) {
+            press("more-" + id);
+            tryVerify(function () { return over(entry).visible; });
+            wait(150);
+            mouseClick(over(entry));
+        }
+        readonly property var settings: ({
+            remote_changes: true, direct_enabled: true, direct_port: 8091, has_password: true, approve_mode: "password-click", server_sessions: "trusted",
+            allow_clipboard: true, allow_file_transfer: true, file_access: "home", rustdesk_enabled: false, rustdesk_port: 21128, rustdesk_file_transfer: false,
+            wayland_capture: "auto", input_ready: true, version: "0.12.2", os: "windows", cover_text: "" })
+        function shotAll(name) { wait(250); grabImage(root.Window.window.contentItem).save(root.outDir + "/home-" + name + ".png"); }
+
+        function openStream(id) {
+            choose(id, "hostMenuStream");
+            var dialog = findChild(view, "hostStream");
+            tryVerify(function () { return dialog.opened; });
+            return dialog;
+        }
+        function streamPart(dialog, part) { mouseClick(over("streamPart-" + part)); compare(dialog.part, part); shotAll("stream-" + part); }
+        // The last computer's settings that were kept.
+        function keptStream() {
+            for (var i = home.calls.length - 1; i >= 0; i--) if (home.calls[i][0] === "setStream") return home.calls[i];
+            return null;
+        }
+
+        function test_stream_settings_of_a_computer() {
+            var dialog = openStream("a");
+            compare(over("hostStreamName").text, "Office PC");
+            compare(over("hostResolution").value, "1920x1080");
+            verify(!over("hostStreamDefaults").enabled);
+            compare(over("hostFps").options[0].label, "Match display (75 FPS)");
+            over("hostFps").picked(120);
+            over("hostChroma").picked("444");
+            compare(dialog.values.codec, "h264_444");
+            over("hostCodec").picked("av1");
+            compare(over("hostChroma").value, "420");
+            shotAll("stream");
+            // Only the usual sections, until "Advanced" is opened; it stays so.
+            verify(!over("streamPart-network").visible && !over("streamPart-apps").visible);
+            verify(!over("hostCodec").visible && over("hostBitrate").visible);
+            compare(over("hostBitrate").options.slice(0, 3).map(function (o) { return o.value; }), [0, 1, 2]);
+            mouseClick(over("hostStreamMore"));
+            verify(ViewPrefs.advancedStream && over("hostCodec").visible);
+            shotAll("stream-advanced");
+            // The remote screen's own size, at this screen's rate.
+            over("hostResolution").picked("0x0");
+            over("hostFps").picked(0);
+            over("hostBitrate").picked(1);
+            over("hostDecoder").picked("software");
+
+            streamPart(dialog, "apps");
+            over("appSize").picked("2560x1440");
+            over("appFps").picked(30);
+
+            streamPart(dialog, "display");
+            home.putLists({ asking: false, os: "windows", gpu: "NVIDIA GeForce RTX 2060 (vendor=0x10de, device=0x1f08)", encoders: ["nvenc", "software"],
+                displays: [{ id: "0", name: "DP-1", width: 2560, height: 1440, refresh_rate: 143.9, is_primary: true }, { id: "virtual", name: "virtual", width: 0, height: 0, refresh_rate: 0, is_primary: false }] });
+            compare(over("hostScreen").options.map(function (o) { return o.label; }), ["Default", "DP-1 (2560 × 1440, 144 Hz) ★", "Virtual screen (the stream's size)"]);
+            verify(!over("hostMonitors").visible);
+            over("hostScreen").picked("virtual");
+            tryVerify(function () { return over("hostMonitors").visible; });
+            compare(over("hostResolution").value, "1x1", "a virtual screen is made as large as this one");
+            over("hostMonitors").picked("virtual:alone");
+            compare(over("hostScreen").value, "virtual");
+            mouseClick(over("stream-showStats"));
+            shotAll("stream-virtual");
+
+            streamPart(dialog, "network");
+            mouseClick(over("path-direct"));
+            streamPart(dialog, "audio");
+            over("stream-volume").value = 40; over("stream-volume").moved();
+            streamPart(dialog, "sharing");
+            streamPart(dialog, "host");
+            compare(over("hostEncoder").options.map(function (o) { return o.value; }), ["", "nvenc", "software"]);
+            over("hostEncoder").picked("nvenc");
+            streamPart(dialog, "input");
+            over("hostInput").picked("webtransport");
+            over("hostQueue").picked(1024);
+            mouseClick(over("hostGameMouse"));
+            streamPart(dialog, "controllers");
+
+            // Nothing of it counts before "Save".
+            verify(!ViewPrefs.showStats); compare(ViewPrefs.volume, 100); verify(!ViewPrefs.gameMouseFor("a"));
+            mouseClick(over("hostStreamSave"));
+            tryVerify(function () { return !dialog.visible; });
+            compare(keptStream()[1], "a");
+            compare(JSON.parse(keptStream()[2]), { width: 1, height: 1, fps: 0, bitrate: 1, codec: "av1",
+                more: { decoder: "software", windows: { width: 2560, height: 1440, fps: 30, bitrate: 0, codec: "" }, display: "virtual:alone", path: "direct",
+                        encoder: "nvenc", inputProtocol: "webtransport", mouseQueue: 1024 } });
+            verify(ViewPrefs.showStats); compare(ViewPrefs.volume, 40); verify(ViewPrefs.gameMouseFor("a"));
+            ViewPrefs.showStats = false; ViewPrefs.volume = 100; ViewPrefs.setGameMouseFor("a", false);
+            compare(home.st.lists.id, "", "asked no more");
+        }
+
+        function test_stream_settings_where_there_is_little_room() {
+            I18n.lang = "vi";
+            var dialog = openStream("a");
+            shotAll("stream-vi");
+            dialog.width = 380;
+            tryVerify(function () { return over("hostStreamParts").visible; });
+            compare(over("hostStreamParts").options.length, 5);
+            mouseClick(over("hostStreamMore"));
+            compare(over("hostStreamParts").options.length, 9);
+            shotAll("stream-low-unfolded");
+            ["video", "network", "host", "input"].forEach(function (part) { over("hostStreamParts").picked(part); shotAll("stream-low-" + part); });
+            I18n.lang = "en";
+            dialog.close();
+            tryVerify(function () { return !dialog.visible; });
+            // By its ID: only what such a session does.
+            dialog.ask("482913067251", "Home");
+            compare(dialog.parts.map(function (p) { return p.id; }), ["video", "display", "audio", "sharing", "network", "input", "host"]);
+            compare(dialog.paths.length, 3);
+            dialog.close();
+            tryVerify(function () { return !dialog.visible; });
+            // Through another computer: nothing of its own to encode or list.
+            dialog.ask("a/s1", "Mac");
+            verify(!dialog.parts.some(function (p) { return p.id === "apps"; }));
+            dialog.close();
+            tryVerify(function () { return !dialog.visible; });
+        }
+
+        function test_stream_settings_back_to_the_defaults() {
+            home.streams = { a: { width: 1280, height: 720, fps: 30, bitrate: 6500, codec: "auto", own: true, more: { path: "relay" } } };
+            var dialog = openStream("a");
+            compare(over("hostFps").value, 30);
+            verify(over("hostBitrate").currentIndex >= 0, "a rate of an older version is shown");
+            verify(over("hostStreamNote").text.indexOf("has its own settings") >= 0);
+            var before = home.calls.length;
+            mouseClick(over("hostStreamMore"));
+            mouseClick(over("stream-vsync"));
+            keyClick(Qt.Key_Escape);
+            tryVerify(function () { return !dialog.visible; });
+            verify(!ViewPrefs.vsync);
+            compare(home.calls.slice(before).filter(function (c) { return c[0] === "setStream"; }), []);
+            openStream("a");
+            mouseClick(over("hostStreamDefaults"));
+            compare(keptStream(), ["setStream", "a", ""]);
+        }
+
+        function test_only_an_administrator_changes_a_computer() {
+            withKinds();
+            press("more-a");
+            tryVerify(function () { return over("hostMenuStream").visible; });
+            verify(!over("hostMenuSettings").visible && !over("hostMenuRename").visible);
+            keyClick(Qt.Key_Escape);
+            home.put({ role: "admin" });
+            press("more-a/r");
+            tryVerify(function () { return over("hostMenuStream").visible; });
+            verify(!over("hostMenuSettings").visible, "its program is not Lunaris");
+            keyClick(Qt.Key_Escape);
+            press("more-a");
+            tryVerify(function () { return over("hostMenuSettings").visible; });
+            shotAll("menu");
+            mouseClick(over("hostMenuRename"));
+            tryVerify(function () { return findChild(view, "hostRenamer").opened; });
+            compare(over("hostRenameField").text, "Office PC");
+            over("hostRenameField").text = "Front desk";
+            mouseClick(over("hostRenameKeep"));
+            compare(home.calls[home.calls.length - 1], ["hostRename", "a", "Front desk"]);
+        }
+
+        function test_computer_settings() {
+            home.put({ role: "admin" });
+            choose("a", "hostMenuSettings");
+            var dialog = findChild(view, "hostSettings");
+            tryVerify(function () { return dialog.opened; });
+            compare(home.calls[home.calls.length - 1], ["hostOpen", "a"]);
+            compare(over("hostSettingsWhy").text, "Asking the computer…");
+            home.putComputer({ busy: false, loadError: "That computer is offline. Its settings can be changed while it is connected." });
+            verify(over("hostSettingsRetry").visible);
+            mouseClick(over("hostSettingsRetry"));
+            compare(home.calls[home.calls.length - 1], ["hostLoad"]);
+            home.putComputer({ loadError: "", values: settings });
+            verify(!over("hostSettingsSave").enabled);
+            shotAll("settings");
+
+            // Only what differs is sent.
+            var pane = over("hostSettingsPane");
+            pane.contentY = pane.contentHeight - pane.height;
+            wait(50);
+            mouseClick(over("host-allow_clipboard"));
+            verify(!over("host-allow_clipboard").checked);
+            over("host-server_sessions").picked("ask");
+            compare(dialog.changed, { server_sessions: "ask", allow_clipboard: false });
+            mouseClick(over("hostPart-network"));
+            var port = over("host-direct_port");
+            compare(port.text, "8091");
+            port.input.forceActiveFocus(); port.input.selectAll();
+            keyClick("8"); keyClick("0");
+            compare(port.text, "80");
+            verify(!over("hostSettingsSave").enabled);
+            compare(over("hostSettingsSaid").text, "Use a port from 1024 to 65535");
+            keyClick("8"); keyClick("8");
+            compare(dialog.changed.direct_port, 8088);
+            shotAll("settings-network");
+            // The same values again (another change of the state) keep the draft.
+            home.putComputer({ busy: false });
+            compare(dialog.changed.direct_port, 8088);
+            mouseClick(over("hostSettingsSave"));
+            compare(home.calls[home.calls.length - 1], ["hostSave", JSON.stringify({ direct_port: 8088, server_sessions: "ask", allow_clipboard: false })]);
+            var now = JSON.parse(JSON.stringify(settings)); now.direct_port = 8088; now.server_sessions = "ask"; now.allow_clipboard = false;
+            home.putComputer({ values: now, notice: "Saved. The computer applied them; sessions on it were ended." });
+            verify(!dialog.dirty);
+            verify(over("hostSettingsSaid").text.indexOf("Saved.") === 0);
+
+            // The password: seen and copied when asked for.
+            mouseClick(over("hostPart-security"));
+            verify(!over("hostPasswordCopy").visible);
+            mouseClick(over("hostPasswordShow"));
+            compare(home.calls[home.calls.length - 1], ["hostPassword", "show", ""]);
+            home.putComputer({ password: "three green boats" });
+            compare(over("hostPassword").text, "three green boats");
+            verify(over("hostPasswordCopy").visible);
+            mouseClick(over("hostPasswordShow"));
+            compare(home.calls[home.calls.length - 1], ["hostPassword", "hide", ""]);
+            over("hostPasswordOwn").text = "too short";
+            verify(!over("hostPasswordSet").enabled);
+            over("hostPasswordOwn").text = "long enough now";
+            mouseClick(over("hostPasswordSet"));
+            compare(home.calls[home.calls.length - 1], ["hostPassword", "set", "long enough now"]);
+
+            mouseClick(over("hostSettingsClose"));
+            compare(home.calls[home.calls.length - 1], ["hostClose"]);
+            tryVerify(function () { return !dialog.visible; });
+        }
+
+        function test_computer_settings_read_only_and_small_vi() {
+            I18n.lang = "vi";
+            home.put({ role: "admin" });
+            choose("a", "hostMenuSettings");
+            var dialog = findChild(view, "hostSettings");
+            tryVerify(function () { return dialog.opened; });
+            dialog.width = 340; dialog.height = 460;
+            var old = JSON.parse(JSON.stringify(settings)); old.remote_changes = false;
+            home.putComputer({ busy: false, values: old });
+            verify(over("hostSettingsReadOnly").visible);
+            verify(!over("hostSettingsSave").visible);
+            verify(!over("host-allow_clipboard").enabled && !over("hostPasswordShow").enabled);
+            ["security", "network", "capture", "cover"].forEach(function (p) {
+                mouseClick(over("hostPart-" + p));
+                wait(50);
+                var pane = over("hostSettingsPane");
+                verify(pane.contentItem.childrenRect.width <= pane.width + 0.5, p + " fits");
+                if (p === "security") { pane.contentY = 160; shotAll("settings-small-vi"); }
+            });
+        }
+
+        // Only once there is something to choose between.
+        function test_the_types_of_computer() {
+            verify(!findChild(view, "homeTypes").visible);
+            withKinds();
+            verify(findChild(view, "homeTypes").visible);
+            compare(view.types.map(function (t) { return [t.id, t.count]; }), [["lunaris", 6], ["id", 1], ["sunshine", 1], ["vnc", 1]]);
+            press("homeType-vnc");
+            compare(ids(), ["a/r"]);
+            press("homeType-id");
+            compare(ids(), ["730158492616"]);
+            press("homeType-lunaris");
+            compare(ids(), ["a", "b", "c", "d", "e", "f"]);
+            press("homeTabFavourites");
+            compare(ids(), ["a", "d"]);
+            press("homeType-vnc");
+            compare(ids(), []);
+            verify(findChild(view, "homeEmpty").visible);
+            press("homeEmptyClear");
+            compare(ids(), ["a", "d"]);
+            press("homeTabAll");
+            shot("types");
+            // The type goes away with its last computer: all are listed.
+            press("homeType-vnc");
+            home.put({ hosts: six });
+            compare(view.activeType, "");
+            compare(ids().length, 7);
+        }
+
+        // A type without a picture is named.
+        function test_the_types_are_pictures() {
+            withKinds();
+            var ids = view.types.map(function (t) { return t.id; });
+            verify(ids.length >= 4);
+            view.pictured.forEach(function (id) {
+                picture.source = "../../qml/logos/" + id + (Theme.dark ? "-light.png" : "-dark.png");
+                compare(picture.status, Image.Ready, id);
+            });
+            ids.forEach(function (id) {
+                var chip = findChild(view, "homeType-" + id);
+                verify(chip.picture !== "" && chip.label !== "", id);
+            });
+            compare(findChild(view, "homeType-all").picture, "");
+            // By the names the connectors have, in the narrowest cards.
+            var all = [["rustdesk", "RustDesk"], ["sunshine", "Sunshine / GameStream"], ["rdp", "Remote Desktop"], ["vnc", "VNC"], ["ard", "Mac Screen Sharing"], ["other", "A connector with a very long name of its own"]];
+            home.put({ hosts: all.map(function (t) { return { id: "g/" + t[0], name: "pc-" + t[0], status: "Online", os: "", addresses: ["192.168.10.45:47989"], kind: t[1], connector: t[0], via: "", favourite: false, lastUsed: 0, canFiles: false }; }) });
+            compare(view.types.map(function (t) { return t.id; }).sort(), ["ard", "id", "other", "rdp", "rustdesk", "sunshine", "vnc"]);
+            [900, 700, 560, 360].forEach(function (width) {
+                frame.width = width;
+                wait(80);
+                cardItems().forEach(function (cell) {
+                    var card = findChild(cell, "host-" + cell.hostId);
+                    ["more-", "star-"].forEach(function (n) { var it = findChild(card, n + cell.hostId); verify(!it.visible || inside(it, card), width + " " + n + cell.hostId); });
+                    compare(findChild(card, "type-" + cell.hostId).visible, cell.hostId !== "g/other", cell.hostId);
+                });
+                if (width === 700) shot("type-icons");
+            });
+            compare(view.pictureOf("mac screen sharing"), "");
+        }
+
+        function test_the_last_picture_of_a_computer() {
+            wait(200);
+            var file = root.outDir + "/a-screen.png";
+            grabImage(root).save(file);
+            home.seenOf = { a: { picture: "file://" + file + "?1", screens: 2 }, c: { picture: "file://" + file + "?2", screens: 1 }, b: { picture: "file:///nowhere.png" } };
+            compare(home.looks().length > 0, true);
+            verify(!part("picture-a").visible);
+            home.put({ open: ["a"] });
+            tryVerify(function () { return part("picture-a").visible; });
+            verify(!part("picture-b").visible, "one that is gone leaves the system's logo");
+            compare(part("kind-a").text, view.osName("windows") + "  ·  2 screens");
+            compare(part("picture-c").opacity, 0.4);
+            verify(inside(part("status-a"), part("picture-a")));
+            shot("pictures");
+            // The session kept another one.
+            home.seenOf = { a: { picture: "file://" + file + "?3", screens: 2 } };
+            view.look_();
+            compare(String(part("picture-a").source).slice(-2), "?3");
+            verify(part("picture-a").visible);
+        }
+
+        function test_as_a_list() {
+            withKinds();
+            compare(grid().columns, 3);
+            var told = 0;
+            view.looked.connect(function () { told++; });
+            press("homeLook-list");
+            compare([view.look, told, grid().columns], ["list", 1, 1]);
+            compare(ids().length, 9);
+            var cells = cardItems();
+            for (var i = 0; i < cells.length; i++) {
+                var card = findChild(cells[i], "host-" + cells[i].hostId);
+                ["connect-", "wake-", "star-", "more-", "files-", "web-", "place-", "name-"].forEach(function (n) {
+                    var item = findChild(card, n + cells[i].hostId);
+                    if (item && item.visible) verify(inside(item, card), n + cells[i].hostId);
+                });
+            }
+            shot("list");
+            press("connect-b");
+            compare(home.calls[home.calls.length - 1], ["connectTo", "b"]);
+            home.put({ connecting: "" });
+            press("wake-c");
+            compare(home.calls[home.calls.length - 1], ["wake", "c"]);
+            I18n.lang = "vi";
+            frame.width = 360; frame.height = 480;
+            wait(100);
+            cells = cardItems();
+            for (i = 0; i < cells.length; i++) {
+                card = findChild(cells[i], "host-" + cells[i].hostId);
+                ["connect-", "wake-", "star-", "more-", "name-", "place-"].forEach(function (n) {
+                    var item = findChild(card, n + cells[i].hostId);
+                    if (item && item.visible) verify(inside(item, card), n + cells[i].hostId);
+                });
+            }
+            shot("list-small-vi");
+            choose("a", "hostMenuStar");
+            compare(home.calls[home.calls.length - 1][0], "setFavourite");
+            wait(200);
+            press("homeLook-grid");
+            compare([view.look, told], ["grid", 2]);
         }
 
         function test_cards_in_the_given_order() {
@@ -161,9 +548,11 @@ Item {
         function test_other_kinds_of_computers_and_open_ones() {
             home.put({ open: ["d"], hosts: six.concat([
                 { id: "a/mac-1", name: "mac", status: "Online", os: "", version: "", addresses: [], favourite: false, lastUsed: 0, canWake: false,
-                  needsApproval: false, kind: "VNC", via: "Office PC", canFiles: false }]) });
+                  needsApproval: false, kind: "VNC", connector: "vnc", via: "Office PC", canFiles: false }]) });
             wait(50);
-            compare(findChild(view, "kind-a/mac-1").text, "·  VNC");
+            verify(!findChild(view, "kind-a/mac-1").visible);
+            verify(findChild(view, "type-a/mac-1").visible);
+            compare(findChild(view, "type-a/mac-1").Accessible.name, "VNC");
             compare(findChild(view, "address-a/mac-1").text, "Through Office PC");
             verify(!findChild(view, "files-a/mac-1").visible);
             verify(findChild(view, "files-d").visible);
@@ -174,8 +563,8 @@ Item {
             // The same computers in the server's web page.
             var links = [];
             view.openLink = function (link) { links.push(link); };
-            mouseClick(findChild(view, "web-a/mac-1"));
-            mouseClick(findChild(view, "web-d"));
+            press("web-a/mac-1");
+            press("web-d");
             compare(links, ["https://desk.example:8443/#open=a%2Fmac-1", "https://desk.example:8443/#open=d"]);
             verify(!findChild(view, "web-e").visible);
             view.query = "vnc";
@@ -442,7 +831,7 @@ Item {
                 var id = cells[c].hostId;
                 var card = part("host-" + id);
                 verify(card.mapToItem(view, 0, 0).x >= 0 && card.mapToItem(view, card.width, 0).x <= 360, "card " + id);
-                var parts = ["name-", "status-", "address-", "star-", "connect-", "files-", "wake-"];
+                var parts = ["name-", "status-", "address-", "star-", "more-", "connect-", "files-", "wake-"];
                 for (var p = 0; p < parts.length; p++) {
                     var it = part(parts[p] + id);
                     if (it.visible) verify(inside(it, card), parts[p] + id + " is inside its card");

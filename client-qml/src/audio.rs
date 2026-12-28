@@ -4,7 +4,8 @@ use tracing::{info, warn};
 
 /// Playback gain (f32 bits): 0 when sound is off, else volume / 100. Set by
 /// the app's Audio settings; read by the output callback.
-static AUDIO_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+static AUDIO_GAIN: crate::per_session::PerSession<std::sync::atomic::AtomicU32> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicU32::new(0x3f80_0000)); // 1.0
 
 /// Turns the stream's sound on or off and sets its volume (0-100).
 pub fn set_output(enabled: bool, volume: u32) {
@@ -13,7 +14,8 @@ pub fn set_output(enabled: bool, volume: u32) {
 }
 
 /// Whether sessions ask the remote computer to record its microphone too.
-static RECORD_MICROPHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RECORD_MICROPHONE: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(false));
 
 pub fn set_record_microphone(on: bool) {
     RECORD_MICROPHONE.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -25,7 +27,8 @@ pub fn record_microphone() -> bool {
 
 /// "Mute the remote computer": its own speakers silent while connected
 /// (the sound still comes here). Asked of the agent on the general channel.
-static HOST_MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_MUTE: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(false));
 
 /// Sets it; whether it changed.
 pub fn set_host_mute(on: bool) -> bool {
@@ -44,7 +47,8 @@ pub fn host_mute_command(on: bool) -> String {
 /// "Cover the computer's screens": the people at the remote computer see
 /// the administrator's picture and words while connected; the stream still
 /// shows its screens (agent cover.rs). Asked like the mute.
-static HOST_PRIVACY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_PRIVACY: crate::per_session::PerSession<std::sync::atomic::AtomicBool> =
+    crate::per_session::PerSession::new(|| std::sync::atomic::AtomicBool::new(false));
 
 /// Sets it; whether it changed.
 pub fn set_host_privacy(on: bool) -> bool {
@@ -67,7 +71,7 @@ const QUIET_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
 /// Whether `samples` are heard (above -80 dB), at the gain set.
 fn heard(samples: &[f32]) -> bool {
     let gain = f32::from_bits(AUDIO_GAIN.load(std::sync::atomic::Ordering::Relaxed));
-    gain > 0.0 && samples.iter().any(|s| (s * gain).abs() > 1e-4)
+    crate::per_session::in_front() && gain > 0.0 && samples.iter().any(|s| (s * gain).abs() > 1e-4)
 }
 
 /// The sender of the stream's sound to the output device. The output runs
@@ -80,7 +84,7 @@ pub fn setup_audio() -> Option<mpsc::UnboundedSender<Vec<f32>>> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
     std::thread::Builder::new()
         .name("audio-out".into())
-        .spawn(move || {
+        .spawn(crate::per_session::carried(move || {
             let Some((stream, out)) = open_output() else {
                 let _ = ready_tx.send(false);
                 return;
@@ -113,7 +117,7 @@ pub fn setup_audio() -> Option<mpsc::UnboundedSender<Vec<f32>>> {
                     }
                 }
             });
-        })
+        }))
         .ok()?;
     ready_rx.recv().ok()?.then_some(tx)
 }
@@ -135,6 +139,10 @@ fn open_output() -> Option<(cpal::Stream, mpsc::UnboundedSender<Vec<f32>>)> {
     let target_channels = config_channels as usize;
     let mut playout = Playout::new(config_sample_rate);
 
+    // Read by the device's own thread, which is no session's.
+    let gain: &'static std::sync::atomic::AtomicU32 = &AUDIO_GAIN;
+    let session = crate::per_session::current();
+
     let stream = device
         .build_output_stream(
             config.into(),
@@ -142,7 +150,8 @@ fn open_output() -> Option<(cpal::Stream, mpsc::UnboundedSender<Vec<f32>>)> {
                 while let Ok(samples) = rx.try_recv() {
                     playout.push(&samples);
                 }
-                let gain = f32::from_bits(AUDIO_GAIN.load(std::sync::atomic::Ordering::Relaxed));
+                let gain = f32::from_bits(gain.load(std::sync::atomic::Ordering::Relaxed))
+                    * f32::from(u8::from(crate::per_session::front() == session));
                 for frame in data.chunks_mut(target_channels) {
                     let (left, right) = playout.next_frame();
                     let (left, right) = (left * gain, right * gain);

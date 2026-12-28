@@ -6,9 +6,14 @@
     <file>ViewPrefs.qml</file>
     <file>StreamOptions.qml</file>
     <file>main.qml</file>
+    <file>SessionView.qml</file>
+    <file>SessionTabs.qml</file>
     <file>StreamSettings.qml</file>
     <file>NavBar.qml</file>
     <file>HomePage.qml</file>
+    <file>PageColumns.qml</file>
+    <file>OsLogo.qml</file>
+    <file>HerePanel.qml</file>
     <file>Card.qml</file>
     <file>SettingLine.qml</file>
     <file>AppSettings.qml</file>
@@ -33,6 +38,25 @@
     <file>ResizeEdges.qml</file>
     <file>SignInView.qml</file>
     <file>icon.png</file>
+    <file>mark-light.png</file>
+    <file>mark-dark.png</file>
+    <file>logos/lunaris-light.png</file>
+    <file>logos/lunaris-dark.png</file>
+    <file>logos/id-light.png</file>
+    <file>logos/id-dark.png</file>
+    <file>logos/rustdesk-light.png</file>
+    <file>logos/rustdesk-dark.png</file>
+    <file>logos/sunshine-light.png</file>
+    <file>logos/sunshine-dark.png</file>
+    <file>logos/ard-light.png</file>
+    <file>logos/ard-dark.png</file>
+    <file>logos/rdp-light.png</file>
+    <file>logos/rdp-dark.png</file>
+    <file>logos/vnc-light.png</file>
+    <file>logos/vnc-dark.png</file>
+    <file>BrandMark.qml</file>
+    <file>HostSettings.qml</file>
+    <file>HostStream.qml</file>
     <file>cursors/arrow.png</file>
     <file>cursors/cross.png</file>
     <file>cursors/hand.png</file>

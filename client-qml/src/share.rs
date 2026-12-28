@@ -21,7 +21,8 @@ const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
 static CLIPBOARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static FILES_ENABLED: AtomicBool = AtomicBool::new(true);
 /// Latest message for the user, taken by the UI.
-static STATUS: Mutex<Option<String>> = Mutex::new(None);
+static STATUS: crate::per_session::PerSession<Mutex<Option<String>>> =
+    crate::per_session::PerSession::new(|| Mutex::new(None));
 
 /// Settings > Clipboard and files (this device).
 pub fn set_options(clipboard: bool, files: bool) {
@@ -54,7 +55,7 @@ pub fn attach_clipboard(channel: Arc<dyn DataChannel>) {
     let (changed_tx, mut changed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     if std::thread::Builder::new()
         .name("lunaris-clipboard".into())
-        .spawn(move || clipboard_thread(set_rx, changed_tx))
+        .spawn(crate::per_session::carried(move || clipboard_thread(set_rx, changed_tx)))
         .is_err()
     {
         return;

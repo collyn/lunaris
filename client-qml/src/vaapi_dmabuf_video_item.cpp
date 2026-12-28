@@ -1,5 +1,6 @@
 #include "video_helper.h"
 #include "vaapi_dmabuf_video_item.h"
+#include "session_state.h"
 #include "d3d11_video_item.h"
 #include "iosurface_video_item.h"
 
@@ -52,25 +53,13 @@ struct PendingDmabufFrame {
 // enough), so frames that arrive close together would otherwise be lost:
 // measured with the pointer moving at 1000 Hz, 4-8 of 75 frames per second
 // (16 in the worst second) against 0.1 with the pointer at rest.
-// Locking: g_frameMutex (taken by the decoder thread in deliver_dmabuf_frame,
+// Locking: frameMutex (taken by the decoder thread in deliver_dmabuf_frame,
 // by the render thread only to take the next frame out of the queue, and by
-// the stream stop) guards g_pacingQueue, g_pacingQueueHistory, g_streamFps*,
-// g_streamGeneration and the stats counters' reset. The frame on screen
-// (g_displayedOwner, the item's images and textures, g_gl) belongs to the
+// the stream stop) guards pacingQueue, pacingQueueHistory, streamFps*,
+// streamGeneration and the stats counters' reset. The frame on screen
+// (displayedOwner, the item's images and textures, g_gl) belongs to the
 // render thread alone: nothing else frees it, so the render thread can import
 // and draw without the mutex.
-QMutex g_frameMutex;
-std::deque<PendingDmabufFrame> g_pacingQueue;      // Pacer::m_PacingQueue
-std::deque<int> g_pacingQueueHistory;              // Pacer::m_PacingQueueHistory
-uint64_t g_displayedOwner = 0;                     // the frame on screen (render thread only)
-// Bumped by every stream stop (under g_frameMutex), so the render thread can
-// tell that a stop came while it was importing the frame it had taken.
-uint64_t g_streamGeneration = 0;
-// Frames per second of the stream, measured over the last second
-// (Pacer::m_MaxVideoFps comes from the stream configuration there).
-int g_streamFps = 0;
-int g_streamFpsCount = 0;
-std::chrono::steady_clock::time_point g_streamFpsSince = std::chrono::steady_clock::now();
 // Safety cap, not in Moonlight (its queue is bounded by handleVsync running on
 // every V-sync; this render callback does not run while the window is hidden).
 constexpr size_t MAX_PACING_QUEUE = 8;
@@ -85,11 +74,26 @@ void traceFrame(const char *what, uint64_t owner) {
     std::fprintf(stderr, "frame_trace %s wall=%.2f owner=%llu\n", what, wallMs(),
                  static_cast<unsigned long long>(owner));
 }
-std::atomic_int g_statDelivered{0}, g_statShown{0}, g_statReplaced{0};
-std::chrono::steady_clock::time_point g_statSince = std::chrono::steady_clock::now();
-std::atomic<VaapiDmabufVideoItem *> g_activeItem{nullptr};
-std::atomic_bool g_dmabufRenderFailed{false};
-std::atomic_bool g_dmabufStreamActive{false};
+struct SessionState {
+    QMutex frameMutex;
+    std::deque<PendingDmabufFrame> pacingQueue; // Pacer::m_PacingQueue
+    std::deque<int> pacingQueueHistory;         // Pacer::m_PacingQueueHistory
+    uint64_t displayedOwner = 0;                // the frame on screen (render thread only)
+    // Bumped by every stream stop (under frameMutex), so the render thread can
+    // tell that a stop came while it was importing the frame it had taken.
+    uint64_t streamGeneration = 0;
+    // Frames per second of the stream, measured over the last second
+    // (Pacer::m_MaxVideoFps comes from the stream configuration there).
+    int streamFps = 0;
+    int streamFpsCount = 0;
+    std::chrono::steady_clock::time_point streamFpsSince = std::chrono::steady_clock::now();
+    std::atomic_int statDelivered{0}, statShown{0}, statReplaced{0};
+    std::chrono::steady_clock::time_point statSince = std::chrono::steady_clock::now();
+    std::atomic<VaapiDmabufVideoItem *> activeItem{nullptr};
+    std::atomic_bool dmabufRenderFailed{false};
+    std::atomic_bool dmabufStreamActive{false};
+};
+PerSession<SessionState> st;
 QOpenGLFunctions *g_gl = nullptr;
 
 #if defined(Q_OS_LINUX)
@@ -129,15 +133,15 @@ void dropFrame(PendingDmabufFrame &frame) {
 }
 
 void clearPacingQueueLocked() {
-    for (PendingDmabufFrame &frame : g_pacingQueue) dropFrame(frame);
-    g_pacingQueue.clear();
-    g_pacingQueueHistory.clear();
+    for (PendingDmabufFrame &frame : st->pacingQueue) dropFrame(frame);
+    st->pacingQueue.clear();
+    st->pacingQueueHistory.clear();
 }
 
 void markDmabufFailed(const char *reason) {
-    g_dmabufRenderFailed.store(true, std::memory_order_release);
+    st->dmabufRenderFailed.store(true, std::memory_order_release);
     std::cerr << "Lunaris: DMABUF renderer disabled: " << reason << std::endl;
-    if (VaapiDmabufVideoItem *item = g_activeItem.load()) {
+    if (VaapiDmabufVideoItem *item = st->activeItem.load()) {
         QMetaObject::invokeMethod(item, "setDmabufActive", Qt::QueuedConnection, Q_ARG(bool, false));
     }
 }
@@ -192,13 +196,13 @@ EGLImageKHR createPlaneImage(EGLDisplay display,
 }
 
 VaapiDmabufVideoItem::VaapiDmabufVideoItem(QQuickItem *parent) : QQuickItem(parent) {
-    g_activeItem = this;
     setFlag(ItemHasContents, true);
     connect(this, &QQuickItem::windowChanged, this, &VaapiDmabufVideoItem::handleWindowChanged);
 }
 
 VaapiDmabufVideoItem::~VaapiDmabufVideoItem() {
-    g_activeItem = nullptr;
+    SessionScope scope(m_session);
+    if (st->activeItem == this) st->activeItem = nullptr;
     // Waits for a render pass in progress (renderNative holds m_mutex).
     QMutexLocker locker(&m_mutex);
     cleanupGlResources();
@@ -225,6 +229,20 @@ void VaapiDmabufVideoItem::setDmabufActive(bool active) {
     update();
 }
 
+void VaapiDmabufVideoItem::setSession(int session) {
+    if (m_session == session) return;
+    if (m_session >= 0) {
+        SessionScope before(m_session);
+        if (st->activeItem == this) st->activeItem = nullptr;
+    }
+    m_session = session;
+    {
+        SessionScope scope(m_session);
+        st->activeItem = this;
+    }
+    emit sessionChanged();
+}
+
 void VaapiDmabufVideoItem::registerTypes() {
     qmlRegisterType<VaapiDmabufVideoItem>("com.lunaris.client.gpu", 1, 0, "VaapiDmabufVideoItem");
 }
@@ -234,7 +252,7 @@ void VaapiDmabufVideoItem::handleWindowChanged(QQuickWindow *win) {
         connect(win, &QQuickWindow::beforeRenderPassRecording, this, &VaapiDmabufVideoItem::renderNative, Qt::DirectConnection);
         if (g_frameTrace) {
             // Render thread, after the swap of a scene-graph frame.
-            connect(win, &QQuickWindow::frameSwapped, this, []() { traceFrame("swapped", g_displayedOwner); },
+            connect(win, &QQuickWindow::frameSwapped, this, []() { traceFrame("swapped", st->displayedOwner); },
                     Qt::DirectConnection);
         }
         // Free the GL objects while their context is still current (render
@@ -245,6 +263,7 @@ void VaapiDmabufVideoItem::handleWindowChanged(QQuickWindow *win) {
 }
 
 void VaapiDmabufVideoItem::handleSceneGraphInvalidated() {
+    SessionScope scope(m_session);
     QMutexLocker locker(&m_mutex);
     cleanupGlResources();
     // The functions belong to the context that is going away.
@@ -373,7 +392,7 @@ void VaapiDmabufVideoItem::cleanupFrameLocked() {
         }
     }
 #endif
-    releaseOwner(g_displayedOwner);
+    releaseOwner(st->displayedOwner);
     m_haveImportedFrame = false;
 }
 
@@ -418,7 +437,7 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
         // The lock covers only the queue: the import and the release of the
         // previous frame below can take long, and the decoder thread waits on
         // this mutex to deliver.
-        QMutexLocker locker(&g_frameMutex);
+        QMutexLocker locker(&st->frameMutex);
         // Pacer::handleVsync (pacer.cpp:215-262), run once per rendered frame.
         // "If the queue length history entries are large, be strict about
         // dropping excess frames."
@@ -426,8 +445,8 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
         // "If we may get more frames per second than we can display, use frame
         // history to drop frames only if consistently above the one queued frame
         // mark."
-        if (displayFps > 0 && g_streamFps >= displayFps) {
-            for (int queueHistoryEntry : g_pacingQueueHistory) {
+        if (displayFps > 0 && st->streamFps >= displayFps) {
+            for (int queueHistoryEntry : st->pacingQueueHistory) {
                 if (queueHistoryEntry <= 1) {
                     // "Be lenient as long as the queue length resolves before
                     // the end of frame history"
@@ -436,24 +455,24 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
                 }
             }
             // "Keep a rolling 500 ms window of pacing queue history"
-            if (static_cast<int>(g_pacingQueueHistory.size()) >= displayFps / 2) {
-                g_pacingQueueHistory.pop_front();
+            if (static_cast<int>(st->pacingQueueHistory.size()) >= displayFps / 2) {
+                st->pacingQueueHistory.pop_front();
             }
-            g_pacingQueueHistory.push_back(static_cast<int>(g_pacingQueue.size()));
+            st->pacingQueueHistory.push_back(static_cast<int>(st->pacingQueue.size()));
         }
         // "Catch up if we're several frames ahead"
-        while (g_pacingQueue.size() > frameDropTarget) {
-            dropFrame(g_pacingQueue.front());
-            g_pacingQueue.pop_front();
-            g_statReplaced++;
+        while (st->pacingQueue.size() > frameDropTarget) {
+            dropFrame(st->pacingQueue.front());
+            st->pacingQueue.pop_front();
+            st->statReplaced++;
         }
-        if (g_pacingQueue.empty()) {
+        if (st->pacingQueue.empty()) {
             return m_haveImportedFrame;
         }
-        frame = g_pacingQueue.front();
-        g_pacingQueue.pop_front();
-        moreQueued = !g_pacingQueue.empty();
-        generation = g_streamGeneration;
+        frame = st->pacingQueue.front();
+        st->pacingQueue.pop_front();
+        moreQueued = !st->pacingQueue.empty();
+        generation = st->streamGeneration;
     }
 
     if (frame.fourcc != DRM_FORMAT_NV12) {
@@ -490,9 +509,9 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
     // The previous frame's images and surface go only now (Pacer keeps the
     // frame being shown until the next one is rendered).
     cleanupFrameLocked();
-    g_displayedOwner = frame.owner;
+    st->displayedOwner = frame.owner;
     if (g_frameTrace) traceFrame("imported", frame.owner);
-    g_statShown++;
+    st->statShown++;
     m_yImage = newYImage;
     m_uvImage = newUvImage;
     m_videoWidth = frame.width;
@@ -524,8 +543,8 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
     // "inactive"; do not undo it.
     bool stopped;
     {
-        QMutexLocker locker(&g_frameMutex);
-        stopped = (generation != g_streamGeneration);
+        QMutexLocker locker(&st->frameMutex);
+        stopped = (generation != st->streamGeneration);
     }
     if (!stopped) {
         setDmabufActive(true);
@@ -537,14 +556,15 @@ bool VaapiDmabufVideoItem::importPendingFrame(bool &moreQueued) {
 }
 
 void VaapiDmabufVideoItem::renderNative() {
+    SessionScope scope(m_session);
 #if defined(Q_OS_LINUX)
-    if (!g_dmabufStreamActive || g_dmabufRenderFailed.load(std::memory_order_acquire) || !window()) {
+    if (!st->dmabufStreamActive || st->dmabufRenderFailed.load(std::memory_order_acquire) || !window() || !lunaris_session_in_front()) {
         return;
     }
     // Held for the whole pass: keeps the destructor and the scene-graph
     // teardown (which free the images and the displayed frame) from running
-    // under the import and the draw. g_frameMutex is NOT held here, only
-    // briefly inside importPendingFrame (lock order: m_mutex, then g_frameMutex).
+    // under the import and the draw. frameMutex is NOT held here, only
+    // briefly inside importPendingFrame (lock order: m_mutex, then frameMutex).
     QMutexLocker itemLocker(&m_mutex);
     bool moreQueued = false;
     if (!ensureGlResources() || !importPendingFrame(moreQueued)) {
@@ -618,36 +638,36 @@ extern "C" bool deliver_dmabuf_frame(int fd0,
                                       int height,
                                       uint64_t owner) {
 #if defined(Q_OS_LINUX)
-    if (g_dmabufRenderFailed.load(std::memory_order_acquire)) {
+    if (st->dmabufRenderFailed.load(std::memory_order_acquire)) {
         int a = fd0;
         int b = fd1;
         closeFd(a);
         closeFd(b);
         return false;
     }
-    QMutexLocker locker(&g_frameMutex);
+    QMutexLocker locker(&st->frameMutex);
     const auto now = std::chrono::steady_clock::now();
-    g_streamFpsCount++;
-    if (now - g_streamFpsSince >= std::chrono::seconds(1)) {
-        g_streamFps = qRound(g_streamFpsCount / std::chrono::duration<double>(now - g_streamFpsSince).count());
-        g_streamFpsCount = 0;
-        g_streamFpsSince = now;
+    st->streamFpsCount++;
+    if (now - st->streamFpsSince >= std::chrono::seconds(1)) {
+        st->streamFps = qRound(st->streamFpsCount / std::chrono::duration<double>(now - st->streamFpsSince).count());
+        st->streamFpsCount = 0;
+        st->streamFpsSince = now;
     }
     if (g_statsEnabled) {
         // LUNARIS_CLIENT_STATS=1: frames handed over, shown, and dropped
         // before they were shown, once per second.
-        g_statDelivered++;
-        if (now - g_statSince >= std::chrono::seconds(1)) {
-            std::cerr << "Present stats: delivered=" << g_statDelivered << " shown=" << g_statShown
-                      << " replaced_unshown=" << g_statReplaced << " queued=" << g_pacingQueue.size() << std::endl;
-            g_statDelivered = g_statShown = g_statReplaced = 0;
-            g_statSince = now;
+        st->statDelivered++;
+        if (now - st->statSince >= std::chrono::seconds(1)) {
+            std::cerr << "Present stats: delivered=" << st->statDelivered << " shown=" << st->statShown
+                      << " replaced_unshown=" << st->statReplaced << " queued=" << st->pacingQueue.size() << std::endl;
+            st->statDelivered = st->statShown = st->statReplaced = 0;
+            st->statSince = now;
         }
     }
-    while (g_pacingQueue.size() >= MAX_PACING_QUEUE) {
-        dropFrame(g_pacingQueue.front());
-        g_pacingQueue.pop_front();
-        g_statReplaced++;
+    while (st->pacingQueue.size() >= MAX_PACING_QUEUE) {
+        dropFrame(st->pacingQueue.front());
+        st->pacingQueue.pop_front();
+        st->statReplaced++;
     }
     PendingDmabufFrame frame;
     frame.fd0 = fd0;
@@ -661,10 +681,10 @@ extern "C" bool deliver_dmabuf_frame(int fd0,
     frame.width = width;
     frame.height = height;
     frame.owner = owner;
-    g_pacingQueue.push_back(frame);
+    st->pacingQueue.push_back(frame);
     if (g_frameTrace) traceFrame("delivered", owner);
-    g_dmabufStreamActive = true;
-    if (VaapiDmabufVideoItem *item = g_activeItem.load()) {
+    st->dmabufStreamActive = true;
+    if (VaapiDmabufVideoItem *item = st->activeItem.load(); item && lunaris_session_in_front()) {
         QMetaObject::invokeMethod(item, [item]() { item->update(); }, Qt::QueuedConnection);
     }
     return true;
@@ -676,20 +696,20 @@ extern "C" bool deliver_dmabuf_frame(int fd0,
 }
 
 extern "C" bool dmabuf_render_failed() {
-    return g_dmabufRenderFailed.load(std::memory_order_acquire);
+    return st->dmabufRenderFailed.load(std::memory_order_acquire);
 }
 
 extern "C" void set_dmabuf_stream_active(bool active) {
-    g_dmabufStreamActive = active;
+    st->dmabufStreamActive = active;
     if (!active) {
         // Only the queue is cleared here. The frame being imported or drawn
         // is owned by the render thread (it is out of the queue), and the one
         // on screen is freed by the render thread alone, so a stop cannot
         // free it under the draw.
-        QMutexLocker locker(&g_frameMutex);
+        QMutexLocker locker(&st->frameMutex);
         clearPacingQueueLocked();
-        g_streamGeneration++;
-        if (VaapiDmabufVideoItem *item = g_activeItem.load()) {
+        st->streamGeneration++;
+        if (VaapiDmabufVideoItem *item = st->activeItem.load()) {
             QMetaObject::invokeMethod(item, "setDmabufActive", Qt::QueuedConnection, Q_ARG(bool, false));
         }
     }

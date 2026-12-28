@@ -3,7 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // The home window's pages: beside them with their names, only icons in a
-// smaller window, along the bottom in a very narrow one. Under them,
+// smaller window, along the bottom in a very narrow one. Over them, this
+// computer's ID and password where there is room (HerePanel). Under them,
 // whether this computer can be reached and who is connected to it.
 Rectangle {
     id: bar
@@ -15,10 +16,14 @@ Rectangle {
     property bool online: false
     property int viewers: 0
     signal picked(string page)
+    /// For this computer's ID and password, over the pages.
+    property var home: null
+    /// They are here: beside the pages, and tall enough for both.
+    readonly property bool panelHere: wide && height >= 520
 
     readonly property bool low: shape === "bottom"
     readonly property bool wide: shape === "wide"
-    implicitWidth: wide ? 212 : 64
+    implicitWidth: wide ? 272 : 64
     implicitHeight: 60
     color: Theme.surface
 
@@ -42,16 +47,28 @@ Rectangle {
         x: 0; y: 16
         width: parent.width
         Row {
-            x: bar.wide ? 20 : Math.round((bar.width - 26) / 2)
+            x: bar.wide ? 20 : Math.round((bar.width - 28) / 2)
             spacing: 10
-            Image { source: "icon.png"; sourceSize.width: 52; sourceSize.height: 52; width: 26; height: 26 }
+            BrandMark { anchors.verticalCenter: parent.verticalCenter; size: 20 }
             Text { visible: bar.wide; anchors.verticalCenter: parent.verticalCenter; text: "Lunaris"; color: Theme.textStrong; font.pixelSize: 16; font.weight: Font.Bold }
         }
     }
 
+    HerePanel {
+        id: panel
+        objectName: "navPanel"
+        visible: bar.visible && bar.panelHere
+        x: 20; y: 62
+        width: bar.width - 40
+        beside: true
+        home: bar.home
+        onSettingsRequested: bar.picked("here")
+    }
+    Rectangle { visible: panel.visible; x: 20; y: panel.y + panel.height + 18; width: bar.width - 40; height: 1; color: Theme.border }
+
     GridLayout {
         x: bar.low ? 0 : 10
-        y: bar.low ? 1 : 62
+        y: bar.low ? 1 : panel.visible ? panel.y + panel.height + 32 : 62
         width: bar.low ? parent.width : parent.width - 20
         columns: bar.low ? bar.pages.length : 1
         columnSpacing: 0
@@ -111,7 +128,8 @@ Rectangle {
     AbstractButton {
         id: foot
         objectName: "navState"
-        visible: !bar.low
+        // (Over the pages it says so itself.)
+        visible: !bar.low && (!bar.panelHere || bar.viewers > 0)
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 10 }
         implicitHeight: 44
         hoverEnabled: true

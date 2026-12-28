@@ -13,11 +13,11 @@ QtObject {
     readonly property var fpsPresets: StreamOptions.fpsFor(refreshHz)
 
     property string hostName: ""
-    // "WxH"
+    // "WxH", "native": the remote screen's own size, or "screen": this one's
     property string resolution: StreamOptions.defaultResolution
     property int fps: 60
-    // kbps
-    property int bitrate: 20000
+    // kbps, or a kind of "Auto" (StreamOptions.autoBitrates)
+    property int bitrate: 0
     // "auto" | "h264" | "h265" | "av1", and "420" | "444" (StreamOptions)
     property string codec: "auto"
     property string chroma: "420"
@@ -31,11 +31,14 @@ QtObject {
     // The size the session started with: what the quality presets call the
     // full size (StreamOptions.qualitySettings).
     property string fullResolution: StreamOptions.defaultResolution
+    // The size of the picture shown ("WxH"), what "native" comes to.
+    property string shownResolution: ""
     // "auto" | "smooth" | "sharp" | "custom"
-    readonly property string quality: StreamOptions.presetOf(resolution, fps, bitrate, fullResolution, fpsPresets, refreshHz)
+    readonly property string quality: StreamOptions.presetOf(resolution, fps, bitrate, fullResolution, fpsPresets, refreshHz, shownResolution)
 
     signal changed(string res, int fps, string codec, int bitrate, int queueLimit, bool disableCuda, string renderBackend, string inputProtocol)
 
+    function sizeKnown(res) { return StreamOptions.named(res) ? res : StreamOptions.resolutions[StreamOptions.resolutionIndex(res)].value; }
     function normalizeRenderBackend(renderBackend, disableCuda) {
         var value = String(renderBackend || "").toLowerCase().replace(/[- ]/g, "_");
         if (value === "software" || value === "cpu" || value === "ffmpeg" || value === "qvideosink") return "software";
@@ -47,7 +50,7 @@ QtObject {
     // What the session starts with: nothing is said back.
     function initialize(res, sessionFps, sessionCodec, sessionBitrate, queueLimit, host, disableCuda, protocol, backend) {
         hostName = host;
-        resolution = StreamOptions.resolutions[StreamOptions.resolutionIndex(res)].value;
+        resolution = sizeKnown(res);
         fullResolution = resolution;
         if (fpsPresets.indexOf(sessionFps) !== -1) fps = sessionFps;
         else fps = fpsPresets.indexOf(60) !== -1 ? 60 : fpsPresets[0];
@@ -69,9 +72,9 @@ QtObject {
     }
 
     function applyQuality(preset) {
-        var s = StreamOptions.qualitySettings(preset, fullResolution, fpsPresets, refreshHz);
+        var s = StreamOptions.qualitySettings(preset, fullResolution, fpsPresets, refreshHz, shownResolution);
         if (fpsPresets.indexOf(s.fps) === -1) return;
-        resolution = StreamOptions.resolutions[StreamOptions.resolutionIndex(s.resolution)].value;
+        resolution = sizeKnown(s.resolution);
         fps = s.fps;
         bitrate = StreamOptions.nearestBitrate(s.bitrate);
         apply();

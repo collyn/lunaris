@@ -119,7 +119,8 @@ impl LockedPointer {
     }
 }
 
-static POINTER: Mutex<LockedPointer> = Mutex::new(LockedPointer::new());
+static POINTER: crate::per_session::PerSession<Mutex<LockedPointer>> =
+    crate::per_session::PerSession::new(|| Mutex::new(LockedPointer::new()));
 
 fn now_ms() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
