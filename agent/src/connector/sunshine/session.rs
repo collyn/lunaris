@@ -643,7 +643,7 @@ pub(super) async fn connect(target: &Target, viewer: &Viewer, no_input: bool) ->
                 // Without input nothing can be said to the host's pointer.
                 own_pointer: own_pointer && !no_input,
                 control_alive: true,
-                foreign_datagrams: 0,
+                foreign: Foreign::default(),
                 audio_dropped_unsent: 0,
             };
             tokio::spawn(run.run(event_tx, command_rx));
@@ -717,6 +717,49 @@ impl Origin {
         }
         !self.host_seen && *self.other.get_or_insert(address) == address
     }
+}
+
+/// What came to the video and audio sockets from somebody else than the host
+/// (`Origin`): how much, and from where, so that a host whose picture is
+/// taken for a stranger's can be told from one that sends none.
+#[derive(Debug, Default)]
+pub(super) struct Foreign {
+    /// (socket, sender, how many), the first few senders.
+    senders: Vec<(&'static str, SocketAddr, u64)>,
+    total: u64,
+}
+
+impl Foreign {
+    /// Anybody can send to these ports: not every sender is worth a line.
+    const SENDERS_KEPT: usize = 4;
+
+    pub(super) fn note(&mut self, socket: &'static str, from: SocketAddr) {
+        self.total += 1;
+        if let Some(known) = self.senders.iter_mut().find(|(s, f, _)| *s == socket && *f == from) {
+            known.2 += 1;
+        } else if self.senders.len() < Self::SENDERS_KEPT {
+            self.senders.push((socket, from, 1));
+        }
+    }
+}
+
+impl std::fmt::Display for Foreign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} datagrams from elsewhere", self.total)?;
+        for (i, (socket, from, count)) in self.senders.iter().enumerate() {
+            write!(f, "{}{count} from {from} to the {socket} socket", if i == 0 { " (" } else { ", " })?;
+        }
+        if self.senders.is_empty() { Ok(()) } else { f.write_str(")") }
+    }
+}
+
+/// Why there is no picture after `FIRST_FRAME_TIMEOUT`. A firewall is named
+/// only when nothing at all came that might have been the picture.
+pub(super) fn no_picture_text(foreign: &Foreign, video_port: u16) -> String {
+    if foreign.total > 0 {
+        return "The other computer's picture did not come the way it was expected. Try to connect again.".to_string();
+    }
+    format!("No picture arrived from the other computer. Try to connect again. If it happens every time, a firewall may be blocking UDP port {video_port}.")
 }
 
 /// Connection.c LiStartConnection from "Resolving host name" to "Starting
@@ -875,7 +918,7 @@ struct Run {
     /// The control stream has not ended (what is sent may still arrive).
     control_alive: bool,
     /// Datagrams on the video and audio ports that did not come from the host.
-    foreign_datagrams: u64,
+    foreign: Foreign,
     /// Sound the agent had no room for.
     audio_dropped_unsent: u64,
 }
@@ -940,7 +983,7 @@ impl Run {
         // it is done.
         let _ = events.send_timeout(Event::Closed { reason: reason.clone() }, EVENT_PATIENCE).await;
         self.restore_pointer();
-        let Run { host, streams, mut host_session, foreign_datagrams, audio_dropped_unsent, .. } = self;
+        let Run { host, streams, mut host_session, foreign, audio_dropped_unsent, .. } = self;
         let Streams { control, video, audio, _video_pings, _audio_pings, .. } = streams;
         // Connection.c LiStopConnection: the control stream says goodbye
         // (stopControlStream), then the application is ended if it is ours.
@@ -948,7 +991,7 @@ impl Run {
         drop((_video_pings, _audio_pings));
         host_session.finish().await;
         log::info!(
-            "sunshine: {host}: session ended ({reason}); video {:?}; audio {:?}; control {:?}; {foreign_datagrams} datagrams from elsewhere dropped; {audio_dropped_unsent} sound packets not passed on",
+            "sunshine: {host}: session ended ({reason}); video {:?}; audio {:?}; control {:?}; {foreign} dropped; {audio_dropped_unsent} sound packets not passed on",
             video.stats(),
             audio.stats(),
             control_stats
@@ -1072,8 +1115,8 @@ impl Run {
                         let n = match received {
                             Ok((n, from)) if streams.video_from.takes(&from) => n,
                             // Not the host's: anybody can send to this port.
-                            Ok(_) => {
-                                self.foreign_datagrams += 1;
+                            Ok((_, from)) => {
+                                self.foreign.note("video", from);
                                 0
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -1127,8 +1170,8 @@ impl Run {
                 received = streams.audio_socket.recv_from(&mut audio_buf) => {
                     let n = match received {
                         Ok((n, from)) if streams.audio_from.takes(&from) => n,
-                        Ok(_) => {
-                            self.foreign_datagrams += 1;
+                        Ok((_, from)) => {
+                            self.foreign.note("audio", from);
                             continue;
                         }
                         Err(e) if harmless(&e) => continue,
@@ -1248,10 +1291,7 @@ impl Run {
                     if !saw_frame {
                         match first_video_data {
                             None if started.elapsed() >= FIRST_FRAME_TIMEOUT => {
-                                return format!(
-                                    "No picture arrived from the other computer. A firewall may be blocking UDP port {}.",
-                                    streams.video_port
-                                );
+                                return no_picture_text(&self.foreign, streams.video_port);
                             }
                             Some(at) if at.elapsed() >= FIRST_FRAME_TIMEOUT => {
                                 return "The other computer's picture arrives incomplete. The network is losing too much of it.".to_string();

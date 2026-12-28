@@ -23,10 +23,17 @@ user (enabled and started on install, restarted on upgrade), with settings in
 `/etc/lunaris/server.env` and data in `/var/lib/lunaris`. `apt remove` keeps
 both; `apt purge` deletes them.
 
-**Windows** (installer): run `lunaris-server-installer-windows.exe`. It
+**Windows** (installer): run `lunaris-agent-installer-windows.exe` and choose
+"Set up a Lunaris server of your own" (with or without the app and the agent
+on the same computer; the agent then joins this server by itself), or
+`lunaris-server-installer-windows.exe`, the server alone. It
 registers the `LunarisServer` service and a firewall rule, keeps data in
 `%ProgramData%\Lunaris\Server` (administrators only), and its last page opens
-the web console and shows the setup code.
+the web console to create the administrator. The setup code goes along in the
+address (`http://localhost:8090/#setup-<code>`: the part after the `#` is not
+sent, and the page removes it), so nobody has to copy it. Closed that page?
+Run the installer again, or type the code from
+`%ProgramData%\Lunaris\Server\setup_code.txt`.
 
 **Linux** (static binary, any distro, x86_64 or ARM64):
 

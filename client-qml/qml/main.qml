@@ -511,11 +511,30 @@ ApplicationWindow {
 
     // ---- The app's home: the sign-in, then the account's computers ----
     // Shown whenever no stream is, at the end of this file's views:
-    // IdHome (this computer's ID, and another's), or, for a server's
-    // computers, SignInView and HomeView. `homeBridge` holds their state.
+    // a menu (NavBar) and its pages: "connect" (IdHome: this computer's ID,
+    // another's, and the computers), "sign-in" (SignInView, to a server),
+    // "here" (ThisComputer: this computer's agent) and "settings"
+    // (AppSettings). `homeBridge` holds their state.
     property bool homeSignedIn: false
-    // The server's side is shown: chosen, or someone is signed in to one.
-    property bool homeServer: false
+    property string homePage: "connect"
+    // The first start: nothing beside its question.
+    property bool homeWelcome: false
+    property bool homeSharing: false
+    property bool homeOnline: false
+    property int homeViewers: 0
+    readonly property string navShape: width >= 860 ? "wide" : width >= 560 ? "icons" : "bottom"
+    readonly property bool navShown: homeShown && !homeWelcome
+    // The pages that say what went wrong with a link or a stream.
+    function showNoticePage() { if (homePage !== "sign-in") homePage = "connect"; }
+    function showPage(page) { homePage = page; focusHome(); }
+    // The app's own settings (AppSettings.qml); what other versions kept in
+    // the same file stays there.
+    property var appSettings: ({})
+    function useAppSettings(kept) {
+        appSettings = kept;
+        Theme.mode = kept.look === "light" || kept.look === "dark" ? kept.look : "system";
+        I18n.lang = I18n.languageFor(kept.language || "system", Qt.locale().uiLanguages);
+    }
     // The stream shown was opened by an ID: no chat, no files.
     property bool byId: false
     readonly property bool filesAllowed: ViewPrefs.fileTransfer && !byId
@@ -525,18 +544,24 @@ ApplicationWindow {
     // The computers are kept up to date only while they are looked at.
     readonly property bool homeActive: homeReady && homeShown && window.visible && !homeFiles.visible
     onHomeActiveChanged: homeBridge.setActive(homeActive)
-    onHomeSignedInChanged: { if (homeSignedIn) homeServer = true; focusHome(); }
-    onHomeServerChanged: focusHome()
+    onHomeSignedInChanged: focusHome()
     function readHome() {
         var state = {};
         try { state = JSON.parse(homeBridge.state()) || {}; } catch (e) { state = {}; }
         window.homeSignedIn = state.signedIn === true;
+        // Signed in: its computers are with the others.
+        if (window.homeSignedIn && window.homePage === "sign-in") window.showPage("connect");
+        var here = (state.id || {}).here || {};
+        window.homeWelcome = (state.id || {}).welcome === true;
+        window.homeSharing = here.agent === "here" && here.enabled === true;
+        window.homeOnline = here.online === true;
+        window.homeViewers = ((state.machine || {}).people || []).length;
     }
     function focusHome() {
         if (!window.homeShown || homeFiles.visible) return;
-        if (!window.homeServer) idHome.focusFirst();
-        else if (window.homeSignedIn) homeView.forceActiveFocus();
-        else signInView.focusFirst();
+        if (window.homePage === "connect") idHome.focusFirst();
+        else if (window.homePage === "sign-in") signInView.focusFirst();
+        else navBar.forceActiveFocus();
     }
     // The stream is over (ended here, failed, or closed by the other side).
     // A window opened for that one stream goes with it, as before; otherwise
@@ -544,9 +569,16 @@ ApplicationWindow {
     // Ends the app (a property so that an off screen test can see it asked
     // for without ending the test run).
     property var quitApp: function() { Qt.quit(); }
+    /// A session's window is called by its computer: several can be open.
+    function nameWindow() {
+        const name = homeBridge.sessionName();
+        if (name !== "" && !window.appWindow) window.title = name;
+    }
     function leaveStream(message) {
         bridge.stopStream();
         if (!homeBridge.staysOpen()) {
+            // A computer's own window: the home says why it closed.
+            homeBridge.sessionEnded(message);
             window.exitRequested = true;
             window.quitApp();
             return;
@@ -556,6 +588,7 @@ ApplicationWindow {
         if (window.visibility === Window.FullScreen) window.visibility = Window.Windowed;
         window.title = "Lunaris";
         homeBridge.showError(message);
+        if (message) window.showNoticePage();
         window.homeReady = true;
         window.focusHome();
     }
@@ -800,6 +833,10 @@ ApplicationWindow {
             window.raise();
             window.requestActivate();
 
+            // The tray's "Manage…" asks for a page.
+            var page = homeBridge.takePage();
+            if (page !== "") window.showPage(page);
+
             // A link to a server the user is not signed in to asks first.
             if (linkDialog.openIfPending()) return;
 
@@ -810,6 +847,7 @@ ApplicationWindow {
                 window.appWindow = bridge.appWindowMode();
                 window.byId = bridge.sessionById();
                 window.isStreamMode = true;
+                window.nameWindow();
                 // Opened for a game gone full screen (openFullRemote).
                 if (!window.appWindow && bridge.startsFullScreen()) window.visibility = Window.FullScreen;
                 bridge.setVideoSink(videoOutput.videoSink);
@@ -822,10 +860,13 @@ ApplicationWindow {
         // A link's one-time ticket was refused (or the server not reached).
         onLinkFailed: (message) => {
             console.log("Link could not be used: " + message);
+            // Of the session in another window: the computer's name first.
+            const parts = message.split("\u001f");
+            if (parts.length > 1) message = parts[0] + ": " + I18n.t(parts[1]);
             window.show();
             window.raise();
             if (window.isStreamMode) window.showToast(I18n.t(message));
-            else homeBridge.showError(message);
+            else { homeBridge.showError(message); window.showNoticePage(); }
         }
 
         onShareStatus: (message) => {
@@ -1826,35 +1867,64 @@ ApplicationWindow {
     }
     }
 
-    // Without a stream: the app's home. Signed in, the account's computers,
-    // each opened with a click; otherwise the sign-in. What went wrong with
-    // a link or a stream is said there (HomeBridge.showError).
-    IdHome {
-        id: idHome
-        objectName: "idHome"
-        anchors.fill: parent
-        visible: window.homeShown && !window.homeServer
-        home: homeBridge
-        canGoBack: window.homeSignedIn
-        onServerRequested: window.homeServer = true
+    // Without a stream: the app's home, its menu beside (or under) the page
+    // chosen. What went wrong with a link or a stream is said on the page
+    // (HomeBridge.showError).
+    NavBar {
+        id: navBar
+        objectName: "navBar"
+        visible: window.navShown
+        shape: window.navShape
+        x: 0
+        y: low ? parent.height - height : 0
+        width: low ? parent.width : implicitWidth
+        height: low ? implicitHeight : parent.height
+        page: window.homePage === "sign-in" ? "connect" : window.homePage
+        sharing: window.homeSharing
+        online: window.homeOnline
+        viewers: window.homeViewers
+        onPicked: (page) => window.showPage(page)
     }
-    HomeView {
-        id: homeView
-        objectName: "homeView"
-        anchors.fill: parent
-        visible: window.homeShown && window.homeServer && window.homeSignedIn
-        onIdRequested: window.homeServer = false
-        home: homeBridge
-        // The bridge made that computer the one whose files are opened.
-        onFilesOpened: homeFiles.openCurrent()
-    }
-    SignInView {
-        id: signInView
-        objectName: "signInView"
-        anchors.fill: parent
-        visible: window.homeShown && window.homeServer && !window.homeSignedIn
-        onBackRequested: window.homeServer = false
-        home: homeBridge
+    Item {
+        id: homePages
+        visible: window.homeShown
+        x: window.navShown && !navBar.low ? navBar.width : 0
+        y: 0
+        width: parent.width - x
+        height: parent.height - (window.navShown && navBar.low ? navBar.height : 0)
+        IdHome {
+            id: idHome
+            objectName: "idHome"
+            anchors.fill: parent
+            visible: window.homeShown && (window.homePage === "connect" || window.homeWelcome)
+            home: homeBridge
+            onServerRequested: window.showPage("sign-in")
+            onSettingsRequested: window.showPage("here")
+            // The bridge made that computer the one whose files are opened.
+            onFilesOpened: homeFiles.openCurrent()
+        }
+        SignInView {
+            id: signInView
+            objectName: "signInView"
+            anchors.fill: parent
+            visible: window.homeShown && !window.homeWelcome && window.homePage === "sign-in"
+            home: homeBridge
+            onBackRequested: window.showPage("connect")
+        }
+        ThisComputer {
+            id: thisComputer
+            objectName: "thisComputer"
+            anchors.fill: parent
+            visible: window.homeShown && !window.homeWelcome && window.homePage === "here"
+            home: homeBridge
+        }
+        AppSettings {
+            objectName: "appSettings"
+            anchors.fill: parent
+            visible: window.homeShown && !window.homeWelcome && window.homePage === "settings"
+            kept: window.appSettings
+            onChangedTo: (kept) => { window.useAppSettings(kept); bridge.saveStore("app_settings", JSON.stringify(kept)); }
+        }
     }
     // The files of a computer opened from its card, without a stream (the
     // stream's own file manager lives in the stream view, hidden here).
@@ -2435,6 +2505,9 @@ ApplicationWindow {
 
     Component.onCompleted: {
         ViewPrefs.fromJson(bridge.loadStore("view_prefs"));
+        var kept = {};
+        try { kept = JSON.parse(bridge.loadStore("app_settings")) || {}; } catch (e) { kept = {}; }
+        window.useAppSettings(kept);
         bridge.setAudio(ViewPrefs.audioEnabled, ViewPrefs.volume);
         bridge.setRecordMicrophone(ViewPrefs.recordMicrophone);
         bridge.setHostMute(ViewPrefs.hostMute);
@@ -2451,7 +2524,9 @@ ApplicationWindow {
 
         if (bridge.hasConnectionArgs()) {
             window.appWindow = bridge.appWindowMode();
+            window.byId = bridge.sessionById();
             window.isStreamMode = true;
+            window.nameWindow();
             // Opened for a game gone full screen (openFullRemote).
             if (!window.appWindow && bridge.startsFullScreen()) window.visibility = Window.FullScreen;
             bridge.setVideoSink(videoOutput.videoSink);
@@ -2462,6 +2537,8 @@ ApplicationWindow {
             window.isStreamMode = false;
             window.readHome();
             window.homeReady = true;
+            var page = homeBridge.takePage();
+            if (page !== "") window.homePage = page;
             window.focusHome();
             linkDialog.openIfPending();
         }

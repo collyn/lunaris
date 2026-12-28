@@ -204,13 +204,15 @@ pub(crate) async fn takes_guests(db: &SqlitePool, host_id: &str) -> bool {
 pub fn start_sweeper(state: Arc<SignalingState>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
-        let mut purged_at = std::time::Instant::now() - Duration::from_secs(3600);
+        // None: not yet. (Not "an hour ago": on Windows the clock starts with
+        // the computer, and there is no such moment in its first hour.)
+        let mut purged_at: Option<std::time::Instant> = None;
         loop {
             tick.tick().await;
             // Invites ended a week ago go, with their guests (the access log
             // keeps what happened).
-            if purged_at.elapsed() >= Duration::from_secs(3600) {
-                purged_at = std::time::Instant::now();
+            if purged_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600)) {
+                purged_at = Some(std::time::Instant::now());
                 let cutoff = now_secs() - PURGE_AFTER_SECS;
                 let _ = sqlx::query("DELETE FROM invite_guests WHERE invite_id IN (SELECT id FROM invites WHERE expires_at < ?)")
                     .bind(cutoff)

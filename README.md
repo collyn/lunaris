@@ -26,8 +26,8 @@ your accounts. Get the server for its system from the
 table at the top has Windows, Ubuntu/Debian, other Linux and macOS, and the
 commands to paste.
 
-At the end you need the **setup code**. The Windows installer shows it; on
-Linux, `sudo cat /var/lib/lunaris/setup_code.txt` prints it.
+On Windows, run the Lunaris installer and choose **Set up a Lunaris server of
+your own**. Its last page opens the page where you make your account.
 
 ### 2. Create your account
 
@@ -35,8 +35,11 @@ On the server, open **http://localhost:8090** in a browser. From another
 computer at home, use the server's address instead, for example
 `http://192.168.1.20:8090`.
 
-Type the setup code, then choose your name and password. That's your
-administrator account.
+Choose your name and password. That's your administrator account.
+
+The page asks for a **setup code** when the Windows installer did not open
+it, so that nobody else on your network can be first. On Linux,
+`sudo cat /var/lib/lunaris/setup_code.txt` prints it.
 
 ### 3. Add your computers
 

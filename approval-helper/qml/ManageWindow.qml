@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 
-// The window of the Lunaris agent (the tray's "Manage Lunaris Agent", the
+// The window of the Lunaris agent (the tray's "This computer…", the
 // "Lunaris Agent" entry of the applications menu): whether the agent runs,
 // its server (connect by signing in or with a join code, leave it), and its
 // start with the computer. The look of the web page (Theme.qml: the same
@@ -93,7 +93,7 @@ Window {
         "Check for updates": "Kiểm tra cập nhật",
         "Checking…": "Đang kiểm tra…",
         "Lunaris Agent %1 is available": "Đã có Lunaris Agent %1",
-        "Open \"Manage Lunaris Agent\" from this icon to update.": "Mở \"Quản lý Lunaris Agent\" từ biểu tượng này để cập nhật.",
+        "Open \"This computer…\" from this icon to update.": "Mở \"Máy này…\" từ biểu tượng này để cập nhật.",
         "Remote by ID": "Remote bằng ID",
         "Let someone control this computer with its ID and password, from the Lunaris app or lunadesk.net.": "Cho người khác điều khiển máy này bằng ID và mật khẩu, từ app Lunaris hoặc lunadesk.net.",
         "Anyone with the password": "Bất kỳ ai có mật khẩu",
@@ -178,7 +178,7 @@ Window {
             // Told once at the tray; the window says it while it is open.
             if (!visible)
                 agentBridge.notify(t("Lunaris Agent %1 is available").replace("%1", update.latest),
-                                   t("Open \"Manage Lunaris Agent\" from this icon to update."), 8000);
+                                   t("Open \"This computer…\" from this icon to update."), 8000);
         }
         if (updateState === "done") {
             // The new program is in place: this helper starts again as it.

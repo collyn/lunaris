@@ -1,5 +1,5 @@
 //! Starting the Lunaris app (the viewer: sign-in and the computers of a
-//! server, the window of each) from the tray's "Computers…". Started
+//! server, the window of each) from the tray's "Open Lunaris" and "Manage…". Started
 //! without arguments it shows its home window; when it runs already, the
 //! copy started here only tells the running one to come forward
 //! (client-qml/src/single_instance.rs).
@@ -89,13 +89,24 @@ pub fn find() -> Option<App> {
     pick(candidates(Os::current()?, &exe), |path, folder| if folder { path.is_dir() } else { path.is_file() })
 }
 
-/// The command that starts `app` without a link.
-pub fn command(app: &App) -> std::process::Command {
+/// The page of the app that manages this computer's agent
+/// (client-qml/src/lib.rs `PAGE_LINK`).
+const THIS_COMPUTER: &str = "lunaris://this-computer";
+
+/// The command that starts `app`, at `page` when there is one.
+pub fn command(app: &App, page: Option<&str>) -> std::process::Command {
     match app {
-        App::Program(path) => std::process::Command::new(path),
+        App::Program(path) => {
+            let mut program = std::process::Command::new(path);
+            program.args(page);
+            program
+        }
         App::Bundle(path) => {
             let mut open = std::process::Command::new("/usr/bin/open");
-            open.arg(path);
+            if page.is_some() {
+                open.arg("-a");
+            }
+            open.arg(path).args(page);
             open
         }
     }
@@ -104,11 +115,20 @@ pub fn command(app: &App) -> std::process::Command {
 /// Starts the app (its home window; one that runs comes forward). False
 /// when there is none or it could not be started.
 pub fn open() -> bool {
+    open_at(None)
+}
+
+/// The same, at the page that manages this computer's agent.
+pub fn open_this_computer() -> bool {
+    open_at(Some(THIS_COMPUTER))
+}
+
+fn open_at(page: Option<&str>) -> bool {
     let Some(app) = find() else {
         tracing::warn!("The Lunaris app is not installed beside this program");
         return false;
     };
-    let mut cmd = command(&app);
+    let mut cmd = command(&app, page);
     cmd.stdin(std::process::Stdio::null());
     match cmd.spawn() {
         Ok(mut child) => {
@@ -165,17 +185,21 @@ mod tests {
         assert_eq!(found[0], App::Bundle(bundle.clone()));
         // A bundle is looked for as a folder, and opened by Launch Services.
         let picked = pick(found, |p, folder| folder && p == bundle).unwrap();
-        let cmd = command(&picked);
+        let cmd = command(&picked, None);
         assert_eq!(cmd.get_program(), "/usr/bin/open");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [bundle.as_os_str()]);
+        let at_page = command(&picked, Some(THIS_COMPUTER));
+        assert_eq!(at_page.get_args().collect::<Vec<_>>(), ["-a".as_ref(), bundle.as_os_str(), THIS_COMPUTER.as_ref()]);
         // A build folder: no bundle, the program beside the helper.
         let built = candidates(Os::Macos, Path::new("/Users/a/lunaris/target/release/lunaris-approval-helper"));
         assert_eq!(built[0], App::Program("/Users/a/lunaris/target/release/lunaris-client".into()));
     }
 
     #[test]
-    fn a_program_is_started_without_arguments() {
-        let cmd = command(&App::Program("/usr/bin/lunaris-client".into()));
+    fn a_program_is_started_without_arguments_or_at_a_page() {
+        let app = App::Program("/usr/bin/lunaris-client".into());
+        assert_eq!(command(&app, Some(THIS_COMPUTER)).get_args().collect::<Vec<_>>(), [THIS_COMPUTER]);
+        let cmd = command(&app, None);
         assert_eq!(cmd.get_program(), "/usr/bin/lunaris-client");
         assert_eq!(cmd.get_args().count(), 0);
     }

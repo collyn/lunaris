@@ -22,3 +22,16 @@ export const stripSessionLinkParams = (pathname: string, search: string, hash: s
   const hs = hashLink ? h.toString() : hash.replace(/^#/, '');
   return pathname + (qs ? `?${qs}` : '') + (hs ? `#${hs}` : '');
 };
+
+/**
+ * The computer that the Lunaris app's "Open in the browser" asks for:
+ * `#open=<computer>` or `#open=<computer>/<source>`; null for none. It names
+ * one only: whoever is signed in here opens it, or signs in first.
+ */
+export const computerFromHash = (hash: string): { hostId: string; sourceId: string | null } | null => {
+  const wanted = new URLSearchParams(hash.replace(/^#/, '')).get('open') ?? '';
+  const slash = wanted.indexOf('/');
+  const hostId = slash < 0 ? wanted : wanted.slice(0, slash);
+  if (!hostId || wanted.length > 600) return null;
+  return { hostId, sourceId: slash < 0 ? null : wanted.slice(slash + 1) || null };
+};

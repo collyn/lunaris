@@ -147,7 +147,7 @@ Item {
         home.cancelSignIn();
     }
 
-    // Back to connecting by ID, which needs no server (IdHome.qml).
+    // Back to the computers and the IDs, which need no server (IdHome.qml).
     signal backRequested()
 
     // Puts the cursor where typing goes on (the app calls it when it shows
@@ -188,16 +188,6 @@ Item {
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
-
-    SecondaryButton {
-        objectName: "signInBack"
-        z: 1
-        x: 12
-        y: 12
-        visible: view.step === "idle"
-        text: I18n.t("Back")
-        onClicked: { view.cancel(); view.backRequested(); }
-    }
 
     Flickable {
         id: scroller
@@ -644,5 +634,17 @@ Item {
                 }
             }
         }
+    }
+
+    // Over the page, at its corner.
+    IconButton {
+        objectName: "signInBack"
+        x: 10; y: 10
+        implicitWidth: 36; implicitHeight: 36
+        rotation: 90
+        iconName: "chevronDown"
+        iconSize: 20
+        Accessible.name: I18n.t("Back")
+        onClicked: { view.cancel(); view.backRequested(); }
     }
 }

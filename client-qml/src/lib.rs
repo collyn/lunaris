@@ -25,8 +25,10 @@ pub mod protocol;
 pub mod secure_fs;
 pub mod server_cert;
 pub mod session_info;
+pub mod session_windows;
 pub mod share;
 pub mod stream_memory;
+pub mod this_computer;
 pub mod account;
 pub mod app_icon;
 pub mod connection_path;
@@ -76,10 +78,17 @@ fn handle_instance_message(msg: &str) {
     if msg == "FOCUS" {
         info!("Single-instance: Received FOCUS command");
         push_event(PendingDashboardEvent::DeepLinkReceived { url: String::new() });
+    } else if let Some(text) = msg.strip_prefix(session_windows::ENDED) {
+        session_windows::heard(text);
     } else if let Some(url) = msg.strip_prefix("CONNECT ") {
         // Same checks as a link on the command line; a bad line is
         // ignored (the listener must not panic).
         let url = url.trim();
+        if is_page_link(url) {
+            want_page("here");
+            // Empty url = focus; the window then takes the page.
+            return push_event(PendingDashboardEvent::DeepLinkReceived { url: String::new() });
+        }
         // A trusted server's ticket is traded in the background
         // (`Redeeming`): this thread stays free for the next message.
         let verdict = deeplink::judge(url, false);
@@ -91,8 +100,7 @@ fn handle_instance_message(msg: &str) {
         match verdict {
             deeplink::Verdict::Connect(args) => {
                 info!("Single-instance: link to {} (host {})", args.server_url, args.host_id);
-                *bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(args);
-                push_event(PendingDashboardEvent::DeepLinkReceived { url: "lunaris://connect".to_string() });
+                session_windows::start(args);
             }
             deeplink::Verdict::Redeeming => {
                 info!("Single-instance: link to a trusted server, trading its ticket");
@@ -141,6 +149,27 @@ fn link_opens_app(arg: &str) -> bool {
         })
 }
 
+/// A link of the app's own (the tray's "Manage…", the "Lunaris Agent" entry
+/// of the applications menu): the page of the home window it opens. It
+/// names no computer and starts nothing.
+const PAGE_LINK: &str = "lunaris://this-computer";
+
+fn is_page_link(arg: &str) -> bool {
+    arg.trim_end_matches('/') == PAGE_LINK
+}
+
+static PAGE_WANTED: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
+
+/// The home window is to show `page` ("here", "connect").
+pub(crate) fn want_page(page: &'static str) {
+    *PAGE_WANTED.lock().unwrap_or_else(|e| e.into_inner()) = page;
+}
+
+/// The page asked for since this was last asked, "" for none.
+pub(crate) fn take_page() -> &'static str {
+    std::mem::take(&mut *PAGE_WANTED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// What this copy of the app was started for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Started {
@@ -157,6 +186,7 @@ pub(crate) enum Started {
 /// session to start at once (`APP_ARGS`).
 fn started_for(args: &[String], has_session: bool) -> Started {
     match args.get(1) {
+        Some(first) if is_page_link(first) => Started::Home,
         Some(first) if first.starts_with("lunaris://") => {
             if link_opens_app(first) {
                 Started::OneSession
@@ -186,6 +216,10 @@ fn handle_single_instance() -> bool {
     if args.iter().any(|a| a == "--app-id" || a.starts_with("window:") || link_opens_app(a)) {
         return false;
     }
+    // A computer's own window (session_windows.rs).
+    if args.get(1).is_some_and(|a| a == session_windows::SESSION_ARG) {
+        return false;
+    }
     let message = single_instance_message(&args);
     let dir = app_settings_dir();
 
@@ -202,13 +236,26 @@ fn handle_single_instance() -> bool {
         }
     }
 
-    single_instance::listen(&dir, handle_instance_message);
+    // Started by a link with no home open: a window for that session only.
+    // The home, opened later, is the one others talk to.
+    if started_for(&args, false) != Started::Link {
+        single_instance::listen(&dir, handle_instance_message);
+    }
     false
 }
 
 fn parse_args() -> Option<AppArgs> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
+        return None;
+    }
+
+    if args[1] == session_windows::SESSION_ARG {
+        return session_windows::take_over();
+    }
+
+    if is_page_link(&args[1]) {
+        want_page("here");
         return None;
     }
 
@@ -811,6 +858,10 @@ mod tests {
         assert_eq!(started_for(&argv(&["--host-id", "h", "--server", "http://s"]), true), Started::OneSession);
         // A link, its session started at once or after a question.
         assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&ticket=t"]), true), Started::Link);
+        // The tray's "Manage…": a page of the home, not a computer.
+        assert_eq!(started_for(&argv(&["lunaris://this-computer"]), false), Started::Home);
+        assert_eq!(started_for(&argv(&["lunaris://this-computer/"]), false), Started::Home);
+        assert!(!is_page_link("lunaris://this-computer?server=http://x"));
         assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&ticket=t"]), false), Started::Link);
         assert_eq!(started_for(&argv(&["lunaris://connect?host_id=h&app_id=3&ticket=t"]), true), Started::OneSession);
     }

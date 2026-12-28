@@ -49,12 +49,12 @@ Var GatewayNote      ; what the finish page says about the server gateway
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
 
 !define MUI_FINISHPAGE_TITLE "Lunaris Server is running"
-!define MUI_FINISHPAGE_TEXT "The server runs as the $\"${APP}$\" Windows service and starts with Windows. Manage it from the web console: http://localhost:$Port (or http://<this computer>:$Port from another one).$\r$\n$\r$\nOn a new install, the web console asks for the one-time setup code in $DataDir\setup_code.txt (administrators only) and then for the first administrator's name and password.$\r$\n$\r$\nSettings: $DataDir\server.env (restart the service after editing).$GatewayNote"
+!define MUI_FINISHPAGE_TEXT "The server runs as the $\"${APP}$\" Windows service and starts with Windows. Manage it from the web console: http://localhost:$Port (or http://<this computer>:$Port from another one).$\r$\n$\r$\nOn a new install, first choose the administrator's name and password there.$\r$\n$\r$\nSettings: $DataDir\server.env (restart the service after editing).$GatewayNote"
 !define MUI_FINISHPAGE_LINK "Open the web console"
 !define MUI_FINISHPAGE_LINK_LOCATION "http://localhost:$Port/"
 !define MUI_FINISHPAGE_SHOWREADME ""
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "Show the setup code"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION ShowSetupCode
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create the administrator account now"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION OpenServerSetup
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -167,11 +167,38 @@ Function FinishShow
   ${EndIf}
 FunctionEnd
 
-; Notepad runs elevated from here, so it can open the administrators-only file.
-Function ShowSetupCode
-  ${If} $ShowCode == 1
-    Exec '"$WINDIR\notepad.exe" "$DataDir\setup_code.txt"'
+; The server's web page. A new server's opens with its one-time setup code
+; after the "#" (web/src/setup.ts), so that nobody has to copy it: only
+; administrators can read the file, as this installer does. Through
+; Explorer: in the person's own browser, not elevated.
+Function OpenServerSetup
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $0 "$DataDir\setup_code.txt" r
+  ${IfNot} ${Errors}
+    FileRead $0 $1
+    FileClose $0
+    ; Without the line's end.
+    ${Do}
+      StrCpy $2 $1 1 -1
+      ${If} $2 != "$\r"
+      ${AndIf} $2 != "$\n"
+      ${AndIf} $2 != " "
+        ${Break}
+      ${EndIf}
+      StrCpy $1 $1 -1
+    ${Loop}
   ${EndIf}
+  ${If} $1 != ""
+    StrCpy $1 "#setup-$1"
+  ${EndIf}
+  Exec '"$WINDIR\explorer.exe" "http://localhost:$Port/$1"'
+  Pop $2
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Section "Install"
@@ -247,6 +274,8 @@ Section "Install"
     FileClose $0
   ${EndIf}
   Call ReadPort
+  ; For the installer of the app, which runs this one (agent-installer.nsi).
+  WriteRegStr HKLM "Software\${APP}" "Port" "$Port"
 
   ; The service runs `lunaris-server.exe service` as LocalSystem (what
   ; `lunaris-server install` registers), starts with Windows and restarts

@@ -102,6 +102,11 @@ if [ "$1" = configure ]; then
                 systemctl restart lunaris-capture.service >/dev/null 2>&1 || true
             fi
             systemctl try-restart lunaris-agent-system.service >/dev/null 2>&1 || true
+            # Installed again after a removal: what was on starts again. (On an
+            # upgrade both run already, and starting them changes nothing.)
+            for u in lunaris-agent-system.service lunaris-agent-update.path; do
+                if systemctl -q is-enabled "$u" 2>/dev/null; then systemctl start "$u" >/dev/null 2>&1 || true; fi
+            done
         fi
         # Updates from the server's web page (agent/src/update_helper.rs):
         # on with a new install and once on an upgrade from before them;
@@ -117,8 +122,11 @@ EOF
     cat > "$root/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
+# Stopped, not disabled: dpkg takes an install after a removal for an upgrade
+# (it still knows the old version), and that keeps what is enabled. A purge
+# forgets it.
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now lunaris-capture.service lunaris-agent-system.service lunaris-agent-update.path >/dev/null 2>&1 || true
+    systemctl stop lunaris-capture.service lunaris-agent-system.service lunaris-agent-update.path >/dev/null 2>&1 || true
 fi
 EOF
     cat > "$root/DEBIAN/postrm" <<'EOF'
@@ -131,6 +139,9 @@ fi
 # too; the users' own configs (~/.config/lunaris-agent) stay.
 if [ "$1" = purge ]; then
     rm -rf /var/lib/lunaris-agent
+    rm -f /etc/systemd/system/*.wants/lunaris-capture.service \
+        /etc/systemd/system/*.wants/lunaris-agent-system.service \
+        /etc/systemd/system/*.wants/lunaris-agent-update.path
 fi
 EOF
     chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/prerm" "$root/DEBIAN/postrm"

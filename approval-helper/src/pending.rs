@@ -162,6 +162,22 @@ pub fn id_json() -> Option<String> {
     json
 }
 
+/// The ID others reach this computer by, digits only, for the tray's menu:
+/// None while connecting by ID is off or not known. (The password that may
+/// be in the state stays for [`id_json`].)
+pub fn id_here() -> Option<String> {
+    let id = ID.lock().unwrap_or_else(|e| e.into_inner());
+    id.as_ref().filter(|s| s.enabled && !s.id.is_empty() && s.id.bytes().all(|b| b.is_ascii_digit())).map(|s| s.id.clone())
+}
+
+/// The person here disconnects everyone the agent listed.
+pub fn disconnect_all() {
+    let ids: Vec<String> = PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().map(|v| v.id.clone()).collect();
+    for id in ids {
+        disconnect(&id);
+    }
+}
+
 /// The person here disconnects the session of connection `id` (only one
 /// the agent listed, of an agent that takes it).
 pub fn disconnect(id: &str) {

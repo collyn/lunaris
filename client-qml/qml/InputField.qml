@@ -28,6 +28,8 @@ Rectangle {
         selectedTextColor: Theme.textStrong
         font.pixelSize: field.fontSize
         clip: true
+        // Tab goes from one box to the next (a TextInput is left out otherwise).
+        activeFocusOnTab: true
         echoMode: field.password ? TextInput.Password : TextInput.Normal
         onAccepted: field.accepted()
         Accessible.name: field.placeholder

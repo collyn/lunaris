@@ -635,14 +635,9 @@ fn trusted_session(link: Link, list: &Path) -> Option<AppArgs> {
     }
 }
 
-/// `args` becomes the session to start (with its own `untrusted` flag, set
-/// under the same lock) and `DeepLinkReceived` starts it.
+/// Starts the session `args` (with its own `untrusted` flag).
 fn start_session(args: AppArgs) {
-    *bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(args);
-    bridge::PENDING_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(bridge::PendingDashboardEvent::DeepLinkReceived { url: "lunaris://connect".to_string() });
+    crate::session_windows::start(args);
 }
 
 /// A ticket was not accepted: logged (`why` holds neither ticket nor

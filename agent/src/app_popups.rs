@@ -192,7 +192,7 @@ fn rand_u16() -> u16 {
 
 /// A slot track's key frame requests (the viewer's PLI) to its dialog.
 async fn slot_rtcp(track: Arc<TrackLocalStaticRTP>, commands: SlotCommands) {
-    let mut last = Instant::now() - Duration::from_secs(10);
+    let mut last: Option<Instant> = None;
     loop {
         match track.poll().await {
             Some(TrackLocalEvent::OnRtcpPacket(packets)) => {
@@ -201,8 +201,8 @@ async fn slot_rtcp(track: Arc<TrackLocalStaticRTP>, commands: SlotCommands) {
                     any.is::<rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication>()
                         || any.is::<rtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest>()
                 });
-                if wants_key && last.elapsed() >= Duration::from_millis(500) {
-                    last = Instant::now();
+                if wants_key && last.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+                    last = Some(Instant::now());
                     if let Some(tx) = commands.lock().unwrap().as_ref() {
                         let _ = tx.try_send(PipelineCommand::RequestKeyframe);
                     }

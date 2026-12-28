@@ -7,6 +7,12 @@
     <file>StreamOptions.qml</file>
     <file>main.qml</file>
     <file>StreamSettings.qml</file>
+    <file>NavBar.qml</file>
+    <file>HomePage.qml</file>
+    <file>Card.qml</file>
+    <file>SettingLine.qml</file>
+    <file>AppSettings.qml</file>
+    <file>ThisComputer.qml</file>
     <file>SimpleSessionBar.qml</file>
     <file>ChatPanel.qml</file>
     <file>SessionSettings.qml</file>

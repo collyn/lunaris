@@ -487,6 +487,11 @@ pub trait Answerer: Send + Sync + 'static {
     fn viewers_attach(&self, _sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
         0
     }
+    /// Who is connected now, asked once (the helper's `viewers_attach`
+    /// stays as it is).
+    fn viewers_now(&self) -> Viewers {
+        Viewers::default()
+    }
     /// The helper of `viewers_attach`'s `token` went away.
     fn viewers_detach(&self, _token: u64) {}
     /// A helper covers screens from now on: the cover as it is now, then
@@ -795,16 +800,24 @@ where
 }
 
 /// The agent's two channels, each with the same security: the helper's (one
-/// helper at a time), and the app's, which only reads this computer's ID
-/// state and is open beside the helper's.
+/// helper at a time), and the app's, open beside the helper's: this
+/// computer's ID state, who is connected (and disconnecting one), starting
+/// the agent again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Door {
     Helper,
     App,
 }
 
-/// Agent side of the app's channel: answers [`id_ask_line`]s, nothing else,
-/// until the app goes away.
+/// The app's question who is connected now: one [`viewers_line`] comes back.
+const VIEWERS_ASK_LINE: &str = "@lunaris-viewers-ask";
+/// The app's question what the tray is told of the agent ([`info_line`]).
+const INFO_ASK_LINE: &str = "@lunaris-agent-info-ask";
+
+/// Agent side of the app's channel, until the app goes away: answers
+/// [`id_ask_line`]s, [`VIEWERS_ASK_LINE`]s and [`INFO_ASK_LINE`]s, and does what
+/// [`disconnect_line`] and [`RESTART_LINE`] ask (each answered with the
+/// line itself). Anything else ends the channel.
 async fn serve_app<R, W>(reader: R, mut writer: W, answerer: &dyn Answerer) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -812,27 +825,73 @@ where
 {
     let mut reader = BufReader::new(reader);
     while let Some(line) = read_line_capped(&mut reader, MAX_LINE).await? {
-        let Some(password) = parse_id_ask_line(&line) else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question about the ID"));
+        let mut restart = false;
+        let answer = if let Some(password) = parse_id_ask_line(&line) {
+            id_line(&answerer.id_state(password).unwrap_or_default())
+        } else if line.trim() == VIEWERS_ASK_LINE {
+            viewers_line(&answerer.viewers_now())
+        } else if line.trim() == INFO_ASK_LINE {
+            info_line(&answerer.info())
+        } else if let Some(id) = parse_disconnect_line(&line) {
+            info!("The app: the person here disconnects {}", id);
+            answerer.disconnect(&id);
+            line.trim().to_string()
+        } else if line.trim() == RESTART_LINE {
+            restart = true;
+            RESTART_LINE.to_string()
+        } else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a question of the app"));
         };
-        let state = answerer.id_state(password).unwrap_or_default();
-        writer.write_all(format!("{}\n", id_line(&state)).as_bytes()).await?;
+        writer.write_all(format!("{answer}\n").as_bytes()).await?;
         writer.flush().await?;
+        if restart {
+            info!("The app: the person here asked for a restart");
+            // The answer reaches the app first: this may not return.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            answerer.restart();
+        }
     }
     Ok(())
+}
+
+/// App side: one line to the agent, and its answer.
+async fn ask_line(line: &str) -> io::Result<String> {
+    let (r, mut w) = connect_door(Door::App).await?;
+    w.write_all(format!("{line}\n").as_bytes()).await?;
+    w.flush().await?;
+    tokio::time::timeout(Duration::from_secs(5), read_line_capped(&mut BufReader::new(r), MAX_LINE))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the agent did not answer"))??
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the agent does not answer this"))
+}
+
+/// App side: who is connected to this computer; an error when no agent
+/// runs, or one from before it answered this.
+pub async fn ask_viewers() -> io::Result<Viewers> {
+    parse_viewers_line(&ask_line(VIEWERS_ASK_LINE).await?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not the viewers"))
+}
+
+/// App side: what the agent says of itself (its server's web page, whether
+/// it joined one): on Windows its config is not this person's to read.
+pub async fn ask_info() -> io::Result<AgentInfo> {
+    parse_info_line(&ask_line(INFO_ASK_LINE).await?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not the agent's info"))
+}
+
+/// App side: ends the session of connection `id` ([`Viewer::id`]).
+pub async fn ask_disconnect(id: &str) -> io::Result<()> {
+    ask_line(&disconnect_line(id)).await.map(|_| ())
+}
+
+/// App side: the agent starts again.
+pub async fn ask_restart() -> io::Result<()> {
+    ask_line(RESTART_LINE).await.map(|_| ())
 }
 
 /// App side: this computer's ID state from the agent that runs here (the
 /// password only when `password`); an error when none runs, or one from
 /// before the app could ask.
 pub async fn ask_id(password: bool) -> io::Result<IdState> {
-    let (r, mut w) = connect_door(Door::App).await?;
-    w.write_all(format!("{}\n", id_ask_line(password)).as_bytes()).await?;
-    w.flush().await?;
-    let line = tokio::time::timeout(Duration::from_secs(5), read_line_capped(&mut BufReader::new(r), MAX_LINE))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the agent did not answer"))??;
-    line.and_then(|l| parse_id_line(&l)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not the ID state"))
+    parse_id_line(&ask_line(id_ask_line(password)).await?).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not the ID state"))
 }
 
 /// Agent side: offers the channels for the helper and the app in the
@@ -1988,7 +2047,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn the_app_reads_the_id_beside_the_helper_and_may_do_nothing_else() {
+        async fn the_app_asks_beside_the_helper_and_never_answers_for_the_person() {
             let base = tmp("app");
             let path = base.join("lunaris").join("app.sock");
             let questions = Arc::new(Questions::default());
@@ -2003,8 +2062,21 @@ mod tests {
                 open.push((lines, w));
             }
             assert!(!questions.attended(), "the app is not who answers");
-            // An answer, or a restart, is not the app's to give.
-            for line in [answer_line(1, true), RESTART_LINE.to_string()] {
+            let (mut lines, mut w) = open.pop().unwrap();
+            for (line, wants) in [
+                (VIEWERS_ASK_LINE.to_string(), VIEWERS_PREFIX),
+                (INFO_ASK_LINE.to_string(), INFO_PREFIX),
+                (disconnect_line("abc"), DISCONNECT_PREFIX),
+            ] {
+                w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+                let answer = lines.next_line().await.unwrap().unwrap();
+                assert!(answer.starts_with(wants), "{line}: {answer}");
+            }
+            assert!(!questions.attended(), "still not");
+            // An answer to a question is not the app's to give, nor is the
+            // chat.
+            open.push((lines, w));
+            for line in [answer_line(1, true), CHAT_READY_LINE.to_string()] {
                 let (mut lines, mut w) = open.pop().unwrap();
                 w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
                 assert!(lines.next_line().await.unwrap().is_none(), "closed");

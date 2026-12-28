@@ -59,4 +59,24 @@ QtObject {
     function idLetAnyone() { note(["idLetAnyone"]); }
     function idNewPassword() { note(["idNewPassword"]); }
     function openFiles(id) { note(["openFiles", id]); return true; }
+    // This computer's agent (ThisComputer.qml).
+    property string page: ""
+    function takePage() { var p = page; page = ""; return p; }
+    function putMachine(part) { var m = JSON.parse(JSON.stringify(st.machine || {})); for (var k in part) m[k] = part[k]; put({ machine: m }); }
+    function machineSeen(on) { seen = on; }
+    property bool seen: false
+    function machineLinkOpened() { note(["machineLinkOpened"]); var s = JSON.parse(JSON.stringify(st)); s.machine.link = ""; st = s; }
+    function machineJoin(code) { note(["machineJoin", code]); }
+    function machineSignIn(url, user, password, code) { note(["machineSignIn", url, user, password, code]); }
+    function machineLeave() { note(["machineLeave"]); }
+    function machineRestart() { note(["machineRestart"]); }
+    function machineAutostart(on) { note(["machineAutostart", on]); }
+    function machineDisconnect(id) { note(["machineDisconnect", id]); }
+    function machineCheckUpdate() { note(["machineCheckUpdate"]); }
+    function machineUpdate() { note(["machineUpdate"]); }
+    function machineId(action, value) { note(["machineId", action, value]); }
+    property string shownName: ""
+    function sessionName() { return shownName; }
+    function showWindow(id) { note(["showWindow", id]); return true; }
+    function sessionEnded(message) { note(["sessionEnded", message]); }
 }

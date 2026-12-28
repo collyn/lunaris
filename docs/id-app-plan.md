@@ -1,7 +1,8 @@
 # App kết nối bằng ID: kế hoạch
 
 Trạng thái: Huy duyệt ngày 2026-12-27. Bước 1 (gọi bằng ID từ app và từ web,
-không đăng nhập) đã viết và chạy thử trên máy dev, chưa phát hành.
+không đăng nhập) và giao diện chung (mục 5, bước 1b) đã viết và chạy thử
+trên máy dev, chưa phát hành.
 Mockup: https://claude.ai/artifact/Gx3eQwZxPa5nQ7SySRKesz
 
 ## 1. Mục tiêu
@@ -78,6 +79,31 @@ Mỗi bước dùng được ngay và phát hành riêng.
 
 Xong khi: hai máy khác mạng, không tài khoản, cài app rồi kết nối được trên
 Windows, Linux, macOS.
+
+### Bước 1b. Một giao diện chung
+
+Một cửa sổ với menu bên trái (cửa sổ hẹp: chỉ còn biểu tượng, rất hẹp: thanh
+dưới đáy):
+
+- **Kết nối**: luôn mở đầu tiên. Bên trái là ID và mật khẩu của máy này; bên
+  phải là ô nhập ID và ngay dưới đó một danh sách máy: các máy đã gọi bằng ID,
+  rồi các máy của server đã đăng nhập, kể cả loại khác (VNC, RustDesk, RDP,
+  Sunshine…, ghi rõ đi qua máy nào). Chưa đăng nhập thì có nút mở form.
+- **Máy này**: ai đang kết nối, ID và mật khẩu, ai được gọi, tham gia và rời
+  server, khởi động cùng máy, cập nhật, khởi động lại. App không tự ghi cấu
+  hình: mọi thay đổi do lệnh `lunaris-agent` làm (`own_command.rs`), nên trên
+  Windows sẽ hỏi quyền quản trị.
+- **Cài đặt**: ngôn ngữ (mặc định theo máy), sáng tối, hình ảnh lúc bắt đầu.
+
+Biểu tượng khay vẫn còn; "Máy này…" mở app tại **Máy này** bằng
+link `lunaris://this-computer`. Cửa sổ quản lý cũ của khay chỉ hiện khi máy
+không cài app.
+
+Mỗi máy được mở trong một cửa sổ riêng mang tên máy đó
+(`session_windows.rs`): một tiến trình `lunaris-client --session`, nhận phiên
+và mật khẩu qua stdin. Màn hình chính vẫn dùng được để mở thêm máy; máy đang
+mở có nút **Hiện cửa sổ**. Phiên lỗi thì màn hình chính báo kèm tên máy. Đóng
+màn hình chính không ngắt các phiên đang mở.
 
 ### Bước 2. Relay
 

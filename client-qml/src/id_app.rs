@@ -7,7 +7,9 @@
 //!     "here": { "agent": "asking|none|here", "busy": bool, "error": "",
 //!               "enabled": bool, "online": bool, "id": "482 913 067 251",
 //!               "password": "k7m4 …", "chosen": bool, "guests": bool,
-//!               "accounts": number },
+//!               "accounts": number, "anyAccount": bool,
+//!               "accountList": [""], "clipboard": bool,
+//!               "blocked": [ { "id": "", "shown": "" } ] },
 //!     "recent": [ { "id": "730158492616", "shown": "730 158 492 616",
 //!                   "name": "", "lastUsed": seconds, "remembered": bool } ],
 //!     "askAgain": "<ID whose password was wrong>" | "" }
@@ -115,6 +117,8 @@ struct State {
     error: String,
     ask_again: String,
     typed: Option<Typed>,
+    /// When the file was written, as last read.
+    read_at: Option<std::time::SystemTime>,
     version: u64,
 }
 
@@ -137,6 +141,10 @@ impl State {
                 "chosen": here.chosen,
                 "guests": here.guests,
                 "accounts": if here.any_account { 1 } else { here.accounts.len() },
+                "anyAccount": here.any_account,
+                "accountList": here.accounts,
+                "blocked": here.blocked.iter().map(|b| json!({ "id": b, "shown": id::display(b) })).collect::<Vec<_>>(),
+                "clipboard": here.clipboard,
             },
             "recent": recent.iter().map(|c| json!({
                 "id": c.id,
@@ -211,6 +219,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 /// A change of what is kept: written, and shown.
 fn change<R>(f: impl FnOnce(&mut State) -> R) -> R {
     with(|s| {
+        // The windows of the sessions write it too.
+        if path().is_file() {
+            s.saved = load();
+        }
         let result = f(s);
         save(&s.saved);
         s.touch();
@@ -237,7 +249,23 @@ pub fn tick() {
         }
         *at = Some(Instant::now());
     }
+    // What a session's window wrote meanwhile (used now, password kept).
+    let written = std::fs::metadata(path()).and_then(|m| m.modified()).ok();
+    with(|s| {
+        if s.read_at != written {
+            s.read_at = written;
+            if written.is_some() {
+                s.saved = load();
+            }
+            s.touch();
+        }
+    });
     crate::home_bridge::spawn(async { ask_here().await });
+}
+
+/// The agent's settings were changed elsewhere in the app: asked at once.
+pub fn look_again() {
+    *ASKED_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 async fn ask_here() {
@@ -351,7 +379,7 @@ pub fn asked_again() {
 }
 
 fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
-    AppArgs {
+    let mut args = AppArgs {
         host_id: id.to_string(),
         server_url: SERVER.to_string(),
         token: password.to_string(),
@@ -371,10 +399,12 @@ fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
         source_id: None,
         untrusted: false,
         link_stream: None,
-    }
+    };
+    crate::stream_memory::apply_defaults(&mut args);
+    args
 }
 
-/// Opens the computer `typed_id` in this window. `password` "" uses the one
+/// Opens the computer `typed_id` in a window of its own. `password` "" uses the one
 /// remembered; when that is gone too, the window asks for it. The error is
 /// a sentence for the person.
 pub fn connect(typed_id: &str, password: &str, remember: bool) -> Result<(), &'static str> {
@@ -398,7 +428,10 @@ pub fn connect(typed_id: &str, password: &str, remember: bool) -> Result<(), &'s
             Some(password)
         };
         match password {
-            Some(password) => crate::hosts::start_stream(session_args(&id, &name, &password)),
+            Some(password) => {
+                crate::session_windows::start(session_args(&id, &name, &password));
+                crate::home_bridge::opening("");
+            }
             None => {
                 crate::home_bridge::opening("");
                 password_is_wrong(&id);
@@ -406,6 +439,32 @@ pub fn connect(typed_id: &str, password: &str, remember: bool) -> Result<(), &'s
         }
     });
     Ok(())
+}
+
+/// The password typed for `id` is to be kept once it proves right.
+pub fn typed_to_remember(id: &str) -> bool {
+    with(|s| s.typed.as_ref().is_some_and(|t| t.id == id && t.remember))
+}
+
+/// The same, told to the session's window.
+pub fn remember_typed(id: &str, password: &str) {
+    with(|s| s.typed = Some(Typed { id: id.into(), password: password.into(), remember: true }));
+}
+
+/// The ID whose password this session found wrong, "" for none.
+pub fn asks_again() -> String {
+    with(|s| s.ask_again.clone())
+}
+
+/// The home asks for the password of `id` again; false for no ID.
+pub fn ask_again(id: &str) -> bool {
+    let Some(id) = id::parse(id) else { return false };
+    with(|s| {
+        s.typed = None;
+        s.ask_again = id;
+        s.touch();
+    });
+    true
 }
 
 /// The password kept for `id`, if any, is no longer good: asked for again.

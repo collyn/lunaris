@@ -572,6 +572,11 @@ pub fn link_arrived() {
     LINK_FIRST.get_or_init(|| since_start <= LINK_START_WINDOW);
 }
 
+/// The app was started by a link (macOS).
+pub fn link_first() -> bool {
+    LINK_FIRST.get().copied().unwrap_or(false)
+}
+
 /// The person used the home (signed in, opened a computer): this run of
 /// the app is theirs, whatever link comes later.
 fn home_used() {
@@ -590,9 +595,9 @@ fn home_used() {
 ///    window they opened is still theirs.
 pub(crate) fn stays_open_for(started: crate::Started, link_first: bool, signed_in: bool) -> bool {
     match started {
-        crate::Started::OneSession => false,
+        // Its window is that session's; the home is another one.
+        crate::Started::OneSession | crate::Started::Link => false,
         _ if signed_in => true,
-        crate::Started::Link => false,
         crate::Started::Home => !link_first,
     }
 }
@@ -927,10 +932,13 @@ fn session_for(id: &str) -> Option<crate::bridge::AppArgs> {
         }
     });
     let (account, name) = found?;
-    let Some(args) = hosts::session_args(&account.base_url, &account.token, id, &name) else {
+    let (host_id, source_id) = hosts::split_key(id);
+    let Some(mut args) = hosts::session_args(&account.base_url, &account.token, host_id, &name) else {
         with(|h| h.say(MSG_CANNOT_OPEN, ""));
         return None;
     };
+    args.source_id = source_id.map(str::to_string);
+    crate::stream_memory::apply_defaults(&mut args);
     let (path, key) = lists_of(&account);
     let lists = hosts::record_used(&path, &key, id, hosts::now_secs());
     with(|h| {
@@ -952,15 +960,17 @@ pub(crate) fn opening(id: &str) {
     });
 }
 
-/// Opens the stream of the computer `id` in this window, as a trusted link
-/// does (the window's handler of `DeepLinkReceived` starts it).
+/// Opens the computer `id` in a window of its own, or brings the one it has
+/// forward.
 fn connect_to(id: &str) -> bool {
     home_used();
+    if crate::session_windows::show(id) {
+        return true;
+    }
     let Some(args) = session_for(id) else { return false };
     // A link still waiting for its answer would be asked about instead.
     crate::deeplink::cancel_pending();
-    with(|h| h.set_connecting(id));
-    hosts::start_stream(args);
+    crate::session_windows::start(args);
     true
 }
 
@@ -990,6 +1000,7 @@ fn tick() {
         return;
     }
     crate::id_app::tick();
+    crate::this_computer::tick();
     let due = REFRESH.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now());
     if due {
         refresh_hosts(false);
@@ -1090,6 +1101,48 @@ pub mod home_qobject {
         fn id_let_anyone(self: Pin<&mut HomeBridge>);
         #[qinvokable]
         fn id_new_password(self: Pin<&mut HomeBridge>);
+        // This computer's agent (this_computer.rs).
+        /// The "This computer" page is looked at.
+        #[qinvokable]
+        fn machine_seen(self: Pin<&mut HomeBridge>, on: bool);
+        /// The link of the state was opened.
+        #[qinvokable]
+        fn machine_link_opened(self: Pin<&mut HomeBridge>);
+        /// Joins a server with its join code.
+        #[qinvokable]
+        fn machine_join(self: Pin<&mut HomeBridge>, code: QString);
+        /// Joins a server by signing in to it.
+        #[qinvokable]
+        fn machine_sign_in(self: Pin<&mut HomeBridge>, url: QString, user: QString, password: QString, code: QString);
+        #[qinvokable]
+        fn machine_leave(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn machine_restart(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn machine_autostart(self: Pin<&mut HomeBridge>, on: bool);
+        /// Ends one viewer's session.
+        #[qinvokable]
+        fn machine_disconnect(self: Pin<&mut HomeBridge>, id: QString);
+        #[qinvokable]
+        fn machine_check_update(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn machine_update(self: Pin<&mut HomeBridge>);
+        /// One change of who may connect by ID (this_computer.rs `id_args`).
+        #[qinvokable]
+        fn machine_id(self: Pin<&mut HomeBridge>, action: QString, value: QString);
+        /// Brings the window of a computer that is open forward.
+        #[qinvokable]
+        fn show_window(self: Pin<&mut HomeBridge>, id: QString) -> bool;
+        /// The session of this window is over, with `message` ("" for
+        /// none): told to the home's window.
+        #[qinvokable]
+        fn session_ended(self: Pin<&mut HomeBridge>, message: QString);
+        /// The name of the computer this window shows, "" for none.
+        #[qinvokable]
+        fn session_name(self: &HomeBridge) -> QString;
+        /// The page the app was asked to show ("here"), once; "" for none.
+        #[qinvokable]
+        fn take_page(self: Pin<&mut HomeBridge>) -> QString;
 
         /// A sentence for the person where the home is shown (a stream
         /// that failed, a link that could not be used); "" takes it away.
@@ -1108,8 +1161,8 @@ use std::pin::Pin;
 impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
-        // Both only grow.
-        let version = with(|h| h.version()) + crate::id_app::version();
+        // All only grow.
+        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1119,6 +1172,9 @@ impl home_qobject::HomeBridge {
     pub fn state(&self) -> QString {
         let (mut state, signed_in) = with(|h| (h.state_json(Instant::now()), h.account().is_some()));
         state["id"] = crate::id_app::state(signed_in);
+        // The computers with a window of their own now.
+        state["open"] = serde_json::json!(crate::session_windows::keys());
+        state["machine"] = crate::this_computer::state();
         QString::from(&state.to_string())
     }
 
@@ -1154,6 +1210,65 @@ impl home_qobject::HomeBridge {
         crate::id_app::new_password();
     }
 
+    pub fn machine_seen(self: Pin<&mut Self>, on: bool) {
+        crate::this_computer::seen(on);
+    }
+
+    pub fn machine_link_opened(self: Pin<&mut Self>) {
+        crate::this_computer::link_opened();
+    }
+
+    pub fn machine_join(self: Pin<&mut Self>, code: QString) {
+        crate::this_computer::join(&code.to_string());
+    }
+
+    pub fn machine_sign_in(self: Pin<&mut Self>, url: QString, user: QString, password: QString, code: QString) {
+        crate::this_computer::sign_in(&url.to_string(), &user.to_string(), &password.to_string(), &code.to_string());
+    }
+
+    pub fn machine_leave(self: Pin<&mut Self>) {
+        crate::this_computer::leave();
+    }
+
+    pub fn machine_restart(self: Pin<&mut Self>) {
+        crate::this_computer::restart();
+    }
+
+    pub fn machine_autostart(self: Pin<&mut Self>, on: bool) {
+        crate::this_computer::autostart(on);
+    }
+
+    pub fn machine_disconnect(self: Pin<&mut Self>, id: QString) {
+        crate::this_computer::disconnect(&id.to_string());
+    }
+
+    pub fn machine_check_update(self: Pin<&mut Self>) {
+        crate::this_computer::check_update();
+    }
+
+    pub fn machine_update(self: Pin<&mut Self>) {
+        crate::this_computer::update();
+    }
+
+    pub fn machine_id(self: Pin<&mut Self>, action: QString, value: QString) {
+        crate::this_computer::change_id(&action.to_string(), &value.to_string());
+    }
+
+    pub fn show_window(self: Pin<&mut Self>, id: QString) -> bool {
+        crate::session_windows::show(&id.to_string())
+    }
+
+    pub fn session_name(&self) -> QString {
+        QString::from(crate::session_windows::name().as_str())
+    }
+
+    pub fn session_ended(self: Pin<&mut Self>, message: QString) {
+        crate::session_windows::ended(&message.to_string());
+    }
+
+    pub fn take_page(self: Pin<&mut Self>) -> QString {
+        QString::from(crate::take_page())
+    }
 
     pub fn set_active(self: Pin<&mut Self>, active: bool) {
         set_active(active);
@@ -1429,7 +1544,7 @@ mod tests {
             favourite: false,
             last_used: 0,
             can_wake: false,
-            needs_approval: false,
+            needs_approval: false, kind: String::new(), via: String::new(), can_files: true,
         }
     }
 
@@ -1685,7 +1800,7 @@ mod tests {
             // A link on the command line, started at once or asked about first.
             (Link, false, false, false),
             (Link, true, false, false),
-            (Link, false, true, true),
+            (Link, false, true, false),
             // A window for one session never has a home.
             (OneSession, false, false, false),
             (OneSession, false, true, false),

@@ -138,6 +138,33 @@ fn remember_in(store: &mut Store, args: &AppArgs, at: u64) -> bool {
     true
 }
 
+/// The picture a person chose for every computer (Settings of the home
+/// window, `app_settings.json`): `picture` is { "width", "height", "fps",
+/// "bitrate", "codec" }, each left out when it was not chosen.
+fn with_defaults(args: &mut AppArgs, settings: &serde_json::Value) {
+    let picture = &settings["picture"];
+    let number = |key: &str, now: u32| picture[key].as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(now);
+    let chosen = Values {
+        width: number("width", args.width),
+        height: number("height", args.height),
+        fps: number("fps", args.fps),
+        bitrate: number("bitrate", args.bitrate),
+        codec: picture["codec"].as_str().unwrap_or(&args.codec).to_string(),
+    };
+    if chosen.sane() {
+        (args.width, args.height, args.fps, args.bitrate, args.codec) = (chosen.width, chosen.height, chosen.fps, chosen.bitrate, chosen.codec);
+    }
+}
+
+/// Puts them into a session opened from the home window; what was chosen
+/// for that computer (`apply`) still goes over them.
+pub fn apply_defaults(args: &mut AppArgs) {
+    let path = crate::bridge::app_config_file("app_settings.json");
+    if let Some(settings) = std::fs::read(path).ok().and_then(|d| serde_json::from_slice::<serde_json::Value>(&d).ok()) {
+        with_defaults(args, &settings);
+    }
+}
+
 /// Puts the settings kept for this computer into `args` (a session about to
 /// start, or the settings menu about to show them).
 pub fn apply(args: &mut AppArgs) {
@@ -194,6 +221,17 @@ mod tests {
             untrusted: false,
             link_stream: None,
         }
+    }
+
+    #[test]
+    fn the_picture_chosen_for_every_computer() {
+        let mut a = args("h1", 1920, 1080, 60, 8000, "h264");
+        with_defaults(&mut a, &serde_json::json!({ "theme": "dark", "codec": "av1" }));
+        assert_eq!((a.width, a.bitrate, a.codec.as_str()), (1920, 8000, "h264"), "nothing chosen, an old version's store left alone");
+        with_defaults(&mut a, &serde_json::json!({ "picture": { "codec": "auto", "bitrate": 20000 } }));
+        assert_eq!((a.width, a.bitrate, a.codec.as_str()), (1920, 20000, "auto"));
+        with_defaults(&mut a, &serde_json::json!({ "picture": { "codec": "vp8", "width": 2560 } }));
+        assert_eq!((a.width, a.codec.as_str()), (1920, "auto"), "not a session's values");
     }
 
     #[test]

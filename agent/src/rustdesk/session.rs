@@ -1737,7 +1737,7 @@ impl Session {
             MediaEvent::Started => {
                 active.size_checked = true;
                 // Looked at on the next turn of the display check.
-                self.displays_checked = Instant::now() - DISPLAY_CHECK_INTERVAL;
+                self.displays_checked = Instant::now().checked_sub(DISPLAY_CHECK_INTERVAL).unwrap_or_else(Instant::now);
                 true
             }
             // rustdesk/src/server/audio_service.rs: the format once

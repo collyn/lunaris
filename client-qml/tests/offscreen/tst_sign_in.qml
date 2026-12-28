@@ -57,6 +57,19 @@ Item {
             Theme.mode = "system";
         }
 
+        function test_tab_goes_from_box_to_box() {
+            make(900, 720);
+            item("signInServer").text = "desk";
+            item("signInUser").input.forceActiveFocus();
+            keyClick("a");
+            keyClick(Qt.Key_Tab);
+            verify(item("signInPassword").input.activeFocus);
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            verify(item("signInUser").input.activeFocus);
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
+            verify(item("signInServer").input.activeFocus);
+        }
+
         function item(name) {
             var found = findChild(view, name);
             verify(found !== null, name);

@@ -138,7 +138,7 @@ try {
     Write-Host '   checksum OK'
 
     Write-Host "==> Installing $AppName $Version"
-    $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+    $p = Start-Process -FilePath $installer -ArgumentList $(if ($Update) { '/S /UPDATE' } else { '/S' }) -Wait -PassThru
     if ($p.ExitCode -ne 0) { Fail "the installer failed (exit code $($p.ExitCode))" }
 
     # Where it went: the installer (32-bit) records it under WOW6432Node.

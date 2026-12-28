@@ -60,6 +60,7 @@ Item {
             wait(250);
             grabImage(app.contentItem).save(root.outDir + "/home-window-" + what + ".png");
         }
+        function go(page) { mouseClick(findChild(findChild(app, "navBar"), "nav-" + page)); }
         function signIn() {
             home.put({ server: "https://desk.example:8443", signedIn: true, username: "alice", role: "user", hosts: two });
             wait(100);
@@ -75,24 +76,104 @@ Item {
             verify(!app.isStreamMode);
             verify(idHome.visible);
             verify(!signInView.visible);
-            verify(!homeView.visible);
+            verify(homeView.visible);
             compare(home.active, true);
             verify(findChild(idHome, "idField").input.activeFocus);
             shot("ids");
             // To a server's sign-in and back.
-            mouseClick(findChild(idHome, "idServer"));
+            mouseClick(findChild(homeView, "homeSignIn"));
             verify(signInView.visible);
             verify(!idHome.visible);
+            compare(findChild(app, "navBar").page, "connect");
             mouseClick(findChild(signInView, "signInBack"));
             verify(idHome.visible);
-            // Someone signed in goes between their computers and the IDs.
-            signIn();
-            verify(homeView.visible);
-            mouseClick(findChild(homeView, "homeById"));
+            mouseClick(findChild(homeView, "homeSignIn"));
+            go("connect");
             verify(idHome.visible);
-            compare(findChild(idHome, "idServer").text, "My server's computers");
-            mouseClick(findChild(idHome, "idServer"));
-            verify(homeView.visible);
+            // Signed in: the server's computers are on the same page.
+            mouseClick(findChild(homeView, "homeSignIn"));
+            home.put({ server: "https://desk.example:8443", signedIn: true, username: "alice", role: "user", hosts: two });
+            verify(idHome.visible);
+            verify(!signInView.visible);
+            wait(50);
+            verify(part("connect-a").visible);
+        }
+
+        function test_the_menu_in_each_size_of_the_window() {
+            var bar = findChild(app, "navBar");
+            compare(bar.shape, "wide");
+            go("here");
+            verify(findChild(app, "thisComputer").visible);
+            verify(home.seen);
+            compare(app.homeSharing, false);
+            compare(findChild(bar, "navState").text, "Not shared by ID");
+            home.putHere({ agent: "here", enabled: true, online: true, id: "482 913 067 251" });
+            compare(findChild(bar, "navState").text, "Ready for connections");
+            home.putMachine({ people: [{ id: "x", name: "alice", since: 1, viewerId: "" }] });
+            compare(findChild(bar, "navState").text, "1 person connected");
+            app.width = 700;
+            wait(50);
+            compare(bar.shape, "icons");
+            shot("menu-icons");
+            app.width = 420;
+            wait(50);
+            compare(bar.shape, "bottom");
+            verify(findChild(app, "thisComputer").height <= bar.y);
+            shot("menu-bottom");
+            go("settings");
+            verify(!home.seen);
+            verify(findChild(app, "appSettings").visible);
+        }
+
+        function test_nothing_beside_the_first_question() {
+            home.putId({ welcome: true });
+            verify(!findChild(app, "navBar").visible);
+            verify(idHome.visible);
+            mouseClick(findChild(idHome, "idWelcomeServer"));
+            verify(home.calls.some(function (c) { return c[0] === "idWelcomed" && c[1] === false; }));
+            home.putId({ welcome: false });
+            verify(signInView.visible);
+        }
+
+        function test_settings_are_used_at_once_and_kept() {
+            bridge.stores = { app_settings: JSON.stringify({ res: "1280x720", look: "dark" }) };
+            app.useAppSettings(JSON.parse(bridge.stores.app_settings));
+            verify(Theme.dark);
+            go("settings");
+            shot("settings");
+            findChild(app, "setLanguage").picked("vi");
+            compare(I18n.lang, "vi");
+            tryCompare(findChild(app, "setLanguage"), "displayText", "Tiếng Việt");
+            compare(findChild(app, "setCodec").displayText, "H.264", "another language chooses nothing else");
+            compare(findChild(findChild(app, "navBar"), "nav-here").text, "Máy này");
+            findChild(app, "setBitrate").picked(20000);
+            findChild(app, "setResolution").picked("2560x1440");
+            var kept = JSON.parse(bridge.stores.app_settings);
+            compare(kept.picture, { bitrate: 20000, width: 2560, height: 1440 });
+            compare(kept.res, "1280x720", "what other versions kept");
+            compare(kept.language, "vi");
+            shot("settings-vi");
+            findChild(app, "setTheme").picked("light");
+            verify(!Theme.dark);
+            findChild(app, "setTheme").picked("system");
+        }
+
+        function test_the_language_of_the_computer() {
+            compare(I18n.languageFor("system", ["vi-VN", "en-US"]), "vi");
+            compare(I18n.languageFor("system", ["fr-FR", "vi", "en"]), "vi");
+            compare(I18n.languageFor("system", ["fr"]), "en");
+            compare(I18n.languageFor("en", ["vi"]), "en");
+            compare(I18n.languageFor(undefined, undefined), "en");
+        }
+
+        function test_the_tray_opens_the_page_of_this_computer() {
+            home.page = "here";
+            bridge.deeplinkReceived("");
+            verify(findChild(app, "thisComputer").visible);
+            verify(!app.isStreamMode);
+            go("connect");
+            bridge.deeplinkReceived("");
+            verify(idHome.visible);
         }
 
         function test_a_computer_opened_by_its_id_has_no_chat_and_no_files() {
@@ -113,7 +194,7 @@ Item {
         }
 
         function test_the_sign_in_of_a_server() {
-            app.homeServer = true;
+            app.showPage("sign-in");
             verify(!app.isStreamMode);
             verify(signInView.visible);
             verify(!homeView.visible);
@@ -132,17 +213,21 @@ Item {
             signIn();
             verify(homeView.visible);
             verify(!signInView.visible);
-            verify(homeView.activeFocus);
             compare(findChild(homeView, "homeServer").text, "desk.example:8443");
             shot("computers");
+            app.width = 1266; app.height = 648;
+            home.putHere({ enabled: true, online: true });
+            home.putId({ recent: [{ id: "730158492616", shown: "730 158 492 616", name: "", lastUsed: 1, remembered: false }] });
+            shot("one-page");
+            app.width = 1100; app.height = 720;
             mouseClick(findChild(homeView, "homeSignOut"));
             compare(home.calls, [["signOut"]]);
             // The server no longer takes the sign-in: the form, with why.
             home.put({ signedIn: false, hosts: [], error: "You are signed out. Sign in again." });
             wait(100);
-            verify(signInView.visible);
-            verify(!homeView.visible);
-            compare(findChild(signInView, "signInError").text, "You are signed out. Sign in again.");
+            verify(homeView.visible);
+            verify(findChild(homeView, "homeSignIn").visible);
+            compare(findChild(idHome, "idNoticeText").text, "You are signed out. Sign in again.");
             shot("signed-out");
         }
 
@@ -167,10 +252,9 @@ Item {
             verify(!app.isStreamMode);
             verify(bridge.stopped > stopped);
             verify(homeView.visible);
-            verify(homeView.activeFocus);
             compare(home.active, true);
             compare(app.title, "Lunaris");
-            verify(!findChild(homeView, "homeNotice").visible);
+            verify(!findChild(idHome, "idNotice").visible);
         }
 
         // A window a link started, with nobody signed in, ends with the
@@ -180,8 +264,11 @@ Item {
             var quits = 0;
             app.quitApp = function() { quits++; };
             home.stays = false;
+            // Named by its computer (several windows can be open).
+            home.shownName = "mac";
             bridge.deeplinkReceived("lunaris://connect");
             verify(app.isStreamMode);
+            compare(app.title, "mac");
             var stopped = bridge.stopped;
             app.endSession();
             compare(quits, 1);
@@ -191,11 +278,13 @@ Item {
             verify(app.isStreamMode);
             verify(!signInView.visible);
             verify(!homeView.visible);
-            compare(home.calls, [["dismiss"]]);
+            compare(home.calls, [["dismiss"], ["sessionEnded", ""]]);
 
             // The same when the stream fails, or the computer goes away.
             bridge.streamFailed("The connection to the remote computer was lost.");
             compare(quits, 2);
+            // The home, another window, says why.
+            compare(home.calls[home.calls.length - 1], ["sessionEnded", "The connection to the remote computer was lost."]);
             verify(!signInView.visible);
         }
 
@@ -211,7 +300,7 @@ Item {
             compare(quits, 0);
             verify(!app.isStreamMode);
             verify(homeView.visible);
-            var line = findChild(homeView, "homeNoticeText");
+            var line = findChild(idHome, "idNoticeText");
             verify(line !== null);
             compare(line.text, "The connection to the remote computer was lost.");
             I18n.lang = "vi";
@@ -226,9 +315,9 @@ Item {
             verify(!app.isStreamMode);
             verify(homeView.visible);
             wait(50);
-            var line = findChild(homeView, "homeNotice");
+            var line = findChild(idHome, "idNotice");
             verify(line.visible);
-            compare(findChild(homeView, "homeNoticeText").text, "The remote computer refused the connection.");
+            compare(findChild(idHome, "idNoticeText").text, "The remote computer refused the connection.");
             shot("stream-failed");
             // The next stream takes the sentence away.
             bridge.deeplinkReceived("lunaris://connect");
@@ -239,11 +328,11 @@ Item {
             bridge.sourceStatus("ended", "The computer is shutting down");
             verify(!app.isStreamMode);
             wait(50);
-            compare(findChild(homeView, "homeNoticeText").text, "The other computer closed the session: The computer is shutting down");
+            compare(findChild(idHome, "idNoticeText").text, "The other computer closed the session: The computer is shutting down");
         }
 
         function test_a_link_starts_its_stream_from_the_sign_in_and_comes_back_to_it() {
-            app.homeServer = true;
+            app.showPage("sign-in");
             verify(signInView.visible);
             bridge.deeplinkReceived("lunaris://connect");
             verify(app.isStreamMode);
@@ -255,6 +344,13 @@ Item {
             bridge.linkFailed("This link could not be used: it may have expired. Open it again from the web page.");
             wait(50);
             compare(findChild(signInView, "signInError").text, "This link could not be used: it may have expired. Open it again from the web page.");
+        }
+
+        function test_the_end_of_another_windows_session_is_said_with_its_name() {
+            signIn();
+            bridge.linkFailed("mac\u001fThe connection to the remote computer was lost.");
+            wait(50);
+            compare(home.calls[home.calls.length - 1], ["showError", "mac: The connection to the remote computer was lost."]);
         }
 
         function test_focus_only_shows_the_window() {
@@ -284,7 +380,6 @@ Item {
             files.close();
             verify(!files.visible);
             verify(homeView.visible);
-            verify(homeView.activeFocus);
             compare(home.active, true);
 
             // A link that starts a stream meanwhile takes the file manager away.

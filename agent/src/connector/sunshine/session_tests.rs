@@ -730,6 +730,26 @@ fn only_the_hosts_own_port_and_address_count_as_the_host() {
     assert!(!origin.takes(&from("10.8.0.5:47998")));
 }
 
+#[test]
+fn what_comes_from_elsewhere_is_told_with_its_senders() {
+    let mut foreign = Foreign::default();
+    assert_eq!(foreign.to_string(), "0 datagrams from elsewhere");
+    assert!(no_picture_text(&foreign, 47998).contains("UDP port 47998"));
+    foreign.note("video", "192.168.1.5:1024".parse().unwrap());
+    foreign.note("video", "192.168.1.5:1024".parse().unwrap());
+    foreign.note("audio", "192.168.1.5:47998".parse().unwrap());
+    assert_eq!(
+        foreign.to_string(),
+        "3 datagrams from elsewhere (2 from 192.168.1.5:1024 to the video socket, 1 from 192.168.1.5:47998 to the audio socket)"
+    );
+    assert!(!no_picture_text(&foreign, 47998).contains("firewall"));
+    // Many senders: counted, not listed.
+    for port in 1..100 {
+        foreign.note("video", SocketAddr::new("10.0.0.1".parse().unwrap(), port));
+    }
+    assert!(foreign.to_string().starts_with("102 datagrams") && foreign.to_string().len() < 400);
+}
+
 #[tokio::test]
 async fn video_from_somebody_else_is_not_shown() {
     let host = FakeHost::start().await;

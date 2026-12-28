@@ -9,6 +9,14 @@ export const SETUP_CODE_PLACES: { label: string; path: string }[] = [
   { label: 'Other installs', path: 'setup_code.txt in the server\'s data folder' },
 ];
 
+/**
+ * The code in the address the installer opens (`#setup-<code>`), "" for
+ * none: whoever just installed the server is not asked for it. After the
+ * "#" it is never sent by the browser, and the page takes it out of the
+ * address at once.
+ */
+export const setupCodeFromHash = (hash: string): string => /^#setup-([0-9a-z-]{8,128})$/i.exec(hash)?.[1] ?? '';
+
 /** What GET /api/setup answered: true only for a clear "needed". Older
  *  servers (no such endpoint) and errors show the sign-in page. */
 export const parseSetupStatus = (ok: boolean, data: unknown): boolean =>

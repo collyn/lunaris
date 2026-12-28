@@ -23,6 +23,8 @@ ComboBox {
     implicitHeight: 40
     model: labels
     currentIndex: indexOfValue(value)
+    // New labels (another language) put a ComboBox back to its first line.
+    onModelChanged: currentIndex = Qt.binding(function () { return combo.indexOfValue(combo.value); })
     onActivated: (index) => {
         var o = options[index];
         combo.picked(typeof o === "object" ? o.value : o);

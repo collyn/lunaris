@@ -79,6 +79,7 @@ int lunaris_helper_joined();
 bool lunaris_helper_join_wanted();
 bool lunaris_helper_app_available();
 bool lunaris_helper_app_open();
+bool lunaris_helper_app_manage();
 bool lunaris_helper_chat_available();
 char *lunaris_helper_chat_take();
 void lunaris_helper_string_free(char *s);
@@ -88,6 +89,8 @@ char *lunaris_helper_people();
 bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
 void lunaris_helper_id_ask(bool password);
+char *lunaris_helper_id_here();
+void lunaris_helper_disconnect_all();
 char *lunaris_helper_id_state();
 std::uint64_t lunaris_helper_cover_version();
 char *lunaris_helper_cover();
@@ -318,7 +321,7 @@ void create_widgets_application() {
         QApplication::setQuitOnLastWindowClosed(false);
         // Nor when the tray icon is hidden while the agent is away (it
         // restarted): Qt 6 then quit through its quit lock, and the helper
-        // was gone until the next login. Only "Exit" in the menu quits.
+        // was gone until the next login. Only "Close this icon" in the menu quits.
         QCoreApplication::setQuitLockEnabled(false);
     }
 }
@@ -1093,6 +1096,13 @@ static bool launchd_has(const char *label) {
 }
 #endif
 
+// This computer's agent is managed in the Lunaris app; the window of this
+// program (ManageWindow.qml) is for a computer without the app.
+static void open_manage() {
+    if (!lunaris_helper_app_manage())
+        show_manage_window();
+}
+
 void create_tray() {
     if (g_tray || !g_app)
         return;
@@ -1111,25 +1121,34 @@ void create_tray() {
     // A QMenu and QSystemTrayIcon of Qt Widgets: the Qt.labs.platform menu
     // showed nothing on right-click (Windows, and Linux trays).
     auto *menu = new QMenu();
-    // Who is connected now: shown while someone is.
+    // Who is connected now, and what can be done about it: shown while
+    // someone is.
     QAction *watching = menu->addAction(QString());
     watching->setEnabled(false);
-    watching->setVisible(false);
-    QAction *status = menu->addAction(text("You are asked before anyone connects without the password",
-                                           "Bạn sẽ được hỏi trước khi ai đó kết nối mà không có mật khẩu"));
+    QAction *chat = menu->addAction(text("Chat and send files…", "Trò chuyện và gửi file…"));
+    QAction *hang_up = menu->addAction(text("Disconnect", "Ngắt kết nối"));
+    QAction *people_end = menu->addSeparator();
+    // Said only when it is so: nobody can connect to this computer.
+    QAction *status = menu->addAction(text("Sharing is not running", "Chia sẻ máy này đang không chạy"));
     status->setEnabled(false);
-    menu->addSeparator();
-    // The agent's window: its server (join, leave), its start, its state.
-    QAction *join = menu->addAction(text("Manage Lunaris Agent…", "Quản lý Lunaris Agent…"));
-    QAction *chat = menu->addAction(text("Chat with the people watching this computer", "Trò chuyện với người đang xem máy này"));
-    QAction *open = menu->addAction(text("Open the Lunaris web page", "Mở trang web Lunaris"));
-    // The Lunaris app (the viewer installed with this helper): the computers
-    // of a server, opened from here without the web page.
-    QAction *computers = menu->addAction(text("Computers…", "Máy tính…"));
-    computers->setVisible(lunaris_helper_app_available());
-    QAction *restart = menu->addAction(text("Restart the agent", "Khởi động lại agent"));
+    // The Lunaris app (installed with this helper): the computers of a
+    // server and those with an ID.
+    const bool app = lunaris_helper_app_available();
+    QAction *computers = menu->addAction(text("Open Lunaris", "Mở Lunaris"));
+    computers->setVisible(app);
+    if (app)
+        menu->setDefaultAction(computers);
+    // Its page of this computer: who may connect, its server, its start.
+    QAction *join = menu->addAction(text("This computer…", "Máy này…"));
+    // What the person tells someone who is to help them.
+    QAction *copy_id = menu->addAction(QString());
+    copy_id->setVisible(false);
+    QAction *open = menu->addAction(text("Open the server's web page", "Mở trang web của máy chủ"));
+    // (With the app it is on the page of this computer.)
+    QAction *restart = menu->addAction(text("Restart sharing", "Khởi động lại chia sẻ"));
+    restart->setVisible(!app);
 #ifdef Q_OS_MACOS
-    // "Exit" closes this icon only: the agent is kept running by launchd and
+    // "Close this icon" closes only that: the agent is kept running by launchd and
     // the Mac stayed shared, with nothing on the menu bar to say so (and
     // Finder could not replace the app to update it, 2026-12-22). This stops
     // it until Lunaris is opened again or the next login.
@@ -1155,7 +1174,8 @@ void create_tray() {
     });
 #endif
     menu->addSeparator();
-    QAction *quit = menu->addAction(text("Exit", "Thoát"));
+    // This icon only: the agent runs on and this computer stays shared.
+    QAction *quit = menu->addAction(text("Close this icon", "Đóng biểu tượng này"));
 
     QObject::connect(open, &QAction::triggered, [] {
         const QString url = web_url();
@@ -1163,12 +1183,17 @@ void create_tray() {
             QDesktopServices::openUrl(QUrl(url));
     });
     QObject::connect(chat, &QAction::triggered, [] { show_chat_window(true); });
-    QObject::connect(computers, &QAction::triggered, [] {
+    auto open_app = [] {
         if (!lunaris_helper_app_open())
             tray_show_message(QStringLiteral("Lunaris"),
                               text("The Lunaris app could not be started", "Không mở được ứng dụng Lunaris"), 6000);
+    };
+    QObject::connect(computers, &QAction::triggered, open_app);
+    QObject::connect(hang_up, &QAction::triggered, [] { lunaris_helper_disconnect_all(); });
+    QObject::connect(copy_id, &QAction::triggered, [copy_id] {
+        QGuiApplication::clipboard()->setText(copy_id->data().toString());
     });
-    QObject::connect(join, &QAction::triggered, [] { show_manage_window(); });
+    QObject::connect(join, &QAction::triggered, [] { open_manage(); });
     QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
@@ -1187,54 +1212,72 @@ void create_tray() {
                 QStringLiteral("%1/tray-%2%3-16.png").arg(dump, (i & 1) ? "white" : "black", (i & 2) ? "-connected" : ""));
         }
     }
-    g_tray->setToolTip(QStringLiteral("Lunaris Agent"));
+    g_tray->setToolTip(QStringLiteral("Lunaris"));
     g_tray->setContextMenu(menu);
 #ifndef Q_OS_MACOS
-    // A left click shows the same menu (Windows gives it only the right;
-    // the macOS menu bar opens it by itself).
-    QObject::connect(g_tray, &QSystemTrayIcon::activated, [menu](QSystemTrayIcon::ActivationReason reason) {
+    // A click opens the app, as other programs' icons do; the right button
+    // (and the macOS menu bar) shows the menu by itself.
+    QObject::connect(g_tray, &QSystemTrayIcon::activated, [menu, app, open_app](QSystemTrayIcon::ActivationReason reason) {
+        if (reason != QSystemTrayIcon::Trigger)
+            return;
+        if (app)
+            open_app();
         // Not on Wayland: a popup there needs a parent window that had input
-        // ("Failed to create grabbing popup"), and the tray has none; the
-        // panel shows the menu itself on a right click.
-        if (reason == QSystemTrayIcon::Trigger && QGuiApplication::platformName() != QLatin1String("wayland"))
+        // ("Failed to create grabbing popup"), and the tray has none.
+        else if (QGuiApplication::platformName() != QLatin1String("wayland"))
             menu->popup(QCursor::pos());
-        else if (reason == QSystemTrayIcon::DoubleClick)
-            show_manage_window();
+        else
+            open_manage();
     });
 #endif
 
     // Always shown, with or without an agent that runs (one started by
     // systemd shows nothing itself: this icon is how the person sees it);
     // what the menu offers follows the agent.
-    auto refresh = [open, restart, chat, watching, status] {
+    auto refresh = [open, restart, chat, hang_up, people_end, watching, status, copy_id] {
         const bool connected = lunaris_helper_connected();
-        status->setText(connected ? text("You are asked before anyone connects without the password",
-                                         "Bạn sẽ được hỏi trước khi ai đó kết nối mà không có mật khẩu")
-                                  : text("The Lunaris agent is not running", "Lunaris agent đang không chạy"));
-        chat->setEnabled(connected && lunaris_helper_chat_available());
-        open->setEnabled(connected && !web_url().isEmpty());
+        status->setVisible(!connected);
+        open->setVisible(connected && !web_url().isEmpty());
         restart->setEnabled(connected);
+        // The ID, in groups of three. The agent is asked now and then: it
+        // may be turned on or off elsewhere.
+        static int ticks = 0;
+        if (connected && ticks++ % 15 == 0)
+            lunaris_helper_id_ask(false);
+        QString id;
+        if (char *raw = connected ? lunaris_helper_id_here() : nullptr) {
+            id = QString::fromLatin1(raw);
+            lunaris_helper_string_free(raw);
+        }
+        for (int at = id.size() - 3; at > 0; at -= 3)
+            id.insert(at, QLatin1Char(' '));
+        copy_id->setVisible(!id.isEmpty());
+        copy_id->setData(id);
+        copy_id->setText(text("Copy ID %1", "Sao chép ID %1").arg(id));
         // Who is connected to this computer: the green dot, the tooltip and
         // the menu's first line while someone is; a notification when
         // someone comes and when the last one leaves.
         bool watched = false;
         const QStringList names = viewers_now(&watched);
         watched = watched && connected;
+        watching->setVisible(watched);
+        hang_up->setVisible(watched);
+        chat->setVisible(watched && lunaris_helper_chat_available());
+        people_end->setVisible(watched);
         update_tray_icon(watched);
         show_id_bar(watched && lunaris_helper_id_session());
         if (g_tray->isVisible() != g_primary)
             g_tray->setVisible(g_primary);
         if (!watched)
-            g_tray->setToolTip(connected ? QStringLiteral("Lunaris Agent")
-                                         : text("Lunaris Agent: not running", "Lunaris Agent: đang không chạy"));
+            g_tray->setToolTip(connected ? QStringLiteral("Lunaris")
+                                         : text("Lunaris: sharing is not running", "Lunaris: chia sẻ đang không chạy"));
         static QStringList last;
         static bool was_watched = false;
         if (watched != was_watched || names != last) {
             const QString who = watched ? viewers_text(names) : QString();
-            watching->setVisible(watched);
             watching->setText(text("Connected now: %1", "Đang kết nối: %1").arg(who));
-            g_tray->setToolTip(watched ? text("Lunaris Agent: %1 connected to this computer", "Lunaris Agent: %1 đang kết nối vào máy này").arg(who)
-                                       : QStringLiteral("Lunaris Agent"));
+            g_tray->setToolTip(watched ? text("Lunaris: %1 connected to this computer", "Lunaris: %1 đang kết nối vào máy này").arg(who)
+                                       : QStringLiteral("Lunaris"));
             if (watched && names.size() > last.size()) {
                 // The one who came is the last of the list.
                 const QString came = viewers_text({names.last()});
@@ -1251,8 +1294,9 @@ void create_tray() {
             was_watched = watched;
         }
     };
-    // The join window by itself: when the helper was started for it
-    // (--join), and once for an agent that has joined no server yet.
+    // By itself: the join window when the helper was started for it (--join,
+    // without the app), and the app once for an agent that has joined no
+    // server yet.
     if (lunaris_helper_join_wanted())
         show_manage_window();
     auto *join_timer = new QTimer(g_tray);
@@ -1263,7 +1307,9 @@ void create_tray() {
         QSettings settings(QStringLiteral("Lunaris"), QStringLiteral("ApprovalHelper"));
         if (lunaris_helper_joined() == 0 && !settings.value(QStringLiteral("joinOffered")).toBool()) {
             settings.setValue(QStringLiteral("joinOffered"), true);
-            show_manage_window();
+            // The app asks what it is wanted for (control, or be helped).
+            if (!lunaris_helper_app_open())
+                show_manage_window();
         }
     });
     join_timer->start(1500);

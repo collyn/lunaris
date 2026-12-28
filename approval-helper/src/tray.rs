@@ -43,7 +43,7 @@ pub extern "C" fn lunaris_helper_join_wanted() -> bool {
     crate::JOIN_WANTED.load(Ordering::SeqCst)
 }
 
-/// The tray's "Restart the agent".
+/// The tray's "Restart sharing".
 #[no_mangle]
 pub extern "C" fn lunaris_helper_restart() {
     tracing::info!("Asking the agent to restart");
@@ -51,17 +51,25 @@ pub extern "C" fn lunaris_helper_restart() {
 }
 
 /// Whether the Lunaris app (the viewer) is installed with this helper: the
-/// tray offers "Computers…" then.
+/// tray offers "Open Lunaris" then.
 #[no_mangle]
 pub extern "C" fn lunaris_helper_app_available() -> bool {
     crate::launch::find().is_some()
 }
 
-/// The tray's "Computers…": starts the Lunaris app without a link (its home
+/// The tray's "Open Lunaris": starts the Lunaris app without a link (its home
 /// window; one that runs comes forward). False when it did not start.
 #[no_mangle]
 pub extern "C" fn lunaris_helper_app_open() -> bool {
     crate::launch::open()
+}
+
+/// The tray's "This computer…": the app at the page of this
+/// computer. False when there is no app (the helper then shows its own
+/// window).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_app_manage() -> bool {
+    crate::launch::open_this_computer()
 }
 
 /// Whether the chat can be written in now (the tray offers its window).
@@ -107,6 +115,21 @@ pub extern "C" fn lunaris_helper_id_state() -> *mut std::os::raw::c_char {
     crate::pending::id_json()
         .and_then(|json| std::ffi::CString::new(json).ok())
         .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// The ID others reach this computer by (digits), a string to give back to
+/// [`lunaris_helper_string_free`]; null while connecting by ID is off.
+#[no_mangle]
+pub extern "C" fn lunaris_helper_id_here() -> *mut std::os::raw::c_char {
+    crate::pending::id_here()
+        .and_then(|id| std::ffi::CString::new(id).ok())
+        .map_or(std::ptr::null_mut(), std::ffi::CString::into_raw)
+}
+
+/// The tray's "Disconnect".
+#[no_mangle]
+pub extern "C" fn lunaris_helper_disconnect_all() {
+    crate::pending::disconnect_all();
 }
 
 /// How many times the covers of the screens changed (qt_app.cpp redraws

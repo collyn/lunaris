@@ -32,7 +32,7 @@ import SetupPage from './components/SetupPage';
 import { RemoteAccessCard, RemoteAccessWizard } from './components/RemoteAccess';
 import { CardSheet } from './components/CardSheet';
 import { parseSetupStatus } from './setup';
-import { stripSessionLinkParams } from './linkParams';
+import { computerFromHash, stripSessionLinkParams } from './linkParams';
 import {
   browserStore, buildCards, choiceAsList, currentMethod, effectiveType, filterCards, layoutFields, loadMethods, loadTypeFilter, loadView, methodType,
   newGroup, rememberMethod, saveTypeFilter, saveView, typeShortName, typesOf, type Card, type ComputerView, type Method,
@@ -386,6 +386,12 @@ function App() {
   });
   const [showApproveDevice, setShowApproveDevice] = useState(false);
   const [showMySessions, setShowMySessions] = useState(false);
+  // The computer the Lunaris app asked this page to open (linkParams.ts),
+  // once: kept through a sign-in, until the list says which one it is.
+  const openWanted = useRef(computerFromHash(window.location.hash));
+  useEffect(() => {
+    if (openWanted.current) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
   const [theme, setTheme] = useState<ThemeChoice>(readThemeChoice);
   useEffect(() => {
     applyTheme(theme);
@@ -1748,6 +1754,20 @@ function App() {
     setSelectedAppId(0);
     setSelectedHost(host);
   };
+
+  useEffect(() => {
+    const wanted = openWanted.current;
+    if (!token || !wanted) return;
+    const source = wanted.sourceId ? sources.find(s => s.host_id === wanted.hostId && s.id === wanted.sourceId) : undefined;
+    const host = wanted.sourceId ? undefined : hosts.find(h => h.id === wanted.hostId);
+    const found = source ?? host;
+    if (!found) return;
+    openWanted.current = null;
+    if (source?.online) setSelectedSource(source);
+    else if (host && host.status !== 'Offline') { setSelectedAppId(0); setSelectedHost(host); }
+    // It cannot be opened now: its card says why.
+    else setComputerSearch(found.name);
+  }, [token, hosts, sources]);
 
   const closeAddHost = () => { cancelSourceSetup(); setAddHostOpen(false); setEditSource(null); setAddTo(null); };
   const sourceDialog = !!editSource || !!addType;

@@ -263,6 +263,12 @@ fn main() -> std::process::ExitCode {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");
         return std::process::ExitCode::SUCCESS;
     }
+    // "Lunaris Agent" of the applications menu: the app's page; the window
+    // of this program only where the app is not installed. This one goes
+    // on as the tray icon, or ends when there is one (create_tray).
+    if join && launch::open_this_computer() {
+        JOIN_WANTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
     let spawned = std::thread::Builder::new().name("approval-helper".into()).spawn(move || {
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {

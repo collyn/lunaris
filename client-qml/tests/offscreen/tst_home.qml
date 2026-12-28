@@ -158,6 +158,30 @@ Item {
             shot("cards-vi");
         }
 
+        function test_other_kinds_of_computers_and_open_ones() {
+            home.put({ open: ["d"], hosts: six.concat([
+                { id: "a/mac-1", name: "mac", status: "Online", os: "", version: "", addresses: [], favourite: false, lastUsed: 0, canWake: false,
+                  needsApproval: false, kind: "VNC", via: "Office PC", canFiles: false }]) });
+            wait(50);
+            compare(findChild(view, "kind-a/mac-1").text, "·  VNC");
+            compare(findChild(view, "address-a/mac-1").text, "Through Office PC");
+            verify(!findChild(view, "files-a/mac-1").visible);
+            verify(findChild(view, "files-d").visible);
+            compare(findChild(view, "connect-d").text, "Show window");
+            compare(findChild(view, "connect-a").text, "Connect");
+            wait(250);
+            grabImage(root).save(root.outDir + "/home-kinds.png");
+            // The same computers in the server's web page.
+            var links = [];
+            view.openLink = function (link) { links.push(link); };
+            mouseClick(findChild(view, "web-a/mac-1"));
+            mouseClick(findChild(view, "web-d"));
+            compare(links, ["https://desk.example:8443/#open=a%2Fmac-1", "https://desk.example:8443/#open=d"]);
+            verify(!findChild(view, "web-e").visible);
+            view.query = "vnc";
+            compare(view.shownCount, 1);
+        }
+
         function test_search_filters() {
             type("office");
             compare(ids(), ["a"]);

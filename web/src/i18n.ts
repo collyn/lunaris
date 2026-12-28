@@ -902,6 +902,7 @@ const vi: Record<string, string> = {
   'The computer closed the connection': 'Máy kia đã đóng kết nối',
   // ---- First start of a server: the first admin (components/SetupPage.tsx) ----
   'Set up this server': 'Thiết lập server này',
+  'Create the first administrator: the name and password you will sign in with.': 'Tạo tài khoản quản trị đầu tiên: tên và mật khẩu bạn sẽ dùng để đăng nhập.',
   'Create the first administrator. The setup code proves you installed the server.': 'Tạo tài khoản quản trị đầu tiên. Mã thiết lập chứng minh bạn là người đã cài server.',
   'Setup code': 'Mã thiết lập',
   'It is in this file on the server (administrators only):': 'Mã nằm trong tệp này trên máy chủ (chỉ quản trị viên đọc được):',
@@ -1175,7 +1176,7 @@ const vi: Record<string, string> = {
   'Windows installer': 'Bộ cài Windows',
   'System package': 'Gói hệ thống',
   'macOS app': 'Ứng dụng macOS',
-  'Update it from the Lunaris icon on that Mac\'s menu bar (Manage Lunaris Agent), or replace Lunaris in its Applications with the new one after Stop sharing this Mac.': 'Cập nhật từ biểu tượng Lunaris trên thanh menu của máy Mac đó (Quản lý Lunaris Agent), hoặc chọn Dừng chia sẻ máy này rồi thay Lunaris trong Applications bằng bản mới.',
+  'Update it from the Lunaris icon on that Mac\'s menu bar (This computer…), or replace Lunaris in its Applications with the new one after Stop sharing this Mac.': 'Cập nhật từ biểu tượng Lunaris trên thanh menu của máy Mac đó (Máy này…), hoặc chọn Dừng chia sẻ máy này rồi thay Lunaris trong Applications bằng bản mới.',
   'By hand': 'Thủ công',
   'Agent': 'Agent',
   'Game mouse': 'Chuột cho game',

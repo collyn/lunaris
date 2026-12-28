@@ -19,7 +19,7 @@ pub enum PendingDashboardEvent {
 pub static PENDING_EVENTS: std::sync::Mutex<Vec<PendingDashboardEvent>> =
     std::sync::Mutex::new(Vec::new());
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AppArgs {
     pub host_id: String,
     pub server_url: String,
@@ -1238,6 +1238,7 @@ impl qobject::StreamBridge {
 
     pub fn start_stream(mut self: Pin<&mut Self>) {
         println!("Starting WebRTC streaming pipeline...");
+        crate::session_windows::STARTED_HERE.store(true, std::sync::atomic::Ordering::SeqCst);
         self.as_mut().stop_stream();
         PICTURE_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         super::pointer_in_picture::reset();

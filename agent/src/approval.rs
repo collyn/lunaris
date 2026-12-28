@@ -289,6 +289,9 @@ impl approval_channel::Answerer for HelperQuestions {
     fn viewers_attach(&self, sink: Box<dyn Fn(approval_channel::Viewers) + Send + Sync>) -> u64 {
         crate::viewers::attach(sink)
     }
+    fn viewers_now(&self) -> approval_channel::Viewers {
+        crate::viewers::now()
+    }
     fn disconnect(&self, id: &str) {
         crate::viewers::disconnect(id)
     }

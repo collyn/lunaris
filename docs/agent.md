@@ -31,10 +31,11 @@ LUNARIS_INSTALL_TOKEN='lit_…' lunaris-agent --enroll --server https://<server>
 ```
 
 An agent that is installed already (the package from the releases page)
-needs no command: its tray icon opens **Manage Lunaris Agent**, a small
-window where the computer is connected to a server by signing in (the
+needs no command: its tray icon's **This computer…** opens the Lunaris
+app at **This computer** (without the app, a small window of its own), where
+the computer is connected to a server by signing in (the
 server's address, an administrator's name and password) or by pasting the
-**join code** that **Add computer** shows. The same window leaves the
+**join code** that **Add computer** shows. The same page leaves the
 server (the server removes the computer), turns the agent's start with the
 computer on or off, and shows a newer release with an **Update now** button
 (the .deb package and the Windows installer; the release is checked against
@@ -77,7 +78,25 @@ in an elevated PowerShell, or `lunaris-agent-installer-windows.exe`. It
 installs the agent as the `LunarisAgentService` Windows service (as SYSTEM in
 the console session, so it can control the logon screen and elevated
 windows; starts at boot) and, as an optional component that is selected by
-default, the approval helper. Join a server from an elevated prompt:
+default, the approval helper.
+
+The installer first asks what Lunaris is for on this computer; run it again to
+change that. Silently (`/S`), `/PURPOSE=` says it:
+
+| `/PURPOSE=` | Installed |
+|---|---|
+| `both` | the app, the agent, the tray icon |
+| `control` | the app only: nothing runs in the background |
+| `share` | the agent and the tray icon |
+| `server` | a server of your own, and `both` |
+| `server-only` | the server alone |
+
+`/UPDATE` keeps the parts there are (agents update themselves with it). `/S`
+alone installs `both` and leaves a server as it is. No choice removes a server
+already there: it has its own entry in Windows' list of apps, and its data
+stays after that.
+
+Join a server from an elevated prompt:
 
 ```powershell
 $env:LUNARIS_INSTALL_TOKEN='lit_…'; & "C:\Program Files\Lunaris Agent\lunaris-agent.exe" --system --enroll --server https://<server>
@@ -126,17 +145,16 @@ system service has no one to ask.
 Any browser works as a viewer. The **Lunaris viewer** (`lunaris-client`) is
 a small native stream window with hardware video decoding and the lowest
 latency (games): on the server's web page, **Open in the Lunaris app** on a
-computer opens it. It has no window of its own and no menu entry: it only
-handles those `lunaris://` links (started by itself it says so and quits),
-and closing the stream closes it.
+computer opens it. Started by itself it shows its home: computers by ID, the
+computers of your server (those reached through VNC, RustDesk, RDP or
+Sunshine too), this computer, and settings. Each computer opens in a window
+of its own, so several can be open at once.
 
 From 0.11 the viewer comes in the same download as the agent and its tray
 (the separate "Lunaris Client" packages of earlier versions are replaced by
 it when it is installed). On a computer that only views others nothing of
 the agent runs: it starts once the computer is added to a server. The Windows
-installer asks whether to share this computer (ticked when it already
-shares, when it comes from the server's **Add computer** link and when it
-runs silently); macOS keeps the viewer inside `Lunaris.app`
+installer asks what Lunaris is for on this computer (above); macOS keeps the viewer inside `Lunaris.app`
 (`Contents/Helpers/Lunaris Client.app`); the AppImage runs the viewer when
 started without arguments or with a `lunaris://` link, and the agent with
 the agent's arguments or under the agent's name (`--agent` / `--client`

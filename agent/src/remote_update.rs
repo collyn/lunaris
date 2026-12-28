@@ -287,7 +287,9 @@ fn schtasks(args: &[&str]) -> Result<(), String> {
 /// and the service ends everything it started.
 #[cfg(windows)]
 fn prepare_installer(installer: &Path) -> Result<(), String> {
-    let run = format!("\"{}\" /S", installer.display());
+    // /UPDATE: the parts of Lunaris on this computer stay as they are
+    // (scripts/packaging/agent-installer.nsi).
+    let run = format!("\"{}\" /S /UPDATE", installer.display());
     schtasks(&["/Create", "/TN", TASK_NAME, "/TR", &run, "/SC", "ONCE", "/ST", "00:00", "/RU", "SYSTEM", "/RL", "HIGHEST", "/F"])
 }
 

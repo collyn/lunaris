@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::{HostInfo, HostStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::account::{ErrorKind as AccountKind, Method, SignedIn};
@@ -171,7 +171,45 @@ pub async fn fetch_host_infos(account: &SignedIn) -> Result<Vec<HostInfo>, Hosts
 /// The computers of the account, as the home window shows them: with the
 /// favourites and last used of `lists`, in the order of `sort_hosts`.
 pub async fn fetch_hosts(account: &SignedIn, lists: &Lists) -> Result<Vec<Host>, HostsError> {
-    Ok(arrange(&fetch_host_infos(account).await?, lists))
+    let infos = fetch_host_infos(account).await?;
+    Ok(arrange(&infos, &fetch_sources(account).await, lists))
+}
+
+/// A computer a Lunaris computer shows through a connector (RDP, VNC,
+/// RustDesk, Sunshine…), as the server lists it (`SourceEntry` in
+/// server/src/sources.rs).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Source {
+    pub host_id: String,
+    #[serde(default)]
+    pub host_name: String,
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub connector_name: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub capabilities: Option<common::ConnectorCapabilitiesMsg>,
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+/// None from a server without them (an old one), or when they could not be
+/// read: the Lunaris computers are listed all the same.
+async fn fetch_sources(account: &SignedIn) -> Vec<Source> {
+    match send(account, Method::GET, "/api/sources").await {
+        Ok((status, body)) if (200..300).contains(&status) => serde_json::from_str(&body).unwrap_or_default(),
+        Ok((status, _)) => {
+            tracing::warn!("The computers of other kinds were not listed (HTTP {})", status);
+            Vec::new()
+        }
+        Err(e) => {
+            tracing::warn!("The computers of other kinds were not listed: {}", e.message);
+            Vec::new()
+        }
+    }
 }
 
 /// One computer in the home window's state (the `hosts` entries of
@@ -193,9 +231,48 @@ pub struct Host {
     pub last_used: u64,
     pub can_wake: bool,
     pub needs_approval: bool,
+    /// How it is reached when it is not a Lunaris computer ("VNC",
+    /// "RustDesk"…), "" for one that is.
+    pub kind: String,
+    /// The Lunaris computer it is reached through, "" for none.
+    pub via: String,
+    pub can_files: bool,
+}
+
+/// The list's id of a source: its computer's, then its own.
+pub fn source_key(host_id: &str, source_id: &str) -> String {
+    format!("{host_id}/{source_id}")
+}
+
+/// The computer, and the source on it, that an id of the list names.
+pub fn split_key(id: &str) -> (&str, Option<&str>) {
+    match id.split_once('/') {
+        Some((host, source)) if !source.is_empty() => (host, Some(source)),
+        _ => (id, None),
+    }
 }
 
 impl Host {
+    pub fn of_source(source: &Source) -> Host {
+        Host {
+            id: source_key(&source.host_id, &source.id),
+            name: if source.name.trim().is_empty() { source.id.clone() } else { source.name.clone() },
+            status: if source.online { "Online" } else { "Offline" }.to_string(),
+            os: String::new(),
+            version: String::new(),
+            addresses: source.address.iter().filter(|a| !a.is_empty()).cloned().collect(),
+            favourite: false,
+            last_used: 0,
+            can_wake: false,
+            needs_approval: false,
+            // "RustDesk (by IP address)": how it was added says little here.
+            kind: source.connector_name.split(" (").next().unwrap_or("").trim().to_string(),
+            via: source.host_name.clone(),
+            // Not known (its computer is away): offered, as on the web page.
+            can_files: source.capabilities.is_none_or(|c| c.files),
+        }
+    }
+
     /// As the server lists it, nothing local yet.
     pub fn of(info: &HostInfo) -> Host {
         let status = match info.status {
@@ -215,6 +292,9 @@ impl Host {
             last_used: 0,
             can_wake: info.can_wake,
             needs_approval: info.needs_approval,
+            kind: String::new(),
+            via: String::new(),
+            can_files: true,
         }
     }
 
@@ -224,14 +304,16 @@ impl Host {
 }
 
 /// The server's list as the home window shows it: without the server's own
-/// gateway (it has no screen; the web page leaves it out too), each with
+/// gateway (it has no screen; the web page leaves it out too), with the
+/// computers of other kinds (`sources`), each with
 /// its favourite mark and last use, sorted.
-pub fn arrange(infos: &[HostInfo], lists: &Lists) -> Vec<Host> {
+pub fn arrange(infos: &[HostInfo], sources: &[Source], lists: &Lists) -> Vec<Host> {
     let mut hosts: Vec<Host> = infos
         .iter()
         .filter(|info| !info.gateway)
-        .map(|info| {
-            let mut host = Host::of(info);
+        .map(Host::of)
+        .chain(sources.iter().map(Host::of_source))
+        .map(|mut host| {
             host.favourite = lists.favourites.iter().any(|f| *f == host.id);
             host.last_used = lists.recent.get(&host.id).copied().unwrap_or(0);
             host
@@ -487,17 +569,6 @@ pub fn session_args(base_url: &str, token: &str, host_id: &str, host_name: &str)
     })
 }
 
-/// Makes `args` the session to start and tells the window, exactly as a
-/// trusted link does (deeplink.rs `start_session`): the window's handler of
-/// `DeepLinkReceived` then calls `StreamBridge.start_stream()`.
-pub fn start_stream(args: AppArgs) {
-    *crate::bridge::ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(args);
-    crate::bridge::PENDING_EVENTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(crate::bridge::PendingDashboardEvent::DeepLinkReceived { url: "lunaris://connect".to_string() });
-}
-
 /// Opens the file connection of `args`'s computer (files.rs), without a
 /// stream: what `StreamBridge.files_open_current()` does for the session
 /// being shown. The window still has to show the file manager page.
@@ -508,6 +579,22 @@ pub fn open_files(args: AppArgs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computers_of_other_kinds_are_listed_with_the_rest() {
+        let sources: Vec<Source> = serde_json::from_str(r#"[
+            {"host_id":"g","host_name":"huypc","id":"mac-1","name":"mac","connector":"vnc","connector_name":"VNC","online":true,"address":"10.0.0.5:5900","capabilities":{"input":true}},
+            {"host_id":"g","host_name":"huypc","id":"den-2","name":"","connector":"rustdesk","connector_name":"RustDesk (by IP address)","online":false}]"#).unwrap();
+        let mut lists = Lists::default();
+        lists.favourites.push("g/den-2".into());
+        let shown = arrange(&[], &sources, &lists);
+        let of = |h: &Host| (h.id.clone(), h.name.clone(), h.kind.clone(), h.status.clone(), h.can_files);
+        assert_eq!(of(&shown[0]), ("g/den-2".into(), "den-2".into(), "RustDesk".into(), "Offline".into(), true));
+        assert_eq!(of(&shown[1]), ("g/mac-1".into(), "mac".into(), "VNC".into(), "Online".into(), false));
+        assert_eq!((shown[1].via.as_str(), shown[1].addresses.as_slice()), ("huypc", &["10.0.0.5:5900".to_string()][..]));
+        assert_eq!(split_key("g/mac-1"), ("g", Some("mac-1")));
+        assert_eq!(split_key("g"), ("g", None));
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A server that answers one request with `status` and `body`, and
@@ -595,7 +682,7 @@ mod tests {
             json!({
                 "id": OFFICE, "name": "Office PC", "status": "Online", "os": "windows", "version": "0.11.2",
                 "addresses": ["192.168.10.45", "100.64.0.3"], "favourite": false, "lastUsed": 1_800_000_000u64,
-                "canWake": false, "needsApproval": false
+                "canWake": false, "needsApproval": false, "kind": "", "via": "", "canFiles": true
             })
         );
         assert_eq!(value[0]["favourite"], json!(true));
@@ -619,7 +706,7 @@ mod tests {
             favourite,
             last_used: 0,
             can_wake: false,
-            needs_approval: false,
+            needs_approval: false, kind: String::new(), via: String::new(), can_files: true,
         }
     }
 

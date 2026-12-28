@@ -8,12 +8,23 @@
 ; windeployqt'ed) in .\lunaris-client\. The file keeps the agent's name
 ; (lunaris-agent-installer-windows.exe): agents update themselves with it.
 ;
-; The viewer opens the computers of a Lunaris server from its web page
-; (lunaris:// links). Sharing this computer is a choice: on when the computer
-; already shares (an upgrade), when the installer carries a join code (the
-; server's "Add computer" link) and when it runs silently (the server's
-; one-line install, the agent's own update); off for a computer that only
-; views others. Unchosen, the agent program is there but nothing of it runs.
+; The first page asks what Lunaris is for (PurposePage): control and be
+; controlled (the default), control only, be controlled only, a server of
+; one's own, or the parts one by one (the components page). Unchosen, the
+; agent program is there but nothing of it runs.
+;
+; With /DSERVER_SETUP=<path of the server's own installer>
+; (server-installer.nsi, built first), the component "Lunaris server" runs
+; it silently: the server keeps its own folder, service, data and entry in
+; Apps, and is removed there (this installer and its uninstaller never
+; remove it). An agent installed with it joins it.
+;
+; Silent (/S), for many computers: /PURPOSE=both | control | share | server
+; (server, app and agent) | server-only. Without it: what is installed is
+; kept, and the agent's service is added (the server's one-line install);
+; with /UPDATE (the agent's own update) nothing is added. The choices are
+; kept in HKLM\Software\Lunaris Agent (Parts = 1: Viewer, Helper,
+; VirtualScreen; sharing is the service itself).
 ;
 ; The agent has no window: it runs as the LunarisAgentService Windows service
 ; (as SYSTEM in the console session, agent/src/win_service.rs), installed and
@@ -40,6 +51,10 @@
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
+!include "FileFunc.nsh"
+!include "WordFunc.nsh"
+!include "Sections.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -66,6 +81,8 @@ RequestExecutionLevel admin
 Unicode true
 
 !define MUI_ABORTWARNING
+; The descriptions under the list: the names have room.
+!define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
 ; What the last page says: set in .onInit, and after joining a server.
@@ -77,14 +94,33 @@ Unicode true
 ; install and where are skipped (the defaults).
 Var HasCode
 Var FinishText
+Var Purpose          ; both | control | share | server | custom
+Var ServerUse        ; 1: with "server", the app and the agent too
+Var Updating         ; 1: /UPDATE, the agent's own update
+Var PurposeAsked     ; /PURPOSE=..., "" for none
+Var ServerPort       ; the server installed now, "" for none
+Var ServerCodeFile   ; its one-time setup code, until it has an account
+
+; The last page: open the app, set the server up. Shown when they apply
+; (FinishShow).
+!define MUI_FINISHPAGE_TEXT_LARGE
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(RunLunaris)"
+!define MUI_FINISHPAGE_RUN_FUNCTION OpenLunaris
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(RunServerSetup)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION OpenServerSetup
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWithCode
+Page custom PurposePage PurposeLeave
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUnlessCustom
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ComponentsLeave
 !insertmacro MUI_PAGE_COMPONENTS
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWithCode
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -93,10 +129,74 @@ Var FinishText
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Vietnamese"
 
-LangString FinishViewer ${LANG_ENGLISH} "Lunaris is installed. Open a computer from your Lunaris server's web page (Open in the Lunaris app).$\r$\n$\r$\nThis computer is not shared. To share it, run the installer from the server's $\"Add computer$\" link."
-LangString FinishViewer ${LANG_VIETNAMESE} "Đã cài Lunaris. Mở một máy tính từ trang web của máy chủ Lunaris (Mở trong ứng dụng Lunaris).$\r$\n$\r$\nMáy này chưa được chia sẻ. Để chia sẻ, chạy bộ cài tải bằng link $\"Thêm máy tính$\" của máy chủ."
-LangString FinishPlain ${LANG_ENGLISH} "Lunaris Agent is installed and runs as the $\"Lunaris Agent$\" Windows service (it starts at boot).$\r$\n$\r$\nTo join a Lunaris server: open Lunaris Agent from the Start menu and sign in or paste a join code, or download the installer again with the server's $\"Add computer$\" link.$\r$\n$\r$\nSettings, log: %ProgramData%\Lunaris."
-LangString FinishPlain ${LANG_VIETNAMESE} "Lunaris Agent đã được cài và chạy như dịch vụ Windows $\"Lunaris Agent$\" (tự chạy khi bật máy).$\r$\n$\r$\nĐể nối vào một máy chủ Lunaris: mở Lunaris Agent trong menu Start rồi đăng nhập hoặc dán mã tham gia, hoặc tải lại bộ cài bằng link $\"Thêm máy tính$\" của máy chủ.$\r$\n$\r$\nThiết lập, nhật ký: %ProgramData%\Lunaris."
+LangString FinishViewer ${LANG_ENGLISH} "Lunaris is installed. Open it, type the ID of the other computer and its password.$\r$\n$\r$\nThis computer cannot be controlled. To change that, run this installer again."
+LangString FinishViewer ${LANG_VIETNAMESE} "Đã cài Lunaris. Mở ứng dụng, nhập ID và mật khẩu của máy kia.$\r$\n$\r$\nKhông ai điều khiển được máy này. Muốn đổi, chạy lại bộ cài."
+LangString FinishBoth ${LANG_ENGLISH} "Lunaris is installed.$\r$\n$\r$\nTo control another computer, open Lunaris and type its ID.$\r$\n$\r$\nTo let someone control this one, turn it on in Lunaris: your ID and password are shown there. Until then nobody gets in by ID."
+LangString FinishBoth ${LANG_VIETNAMESE} "Đã cài Lunaris.$\r$\n$\r$\nĐể điều khiển máy khác, mở Lunaris và nhập ID của máy đó.$\r$\n$\r$\nĐể người khác điều khiển máy này, bật trong Lunaris: ID và mật khẩu hiện ở đó. Khi chưa bật, không ai vào được bằng ID."
+LangString FinishPlain ${LANG_ENGLISH} "Lunaris is installed and starts with Windows.$\r$\n$\r$\nOpen it from its icon in the tray to turn on the ID and see the password, or to join a Lunaris server.$\r$\n$\r$\nSettings, log: %ProgramData%\Lunaris."
+LangString FinishPlain ${LANG_VIETNAMESE} "Đã cài Lunaris, tự chạy cùng Windows.$\r$\n$\r$\nMở từ biểu tượng ở khay hệ thống để bật ID và xem mật khẩu, hoặc để tham gia một máy chủ Lunaris.$\r$\n$\r$\nThiết lập, nhật ký: %ProgramData%\Lunaris."
+LangString FinishServer ${LANG_ENGLISH} "The Lunaris server runs on this computer. Keep it on.$\r$\n$\r$\nNext, choose the administrator's name and password on its page, http://localhost:$ServerPort, then sign in to Lunaris with them."
+LangString FinishServer ${LANG_VIETNAMESE} "Máy chủ Lunaris đang chạy trên máy này. Hãy để máy luôn bật.$\r$\n$\r$\nTiếp theo, đặt tên và mật khẩu quản trị ở trang http://localhost:$ServerPort, rồi dùng tài khoản đó để đăng nhập trong Lunaris."
+LangString RunLunaris ${LANG_ENGLISH} "Open Lunaris"
+LangString RunLunaris ${LANG_VIETNAMESE} "Mở Lunaris"
+LangString RunServerSetup ${LANG_ENGLISH} "Create the administrator account now"
+LangString RunServerSetup ${LANG_VIETNAMESE} "Tạo tài khoản quản trị ngay"
+LangString PurposeTitle ${LANG_ENGLISH} "What is Lunaris for on this computer?"
+LangString PurposeTitle ${LANG_VIETNAMESE} "Bạn dùng Lunaris trên máy này để làm gì?"
+LangString PurposeSub ${LANG_ENGLISH} "You can change this later: run the installer again."
+LangString PurposeSub ${LANG_VIETNAMESE} "Có thể đổi sau này: chạy lại bộ cài."
+LangString PurposeBoth ${LANG_ENGLISH} "Control other computers and be controlled (recommended)"
+LangString PurposeBoth ${LANG_VIETNAMESE} "Điều khiển máy khác và cho điều khiển máy này (khuyên dùng)"
+LangString PurposeBothSub ${LANG_ENGLISH} "Nobody gets in by ID until you turn it on in Lunaris."
+LangString PurposeBothSub ${LANG_VIETNAMESE} "Khi bạn chưa bật trong Lunaris thì không ai vào được bằng ID."
+LangString PurposeControl ${LANG_ENGLISH} "Only control other computers"
+LangString PurposeControl ${LANG_VIETNAMESE} "Chỉ điều khiển máy khác"
+LangString PurposeControlSub ${LANG_ENGLISH} "Nothing runs in the background."
+LangString PurposeControlSub ${LANG_VIETNAMESE} "Không có gì chạy nền."
+LangString PurposeShare ${LANG_ENGLISH} "Only be controlled"
+LangString PurposeShare ${LANG_VIETNAMESE} "Chỉ cho điều khiển máy này"
+LangString PurposeShareSub ${LANG_ENGLISH} "For a computer nobody sits at, or at work."
+LangString PurposeShareSub ${LANG_VIETNAMESE} "Cho máy không có người ngồi, hoặc máy ở công ty."
+LangString PurposeServer ${LANG_ENGLISH} "Set up a Lunaris server of your own"
+LangString PurposeServer ${LANG_VIETNAMESE} "Lập máy chủ Lunaris riêng"
+LangString PurposeServerSub ${LANG_ENGLISH} "For many computers and accounts. This computer must stay on. If there is a server already, join that one instead."
+LangString PurposeServerSub ${LANG_VIETNAMESE} "Để quản lý nhiều máy và tài khoản. Máy này phải luôn bật. Nếu đã có máy chủ, hãy tham gia máy chủ đó."
+LangString PurposeServerUse ${LANG_ENGLISH} "Also control and be controlled on this computer"
+LangString PurposeServerUse ${LANG_VIETNAMESE} "Dùng cả máy này để điều khiển và được điều khiển"
+LangString PurposeCustom ${LANG_ENGLISH} "Choose the parts myself"
+LangString PurposeCustom ${LANG_VIETNAMESE} "Tự chọn từng phần"
+LangString PurposeUnshare ${LANG_ENGLISH} "This computer can be controlled now. With this choice it no longer can. Continue?"
+LangString PurposeUnshare ${LANG_VIETNAMESE} "Máy này đang cho phép điều khiển. Với lựa chọn này sẽ không ai điều khiển được nữa. Tiếp tục?"
+LangString NeedPart ${LANG_ENGLISH} "Choose at least one of: the app, sharing this computer, the server."
+LangString NeedPart ${LANG_VIETNAMESE} "Chọn ít nhất một phần: ứng dụng, cho điều khiển máy này, hoặc máy chủ."
+LangString NameViewer ${LANG_ENGLISH} "Control other computers (the Lunaris app)"
+LangString NameViewer ${LANG_VIETNAMESE} "Điều khiển máy khác (ứng dụng Lunaris)"
+LangString NameShare ${LANG_ENGLISH} "Let this computer be controlled (Windows service)"
+LangString NameShare ${LANG_VIETNAMESE} "Cho điều khiển máy này (dịch vụ Windows)"
+LangString NameHelper ${LANG_ENGLISH} "Tray icon (who is connected, chat)"
+LangString NameHelper ${LANG_VIETNAMESE} "Biểu tượng khay (ai đang kết nối, trò chuyện)"
+LangString NameMouse ${LANG_ENGLISH} "Game mouse driver (usbip-win2)"
+LangString NameMouse ${LANG_VIETNAMESE} "Trình điều khiển chuột cho game (usbip-win2)"
+LangString NameScreen ${LANG_ENGLISH} "Virtual screen (Virtual Display Driver)"
+LangString NameScreen ${LANG_VIETNAMESE} "Màn hình ảo (Virtual Display Driver)"
+LangString NameServer ${LANG_ENGLISH} "Lunaris server"
+LangString NameServer ${LANG_VIETNAMESE} "Máy chủ Lunaris"
+LangString AboutViewer ${LANG_ENGLISH} "Opens other computers by ID, or those of a Lunaris server."
+LangString AboutViewer ${LANG_VIETNAMESE} "Mở máy khác bằng ID, hoặc các máy của một máy chủ Lunaris."
+LangString AboutShare ${LANG_ENGLISH} "Runs in the background, also before anyone signs in to Windows."
+LangString AboutShare ${LANG_VIETNAMESE} "Chạy nền, kể cả khi chưa ai đăng nhập Windows."
+LangString AboutHelper ${LANG_ENGLISH} "Shows who is connected, asks before anyone connects without the password, and shows the chat."
+LangString AboutHelper ${LANG_VIETNAMESE} "Cho biết ai đang kết nối, hỏi trước khi có người vào không cần mật khẩu, và hiện trò chuyện."
+LangString AboutMouse ${LANG_ENGLISH} "For games whose anti-cheat ignores injected mouse moves (League of Legends). Not installed when it is there already."
+LangString AboutMouse ${LANG_VIETNAMESE} "Cho game có chống gian lận bỏ qua chuột giả lập (League of Legends). Bỏ qua nếu đã có sẵn."
+LangString AboutScreen ${LANG_ENGLISH} "A screen of any size with no monitor. Turned off; on only while someone views it."
+LangString AboutScreen ${LANG_VIETNAMESE} "Màn hình mọi kích thước, không cần màn hình thật. Luôn tắt, chỉ bật khi có người xem."
+LangString AboutServer ${LANG_ENGLISH} "Accounts, computers and a web page for them. In its own folder, and removed on its own in Apps."
+LangString AboutServer ${LANG_VIETNAMESE} "Tài khoản, danh sách máy và trang quản lý. Nằm ở thư mục riêng, gỡ riêng trong Ứng dụng."
+LangString InstallingServer ${LANG_ENGLISH} "Installing the Lunaris server..."
+LangString InstallingServer ${LANG_VIETNAMESE} "Đang cài máy chủ Lunaris..."
+LangString ServerFailed ${LANG_ENGLISH} "The Lunaris server could not be installed. Everything else is installed."
+LangString ServerFailed ${LANG_VIETNAMESE} "Chưa cài được máy chủ Lunaris. Các phần khác đã cài xong."
 LangString FinishJoined ${LANG_ENGLISH} "All done. This computer has joined the Lunaris server and shows up there in a moment.$\r$\n$\r$\nLunaris Agent starts by itself with Windows. Its icon in the tray shows who is connected."
 LangString FinishJoined ${LANG_VIETNAMESE} "Xong. Máy này đã được nối vào máy chủ Lunaris và sẽ hiện ra ở đó trong giây lát.$\r$\n$\r$\nLunaris Agent tự chạy cùng Windows. Biểu tượng của nó ở khay hệ thống cho biết ai đang kết nối."
 LangString FinishJoinFailed ${LANG_ENGLISH} "Lunaris Agent is installed, but this computer could not join the server. The link may have expired: ask for a new one and run the new installer."
@@ -108,6 +208,28 @@ LangString JoinFailed ${LANG_VIETNAMESE} "Máy này chưa nối được vào m�
 
 Function .onInit
   StrCpy $FinishText "$(FinishPlain)"
+  StrCpy $ServerPort ""
+  StrCpy $ServerUse 1
+  StrCpy $Updating 0
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/PURPOSE=" $PurposeAsked
+  ${If} ${Errors}
+    StrCpy $PurposeAsked ""
+  ${EndIf}
+  ${Select} $PurposeAsked
+    ${Case5} "" "both" "control" "share" "server"
+    ${Case} "server-only"
+    ${CaseElse}
+      MessageBox MB_OK|MB_ICONSTOP "/PURPOSE=both, control, share, server or server-only" /SD IDOK
+      SetErrorLevel 2
+      Quit
+  ${EndSelect}
   ; The join code, if any, is in the last few kB: a line that starts with
   ; the mark (FileRead stops at line ends and NUL bytes).
   StrCpy $HasCode 0
@@ -133,6 +255,110 @@ Function SkipWithCode
     Abort
 FunctionEnd
 
+Function SkipUnlessCustom
+  ${If} $HasCode == 1
+  ${OrIf} $Purpose != "custom"
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; ---- What is this computer for -------------------------------------------------
+Var PurposeRadio     ; the five choices, in the order of the page
+Var PurposeRadio2
+Var PurposeRadio3
+Var PurposeRadio4
+Var PurposeRadio5
+Var ServerUseBox
+
+!macro PurposeChoice Var Top Text Value
+  ${NSD_CreateRadioButton} 0 ${Top}u 100% 10u "${Text}"
+  Pop ${Var}
+  ${NSD_OnClick} ${Var} PurposeClicked
+  ${If} $Purpose == "${Value}"
+    ${NSD_Check} ${Var}
+  ${EndIf}
+!macroend
+!macro PurposeNote Top Lines Text
+  ${NSD_CreateLabel} 12u ${Top}u 95% ${Lines}u "${Text}"
+  Pop $0
+  SetCtlColors $0 "666666" transparent
+!macroend
+
+Function PurposePage
+  ${If} $HasCode == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(PurposeTitle)" "$(PurposeSub)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  !insertmacro PurposeChoice $PurposeRadio 0 "$(PurposeBoth)" both
+  !insertmacro PurposeNote 11 9 "$(PurposeBothSub)"
+  !insertmacro PurposeChoice $PurposeRadio2 24 "$(PurposeControl)" control
+  !insertmacro PurposeNote 35 9 "$(PurposeControlSub)"
+  !insertmacro PurposeChoice $PurposeRadio3 48 "$(PurposeShare)" share
+  !insertmacro PurposeNote 59 9 "$(PurposeShareSub)"
+!ifdef SERVER_SETUP
+  !insertmacro PurposeChoice $PurposeRadio4 72 "$(PurposeServer)" server
+  !insertmacro PurposeNote 83 18 "$(PurposeServerSub)"
+  ${NSD_CreateCheckBox} 12u 102u 95% 10u "$(PurposeServerUse)"
+  Pop $ServerUseBox
+  ${If} $ServerUse == 1
+    ${NSD_Check} $ServerUseBox
+  ${EndIf}
+!endif
+  !insertmacro PurposeChoice $PurposeRadio5 118 "$(PurposeCustom)" custom
+  Call PurposeEnable
+  nsDialogs::Show
+FunctionEnd
+
+Function PurposeClicked
+  Pop $0
+  Call PurposeRead
+  Call PurposeEnable
+FunctionEnd
+
+Function PurposeEnable
+!ifdef SERVER_SETUP
+  ${If} $Purpose == "server"
+    EnableWindow $ServerUseBox 1
+  ${Else}
+    EnableWindow $ServerUseBox 0
+  ${EndIf}
+!endif
+FunctionEnd
+
+Function PurposeRead
+  ${NSD_GetState} $PurposeRadio $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Purpose "both"
+  ${EndIf}
+  ${NSD_GetState} $PurposeRadio2 $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Purpose "control"
+  ${EndIf}
+  ${NSD_GetState} $PurposeRadio3 $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Purpose "share"
+  ${EndIf}
+!ifdef SERVER_SETUP
+  ${NSD_GetState} $PurposeRadio4 $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Purpose "server"
+  ${EndIf}
+  ${NSD_GetState} $ServerUseBox $0
+  StrCpy $ServerUse 0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $ServerUse 1
+  ${EndIf}
+!endif
+  ${NSD_GetState} $PurposeRadio5 $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Purpose "custom"
+  ${EndIf}
+FunctionEnd
 
 ; The agent's Windows service (LunarisAgentService, `--install-service`, see
 ; agent/src/win_service.rs) runs the program from its install folder, which
@@ -276,6 +502,14 @@ Function un.BadRel
   Exch $R0
 FunctionEnd
 
+!macro RecordPart Name Section
+  StrCpy $0 0
+  ${If} ${SectionIsSelected} ${Section}
+    StrCpy $0 1
+  ${EndIf}
+  WriteRegDWORD HKLM "Software\${APP}" "${Name}" $0
+!macroend
+
 Section "-Files"
   Call CheckInstDir
   StrCmp $InstDirOk 1 +3
@@ -335,7 +569,7 @@ SectionEnd
 ; The viewer (lunaris-client.exe, Qt): "Lunaris" in the Start menu opens the
 ; computers of a server; a lunaris:// link of the server's web page opens its
 ; computer.
-Section "Viewer (open computers from the server's web page)" SecViewer
+Section "$(NameViewer)" SecViewer
   ; The "Lunaris Client" of earlier versions goes (its own uninstaller,
   ; silent and in place; the files it does not know of stay).
   ReadRegStr $0 HKLM "${OLD_CLIENT_UNINST}" "UninstallString"
@@ -373,7 +607,7 @@ SectionEnd
 
 ; Sharing this computer: the LunarisAgentService service runs the agent
 ; (installed and started below, in "-Service and records").
-Section "Share this computer (Lunaris Agent service)" SecShare
+Section "$(NameShare)" SecShare
   StrCpy $ShareChosen 1
 !ifdef USBIP_SETUP
   ; The game mouse's driver setup, beside the agent: the server's
@@ -397,7 +631,7 @@ SectionEnd
 ; machine-wide Run key, unelevated in each user's own session; users can turn
 ; it off in Task Manager's Startup apps. Without it only the password lets
 ; anyone in.
-Section "Approval helper (accept connections on this screen)" SecHelper
+Section "$(NameHelper)" SecHelper
   SetOutPath "$INSTDIR"
   File /r "..\..\lunaris-approval-helper\*"
   StrCpy $HelperChosen 1
@@ -421,7 +655,7 @@ SectionEnd
 !ifndef USBIP_LICENSE
   !error "USBIP_SETUP needs USBIP_LICENSE (usbip-win2's LICENSE.txt)"
 !endif
-Section "Game mouse driver (usbip-win2)" SecGameMouse
+Section "$(NameMouse)" SecGameMouse
   SetRegView 64
   ReadRegStr $0 HKLM "${USBIP_UNINST}" "DisplayVersion"
   SetRegView 32
@@ -452,7 +686,7 @@ SectionEnd
 !ifndef VDD_LICENSE
   !error "VDD_DIR needs VDD_LICENSE (the Virtual Display Driver's LICENSE)"
 !endif
-Section "Virtual screen (Virtual Display Driver)" SecVirtualDisplay
+Section "$(NameScreen)" SecVirtualDisplay
   SetOutPath "$INSTDIR\drivers\vdd"
   File "${VDD_DIR}\MttVDD.inf"
   File "${VDD_DIR}\MttVDD.cat"
@@ -475,7 +709,72 @@ Section "Virtual screen (Virtual Display Driver)" SecVirtualDisplay
 SectionEnd
 !endif
 
+; The server: its own installer (server-installer.nsi), run silently. A
+; newer one on this computer (it updates itself) stays.
+!ifdef SERVER_SETUP
+Section /o "$(NameServer)" SecServer
+  StrCpy $1 ""
+  nsExec::Exec 'sc query LunarisServer'
+  Pop $0
+  ${If} $0 == 0
+    ReadRegStr $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Lunaris Server" "DisplayVersion"
+  ${EndIf}
+  StrCpy $2 0
+  ${If} $1 != ""
+    ${VersionCompare} "$1" "${VERSION}" $2
+  ${EndIf}
+  ${If} $2 == 1
+    DetailPrint "Lunaris server $1 is newer: kept"
+    StrCpy $0 0
+  ${Else}
+    DetailPrint "$(InstallingServer)"
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\lunaris-server-setup.exe" "${SERVER_SETUP}"
+    ExecWait '"$PLUGINSDIR\lunaris-server-setup.exe" /S' $0
+    Delete "$PLUGINSDIR\lunaris-server-setup.exe"
+  ${EndIf}
+  ${If} $0 == 0
+    ; Its installer says which port it serves.
+    ReadRegStr $ServerPort HKLM "Software\Lunaris Server" "Port"
+    ${If} $ServerPort == ""
+      StrCpy $ServerPort "8090"
+    ${EndIf}
+    SetShellVarContext all
+    StrCpy $ServerCodeFile "$APPDATA\Lunaris\Server\setup_code.txt"
+    SetShellVarContext current
+  ${Else}
+    DetailPrint "The server's installer ended with $0"
+    SetErrorLevel 3
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(ServerFailed)" /SD IDOK
+  ${EndIf}
+SectionEnd
+!endif
+
 Section "-Service and records"
+  ; Parts of an earlier install that are not chosen any more: their program
+  ; goes, so that nothing starts it (the libraries may be another part's).
+  ${IfNot} ${SectionIsSelected} ${SecViewer}
+    Delete "$INSTDIR\${CLIENT}"
+    ReadRegStr $0 HKLM "Software\Classes\lunaris\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\${CLIENT}" "%1"'
+      DeleteRegKey HKLM "Software\Classes\lunaris"
+    ${EndIf}
+    ReadRegStr $0 HKCU "Software\Classes\lunaris\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\${CLIENT}" "%1"'
+      DeleteRegKey HKCU "Software\Classes\lunaris"
+    ${EndIf}
+  ${EndIf}
+  ${If} $HelperChosen != 1
+    Delete "$INSTDIR\lunaris-approval-helper.exe"
+  ${EndIf}
+  ; What was chosen, for the next install (ChooseDefaults).
+  WriteRegDWORD HKLM "Software\${APP}" "Parts" 1
+  !insertmacro RecordPart "Viewer" ${SecViewer}
+  !insertmacro RecordPart "Helper" ${SecHelper}
+!ifdef VDD_DIR
+  !insertmacro RecordPart "VirtualScreen" ${SecVirtualDisplay}
+!endif
+
   ; Record what was installed so the uninstaller removes exactly that.
   FileOpen $LogFile "$INSTDIR\install.log" w
   Push ""
@@ -575,6 +874,41 @@ Section "-Service and records"
       StrCpy $FinishText "$(FinishJoined)"
   join_done:
 
+  ; With the server installed on this computer: an agent that has no server
+  ; yet joins it, with the server's own agent token (readable by
+  ; administrators only, given on stdin).
+  ${If} $ServerPort != ""
+    StrCpy $FinishText "$(FinishServer)"
+    ${If} $ShareChosen == 1
+      SetShellVarContext all
+      StrCpy $3 "$APPDATA\Lunaris\Server\server_token.txt"
+      SetShellVarContext current
+      nsExec::Exec '"$SYSDIR\cmd.exe" /c ""$INSTDIR\${EXE}" --system status | "$SYSDIR\findstr.exe" /C:"Server:          none" /C:"no config yet""'
+      Pop $0
+      ${If} $0 == 0
+      ${AndIf} ${FileExists} "$3"
+        DetailPrint "$(JoiningServer)"
+        nsExec::Exec '"$SYSDIR\cmd.exe" /c ""$INSTDIR\${EXE}" --system set server-token - < "$3""'
+        Pop $0
+        nsExec::Exec '"$INSTDIR\${EXE}" --system set server ws://127.0.0.1:$ServerPort'
+        Pop $1
+        ${If} $0 == 0
+        ${AndIf} $1 == 0
+          nsExec::Exec 'net stop LunarisAgentService'
+          Pop $0
+          nsExec::Exec 'net start LunarisAgentService'
+          Pop $0
+        ${Else}
+          DetailPrint "This computer did not join its server ($0, $1)"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $ShareChosen == 1
+  ${AndIf} $HasCode != 1
+  ${AndIf} ${SectionIsSelected} ${SecViewer}
+    StrCpy $FinishText "$(FinishBoth)"
+  ${EndIf}
+
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
   StrCmp $HelperChosen 1 0 helper_done
@@ -596,44 +930,264 @@ Section "-Service and records"
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecViewer} "The window of a remote computer, opened from the Lunaris server's web page (lunaris:// links)."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecShare} "Share this computer: the agent runs as the Lunaris Agent Windows service and is managed from the server's web page."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "With sharing: a tray program that asks the person at this computer before anyone connects without the password, and shows the chat."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecViewer} "$(AboutViewer)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecShare} "$(AboutShare)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "$(AboutHelper)"
 !ifdef USBIP_SETUP
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecGameMouse} "With sharing: usbip-win2, the driver of the agent's game mouse, for games whose anti-cheat ignores injected mouse moves (League of Legends). Not installed when it is there already."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecGameMouse} "$(AboutMouse)"
 !endif
 !ifdef VDD_DIR
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecVirtualDisplay} "With sharing: a virtual screen that viewers can show at any size, with no monitor. Installed turned off; on only while a viewer shows it."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecVirtualDisplay} "$(AboutScreen)"
+!endif
+!ifdef SERVER_SETUP
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "$(AboutServer)"
 !endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
-; What is ticked at first: the viewer always; sharing and its tray when the
-; computer shares already (the service is there), when this installer
-; carries a join code, and when it runs silently (the server's one-line
-; install, the agent's own update from the server); not for a computer that
-; only views others (they can be ticked).
+; ---- What is ticked ------------------------------------------------------------
+!macro Tick Section On
+  ${If} ${On} == 1
+    !insertmacro SelectSection ${Section}
+  ${Else}
+    !insertmacro UnselectSection ${Section}
+  ${EndIf}
+!macroend
+
+; The parts: $R1 the app, $R2 sharing, $R3 its tray, $R4 the virtual screen,
+; $R5 the server.
+Function TickParts
+  !insertmacro Tick ${SecViewer} $R1
+  !insertmacro Tick ${SecShare} $R2
+  !insertmacro Tick ${SecHelper} $R3
+!ifdef VDD_DIR
+  !insertmacro Tick ${SecVirtualDisplay} $R4
+!endif
+!ifdef SERVER_SETUP
+  !insertmacro Tick ${SecServer} $R5
+!endif
+FunctionEnd
+
+; $Purpose (not "custom") into the parts.
+Function ApplyPurpose
+  StrCpy $R1 0
+  StrCpy $R2 0
+  StrCpy $R5 0
+  ${If} $Purpose == "both"
+  ${OrIf} $Purpose == "control"
+    StrCpy $R1 1
+  ${EndIf}
+  ${If} $Purpose == "both"
+  ${OrIf} $Purpose == "share"
+    StrCpy $R2 1
+  ${EndIf}
+  ${If} $Purpose == "server"
+    StrCpy $R1 $ServerUse
+    StrCpy $R2 $ServerUse
+    StrCpy $R5 1
+  ${EndIf}
+  StrCpy $R3 $R2
+  StrCpy $R4 $R2
+  Call TickParts
+FunctionEnd
+
+; What is ticked at first, and which purpose the page shows.
 Function ChooseDefaults
   nsExec::Exec 'sc query LunarisAgentService'
   Pop $0
-  StrCmp $0 0 cd_share
-  StrCmp $HasCode 1 cd_share
-  IfSilent cd_share
-    SectionSetFlags ${SecShare} 0
-    SectionSetFlags ${SecHelper} 0
+  StrCpy $R2 0
+  ${If} $0 == 0
+    StrCpy $R2 1
+  ${EndIf}
+  ReadRegStr $R6 HKLM "Software\${APP}" "InstallDir"
+  ReadRegDWORD $R7 HKLM "Software\${APP}" "Parts"
+  StrCpy $R5 0
+  ${If} $R7 == 1
+    ReadRegDWORD $R1 HKLM "Software\${APP}" "Viewer"
+    ReadRegDWORD $R3 HKLM "Software\${APP}" "Helper"
+    ReadRegDWORD $R4 HKLM "Software\${APP}" "VirtualScreen"
+    ; The server's one-line install: this computer is to be shared.
+    ${If} ${Silent}
+    ${AndIf} $Updating != 1
+    ${AndIf} $R2 != 1
+      StrCpy $R2 1
+      StrCpy $R3 1
+      StrCpy $R4 1
+    ${EndIf}
+  ${Else}
+    ; Installed before the parts were kept, or not at all.
+    StrCpy $R1 1
+    ${If} ${Silent}
+      StrCpy $R2 1
+    ${EndIf}
+    StrCpy $R3 $R2
+    StrCpy $R4 $R2
+  ${EndIf}
+
 !ifdef USBIP_SETUP
-    SectionSetFlags ${SecGameMouse} 0
+  ; The game mouse's driver: only when it is asked for by name.
+  !insertmacro UnselectSection ${SecGameMouse}
 !endif
-!ifdef VDD_DIR
-    SectionSetFlags ${SecVirtualDisplay} 0
+
+  ${If} $HasCode == 1
+    StrCpy $R1 1
+    StrCpy $R2 1
+    StrCpy $R3 1
+    StrCpy $R4 1
+    StrCpy $Purpose "both"
+    Call TickParts
+    Return
+  ${EndIf}
+  ${If} $PurposeAsked != ""
+    StrCpy $Purpose $PurposeAsked
+    ${If} $PurposeAsked == "server-only"
+      StrCpy $Purpose "server"
+      StrCpy $ServerUse 0
+    ${EndIf}
+    Call ApplyPurpose
+    Return
+  ${EndIf}
+  ${If} ${Silent}
+    Call TickParts
+    Return
+  ${EndIf}
+
+  ; With pages: the server that is here already counts too.
+!ifdef SERVER_SETUP
+  nsExec::Exec 'sc query LunarisServer'
+  Pop $0
+  ${If} $0 == 0
+    StrCpy $R5 1
+  ${EndIf}
 !endif
-  cd_share:
-!ifdef USBIP_SETUP
-  ; A silent install (the server's one-line install, the agent's own update)
-  ; adds no driver unasked: the person installs it from here or the
-  ; computer's page.
-  IfSilent 0 +2
-    SectionSetFlags ${SecGameMouse} 0
+  ${If} $R6 == ""
+    ; New here.
+    ${If} $R5 == 1
+      StrCpy $Purpose "server"
+    ${Else}
+      StrCpy $Purpose "both"
+    ${EndIf}
+    Call ApplyPurpose
+    Return
+  ${EndIf}
+  StrCpy $Purpose "custom"
+  ${If} $R2 == $R3
+  ${AndIf} $R2 == $R4
+    ${Select} "$R1$R2$R5"
+      ${Case} "110"
+        StrCpy $Purpose "both"
+      ${Case} "100"
+        StrCpy $Purpose "control"
+      ${Case} "010"
+        StrCpy $Purpose "share"
+      ${Case} "111"
+        StrCpy $Purpose "server"
+      ${Case} "001"
+        StrCpy $Purpose "server"
+        StrCpy $ServerUse 0
+    ${EndSelect}
+  ${EndIf}
+  Call TickParts
+FunctionEnd
+
+; Sharing that is on and would end: asked first.
+Function AskUnshare
+  ${IfNot} ${SectionIsSelected} ${SecShare}
+    nsExec::Exec 'sc query LunarisAgentService'
+    Pop $0
+    ${If} $0 == 0
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(PurposeUnshare)" /SD IDYES IDYES +2
+        Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function PurposeLeave
+  Call PurposeRead
+  ${If} $Purpose != "custom"
+    Call ApplyPurpose
+    Call AskUnshare
+  ${EndIf}
+FunctionEnd
+
+Function ComponentsLeave
+  ${IfNot} ${SectionIsSelected} ${SecViewer}
+  ${AndIfNot} ${SectionIsSelected} ${SecShare}
+!ifdef SERVER_SETUP
+  ${AndIfNot} ${SectionIsSelected} ${SecServer}
 !endif
+    MessageBox MB_OK|MB_ICONINFORMATION "$(NeedPart)"
+    Abort
+  ${EndIf}
+  Call AskUnshare
+FunctionEnd
+
+; ---- The last page -------------------------------------------------------------
+!macro HideFinish Box
+  ${NSD_Uncheck} ${Box}
+  ShowWindow ${Box} ${SW_HIDE}
+!macroend
+
+Function FinishShow
+  ; Nothing to open: added by a link, or neither the app nor the tray.
+  ${If} $HasCode == 1
+    !insertmacro HideFinish $mui.FinishPage.Run
+  ${ElseIfNot} ${SectionIsSelected} ${SecViewer}
+  ${AndIfNot} ${SectionIsSelected} ${SecHelper}
+    !insertmacro HideFinish $mui.FinishPage.Run
+  ${EndIf}
+  ; A new server: its administrator first, the app after that. One that has
+  ; accounts has no code any more.
+  ${If} $ServerPort != ""
+  ${AndIf} ${FileExists} "$ServerCodeFile"
+    ${NSD_Uncheck} $mui.FinishPage.Run
+  ${Else}
+    !insertmacro HideFinish $mui.FinishPage.ShowReadme
+  ${EndIf}
+FunctionEnd
+
+; Through Explorer: as the person at the desktop, not elevated.
+Function OpenLunaris
+  ${If} ${SectionIsSelected} ${SecViewer}
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${CLIENT}"'
+  ${Else}
+    SetShellVarContext all
+    Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\${APP}\${APP}.lnk"'
+    SetShellVarContext current
+  ${EndIf}
+FunctionEnd
+
+; The server's web page. A new server's opens with its one-time setup code
+; after the "#" (web/src/setup.ts), so that nobody has to copy it: only
+; administrators can read the file, as this installer does. Through
+; Explorer: in the person's own browser, not elevated.
+Function OpenServerSetup
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $0 "$ServerCodeFile" r
+  ${IfNot} ${Errors}
+    FileRead $0 $1
+    FileClose $0
+    ; Without the line's end.
+    ${Do}
+      StrCpy $2 $1 1 -1
+      ${If} $2 != "$\r"
+      ${AndIf} $2 != "$\n"
+      ${AndIf} $2 != " "
+        ${Break}
+      ${EndIf}
+      StrCpy $1 $1 -1
+    ${Loop}
+  ${EndIf}
+  ${If} $1 != ""
+    StrCpy $1 "#setup-$1"
+  ${EndIf}
+  Exec '"$WINDIR\explorer.exe" "http://localhost:$ServerPort/$1"'
+  Pop $2
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Section "Uninstall"

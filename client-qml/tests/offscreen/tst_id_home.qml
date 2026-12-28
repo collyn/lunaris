@@ -68,7 +68,7 @@ Item {
             home.putHere({ busy: false, enabled: true });
             verify(part("idShare").checked);
             compare(part("idHere").text, "482 913 067 251");
-            compare(part("idPassword").text, "k7m4 x9qp 2rdz");
+            compare(part("idPassword").text, "••••••••");
             compare(part("idOnline").text, "Connecting to Lunadesk…");
             home.putHere({ online: true });
             compare(part("idOnline").text, "Ready for connections");
@@ -84,18 +84,81 @@ Item {
 
         function test_the_password_can_be_hidden_and_changed_and_copied() {
             home.putHere({ enabled: true, online: true });
+            compare(part("idPassword").text, "••••••••", "hidden until it is asked for");
+            compare(part("idEye").iconName, "eye");
             mouseClick(part("idEye"));
-            compare(part("idPassword").text, "•••• •••• ••••");
+            compare(part("idPassword").text, "k7m4 x9qp 2rdz");
+            compare(part("idEye").iconName, "eyeOff");
+            shot("password-shown");
+            mouseClick(part("idEye"));
+            compare(part("idPassword").text, "••••••••");
+            // By itself after a while, and when the page is left.
+            view.passwordHides = 100;
+            mouseClick(part("idEye"));
+            verify(view.passwordShown);
+            tryCompare(view, "passwordShown", false);
+            view.passwordHides = 30000;
+            mouseClick(part("idEye"));
+            view.visible = false;
+            view.visible = true;
+            compare(part("idPassword").text, "••••••••");
             mouseClick(part("idNewPassword"));
             compare(home.calls, [["idNewPassword"]]);
+            mouseClick(part("idCopy"));
+            compare(part("idOnline").text, "ID copied");
+            mouseClick(part("idMore"));
+            tryVerify(function () { return part("idCopyBoth").visible; });
+            shot("more");
             mouseClick(part("idCopyBoth"));
-            compare(part("idOnline").text, "ID and password copied");
+            tryCompare(part("idOnline"), "text", "ID and password copied");
             compare(view.invitation(), "My Lunaris ID: 482 913 067 251\nPassword: k7m4 x9qp 2rdz");
+        }
+
+        function test_a_password_of_ones_own() {
+            home.putHere({ enabled: true, online: true });
+            mouseClick(part("idChoose"));
+            tryVerify(function () { return part("idChooser").opened; });
+            part("idChosen").text = "three green boats 7";
+            shot("choose");
+            mouseClick(part("idChooseKeep"));
+            compare(home.calls, [["machineId", "password", "three green boats 7"]]);
+            tryVerify(function () { return !part("idChooser").visible; });
+            compare(part("idChosen").text, "");
+            home.put({ machine: { about: "id", bad: true, said: "Too short." } });
+            compare(part("idHereError").text, "Too short.");
+            // Who may connect is on the page of this computer.
+            var asked = 0;
+            view.settingsRequested.connect(function () { asked++; });
+            mouseClick(part("idMore"));
+            tryVerify(function () { return part("idHereSettings").visible; });
+            mouseClick(part("idHereSettings"));
+            tryVerify(function () { return asked === 1; });
+        }
+
+        function test_an_id_opens_in_the_browser_too() {
+            var links = [];
+            view.openLink = function (link) { links.push(link); };
+            mouseClick(part("idWeb"));
+            part("idField").text = "730 158 492 616";
+            mouseClick(part("idWeb"));
+            compare(links, ["https://app.lunadesk.net/remote", "https://app.lunadesk.net/remote#id=730158492616"]);
+        }
+
+        function test_a_computer_that_is_open_comes_forward() {
+            home.put({ open: ["730158492616"] });
+            home.putId({ recent: two });
+            wait(50);
+            compare(part("connect-730158492616").text, "Show window");
+            compare(part("connect-111222333444").text, "Connect");
+            mouseClick(part("connect-730158492616"));
+            compare(home.calls, [["showWindow", "730158492616"]]);
+            verify(!dialog().visible);
         }
 
         function test_a_computer_for_accounts_only_says_so() {
             home.putHere({ enabled: true, online: true, guests: false, accounts: 1 });
             verify(part("idAccountsOnly").visible);
+            wait(50);
             mouseClick(part("idLetAnyone"));
             compare(home.calls, [["idLetAnyone"]]);
             home.putHere({ error: "This setting could not be changed." });
@@ -123,7 +186,7 @@ Item {
         function test_the_password_is_asked_and_sent() {
             home.putId({ recent: two });
             wait(50);
-            mouseClick(part("idAgain-730158492616"));
+            mouseClick(part("connect-730158492616"));
             tryCompare(dialog(), "opened", true);
             var inside = dialog().contentItem;
             compare(findChild(inside, "idPasswordTitle").text, "Connect to Mum's PC");
@@ -147,7 +210,7 @@ Item {
         function test_a_remembered_password_is_not_asked_until_it_is_wrong() {
             home.putId({ recent: two });
             wait(50);
-            mouseClick(part("idAgain-111222333444"));
+            mouseClick(part("connect-111222333444"));
             compare(home.calls[home.calls.length - 1], ["idConnect", "111222333444", "", false]);
             verify(!dialog().visible);
             home.putId({ askAgain: "111222333444" });
@@ -167,6 +230,9 @@ Item {
             I18n.lang = "en";
             mouseClick(part("idWelcomeServer"));
             compare(serverAsked.count, 1);
+            // The question is answered too: this computer is not shared.
+            compare(home.calls, [["idWelcomed", false]]);
+            home.calls = [];
             mouseClick(part("idWelcomeControl"));
             compare(home.calls, [["idWelcomed", false]]);
             mouseClick(part("idWelcomeHelp"));
@@ -183,6 +249,50 @@ Item {
                         "Too many tries. Wait a minute and try again.", "That computer does not let you in.",
                         "Lunadesk cannot be reached. Check the internet connection.", "The connection could not be made. Try again."];
             for (var i = 0; i < said.length; i++) verify(I18n.t(said[i]) !== said[i], said[i]);
+        }
+
+        function test_the_computers_used_and_the_servers_are_one_list() {
+            home.put({ server: "https://desk.example", signedIn: true, username: "alice", hosts: [
+                { id: "a", name: "Office PC", status: "Online", os: "windows", addresses: ["10.0.0.2"], favourite: false, lastUsed: 5 }] });
+            home.putId({ recent: two });
+            wait(50);
+            compare(part("homeTabAll").count, 3);
+            compare(part("name-730158492616").text, "Mum's PC");
+            compare(part("address-730158492616").text, "730 158 492 616");
+            verify(!part("star-730158492616").visible);
+            verify(!part("files-730158492616").visible);
+            verify(!part("more-a").visible);
+            shot("both");
+            var links = [];
+            view.openLink = function (link) { links.push(link); };
+            mouseClick(part("web-730158492616"));
+            compare(links, ["https://app.lunadesk.net/remote#id=730158492616"]);
+            part("homeView").query = "492 616";
+            compare(part("homeView").shownCount, 1);
+            part("homeView").query = "";
+            mouseClick(part("more-730158492616"));
+            tryVerify(function () { return part("idForget").visible; });
+            mouseClick(part("idForget"));
+            tryVerify(function () { return home.calls.some(function (c) { return c[0] === "idForget" && c[1] === "730158492616"; }); });
+            part("homeGrid").positionViewAtEnd();
+            wait(50);
+            mouseClick(part("connect-a"));
+            compare(home.calls[home.calls.length - 1], ["connectTo", "a"]);
+        }
+
+        function test_the_keys_scroll_a_narrow_page() {
+            frame.width = 380;
+            var hosts = [];
+            for (var i = 0; i < 12; i++) hosts.push({ id: "h" + i, name: "PC " + i, status: "Online", os: "linux", addresses: [], favourite: false, lastUsed: 0 });
+            home.put({ signedIn: true, server: "https://desk.example", hosts: hosts });
+            wait(50);
+            var grid = part("homeGrid");
+            grid.forceActiveFocus();
+            for (var k = 0; k < 11; k++) keyClick(Qt.Key_Down);
+            compare(grid.currentIndex, 11);
+            var y = part("connect-h11").mapToItem(frame, 0, 0).y;
+            verify(y > 0 && y < frame.height, "at " + y);
+            shot("narrow-end");
         }
 
         function test_a_narrow_window() {
