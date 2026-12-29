@@ -1131,10 +1131,6 @@ body {
   background-color: rgb(var(--surface-rgb) / 0.8);
 }
 
-.stream-select option {
-  background-color: var(--surface);
-  color: var(--text-strong);
-}
 
 .stream-menu-separator {
   width: 1px;
@@ -2625,10 +2621,6 @@ body {
   box-shadow: 0 0 10px rgb(var(--accent-rgb) / 0.15);
 }
 
-.admin-select option {
-  background: var(--bg-primary);
-  color: var(--text-main);
-}
 
 /* ====== Admin Toggle Label ====== */
 .admin-toggle-label {
@@ -6085,9 +6077,6 @@ select option:disabled { color: var(--text-subtle); }
 .simple-card-danger .method-option-name, .simple-card-danger .card-menu-icon { color: var(--danger); }
 
 /* Add computer, Simple mode (App.tsx simpleAdd). */
-.simple-add-steps { margin: 0 0 1rem; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 0.92rem; color: var(--text-strong); }
-.simple-add-steps li { display: flex; align-items: center; gap: 10px; }
-.simple-add-steps span { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
 .simple-add-other { margin-top: 1rem; padding: 0.75rem 0 0; width: 100%; border: none; border-top: 1px solid var(--border); background: none; color: var(--accent-cyan); font: inherit; font-size: 0.88rem; font-weight: 600; text-align: left; cursor: pointer; }
 .simple-add-other:hover { text-decoration: underline; }
 
@@ -6154,12 +6143,28 @@ select option:disabled { color: var(--text-subtle); }
 .install-more[open] > summary { margin-bottom: 0.75rem; }
 .install-more > * + * { margin-top: 0.75rem; }
 .lunaris-way-switch { align-self: flex-start; margin-top: 0.25rem; font-size: 0.85rem; }
+.add-link-card { display: flex; flex-direction: column; gap: 0.75rem; }
+.add-link-card > * { margin: 0; }
 .add-link-card .add-link code { font-size: 15px; }
+@media (min-width: 640px) {
+  .add-link-card .add-link { flex-direction: row; align-items: center; }
+}
+.add-link-card .install-copy-btn { flex: 0 0 auto; background: var(--accent); border-color: var(--accent); color: #fff; }
 .add-link-wait { margin: 0; display: flex; align-items: center; gap: 0.5rem; color: var(--text-muted); font-weight: 600; }
 .add-link-wait::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--warning, #f59e0b); animation: add-link-pulse 1.4s ease-in-out infinite; }
 .add-link-wait.done { color: var(--success, #16a34a); }
 .add-link-wait.done::before { background: var(--success, #16a34a); animation: none; }
 @keyframes add-link-pulse { 50% { opacity: 0.3; } }
+.add-link-places { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.add-link-places button { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: transparent; color: var(--text-strong); font: inherit; font-size: 14px; cursor: pointer; }
+.add-link-places button span { font-size: 12px; color: var(--text-muted); }
+.add-link-places button:hover { background: var(--surface-2); }
+.add-link-places button.active { border-color: var(--accent-fg); background: rgb(var(--accent-rgb) / 0.12); box-shadow: inset 0 0 0 1px var(--accent-fg); }
+.add-link-places button:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 2px; }
+.add-link-do, .add-link-none p { margin: 0; font-size: 0.92rem; color: var(--text); }
+.add-link-none { display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; }
+.add-link-address { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; font-size: 0.9rem; color: var(--text); }
+.add-link-address select { min-width: 200px; }
 .add-link-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; font-size: 0.9rem; color: var(--text-muted); }
 .add-link-count .install-segmented { flex: 0 1 auto; }
 .add-link-count .install-segmented button { min-width: 3rem; }
@@ -6388,3 +6393,81 @@ select option:disabled { color: var(--text-subtle); }
 .hap-row .app-icon { margin-right: 2px; }
 .apd-section { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 8px; }
 .apd-section .link-btn { font-size: 0.78rem; text-transform: none; letter-spacing: 0; font-weight: 500; }
+
+/* ---- Every select: its open list in the page's own look ------------------- */
+/* Where the browser lets the page draw it (appearance: base-select, Chrome and
+   Edge 135); elsewhere the box alone, its list drawn by the browser. The
+   keys and presses while one is open: openMenu.ts. */
+.themed-select {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  color: var(--text-strong);
+  font-size: 14px;
+}
+.themed-select:focus-visible { outline: none; border-color: var(--accent-fg); box-shadow: var(--ring); }
+@supports (appearance: base-select) {
+  select, select.stream-select, select.admin-select, select::picker(select) { appearance: base-select; }
+  select, select.stream-select, select.admin-select {
+    position: relative;
+    display: inline-block;
+    align-content: center;
+    box-sizing: border-box;
+    padding-right: 30px;
+    background-image: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .add-host-card .form-group select, .ssd-row-control select, .settings-group select, .stream-settings-card select, .lang-select, .finder-select { padding-right: 30px; }
+  select:not(:disabled):hover { border-color: rgb(var(--accent-rgb) / 0.45); }
+  select:disabled { cursor: default; opacity: 0.6; }
+  select::picker-icon {
+    content: "";
+    position: absolute;
+    right: 13px;
+    top: calc(50% - 6px);
+    width: 7px;
+    height: 7px;
+    box-sizing: border-box;
+    border: solid var(--text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  select:open::picker-icon { top: calc(50% - 2px); transform: rotate(225deg); }
+  select::picker(select) {
+    box-sizing: border-box;
+    max-width: min(440px, calc(100vw - 16px));
+    max-height: min(320px, 60vh);
+    margin: 4px 0;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow);
+  }
+  select option {
+    align-items: center;
+    min-height: 34px;
+    padding: 6px 10px;
+    box-sizing: border-box;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  select option[hidden] { display: none; }
+  select option:not(:disabled):is(:hover, :focus-visible) { outline: none; background: var(--surface-3); color: var(--text-strong); }
+  select option:checked { background: rgb(var(--accent-rgb) / 0.16); color: var(--text-strong); font-weight: 600; }
+  select option:disabled { background: transparent; color: var(--text-subtle); cursor: default; }
+  select option::checkmark { order: 1; margin-left: auto; color: var(--accent-fg); }
+}

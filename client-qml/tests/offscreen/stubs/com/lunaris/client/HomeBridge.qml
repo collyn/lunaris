@@ -84,6 +84,14 @@ QtObject {
     function openApp(id, what) { note(["openApp", id, what]); return true; }
     function putCare(part) { var c = JSON.parse(JSON.stringify(st.care || {})); for (var k in part) c[k] = part[k]; put({ care: c }); }
     function careLook() {}
+    // Adding a computer, changing one of another type (ComputerForm.qml).
+    property var formNew: ({ open: false, id: "", loading: false, loadError: "", through: [], source: null, busy: false, done: false, error: "", setup: null, link: { page: "", choices: [], until: 0, added: [], error: "" } })
+    function putForm(part) { var f = JSON.parse(JSON.stringify(st.form || formNew)); for (var k in part) f[k] = part[k]; put({ form: f }); }
+    function formOpen(id) { note(["formOpen", id]); put({ form: Object.assign({}, formNew, { open: true, id: id, loading: true }) }); }
+    function formSave(given) { note(["formSave", given]); putForm({ busy: true, error: "" }); }
+    function formAgain() { note(["formAgain"]); putForm({ setup: null }); }
+    function formLink() { note(["formLink"]); putForm({ link: formNew.link }); }
+    function formClose() { note(["formClose"]); put({ form: formNew }); }
     function careOpen(id, what) { note(["careOpen", id, what]); putCare({ id: id, what: what, busy: false, done: false, error: "", others: 0 }); }
     function careAct(given) { note(["careAct", given]); putCare({ busy: true, others: 0, error: "" }); }
     function hostClose() { note(["hostClose"]); put({ computer: { id: "", busy: false, loadError: "", error: "", notice: "", values: null, password: null } }); }

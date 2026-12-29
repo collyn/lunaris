@@ -34,6 +34,37 @@ export interface InstallFetch {
   lunadesk?: { address: string; certSha256: string } | null;
 }
 
+/** The host of an origin, for people: "https://10.0.0.5:8443" reads "10.0.0.5". */
+export const hostOfOrigin = (origin: string): string => {
+  try { return new URL(origin).hostname.replace(/^\[|\]$/g, ''); } catch { return origin; }
+};
+
+/** Whether only the server itself opens this address. */
+export const isLoopbackOrigin = (origin: string): boolean => /^(localhost|127\.[0-9.]+|::1)$/i.test(hostOfOrigin(origin));
+
+/** Whether only computers on the server's own networks reach this address. */
+export const isNetworkOrigin = (origin: string): boolean => {
+  const host = hostOfOrigin(origin);
+  if (host.includes(':')) return /^(::1$|f[cd]|fe[89ab])/i.test(host);
+  if (/^[0-9.]+$/.test(host)) return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/.test(host);
+  return !host.includes('.') || /\.local$/i.test(host);
+};
+
+/**
+ * The addresses the "Add computer" link can be made with, for a computer on
+ * the server's network and for one anywhere else: `publicUrl` (remote access
+ * on), the one the page was opened by, then the server's others, each host
+ * once. As in the app (client-qml/src/computer_form.rs `choices`).
+ */
+export const addLinkOrigins = (origin: string, install: InstallFetch | null, publicUrl: string | null): { network: string[]; anywhere: string[] } => {
+  const all: string[] = [];
+  for (const one of [publicUrl ?? '', origin, install?.scriptOrigin ?? '', ...(install?.others?.origins ?? [])]) {
+    if (one && !isLoopbackOrigin(one) && !all.some(o => hostOfOrigin(o) === hostOfOrigin(one))) all.push(one);
+  }
+  if (all.length === 0) all.push(origin);
+  return { network: all.filter(isNetworkOrigin), anywhere: all.filter(o => !isNetworkOrigin(o)) };
+};
+
 const B64_SHA256 = /^[A-Za-z0-9+/]{43}=$/;
 const HEX_SHA256 = /^[0-9a-fA-F]{64}$/;
 

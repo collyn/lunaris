@@ -3,6 +3,9 @@
   "/api/admin/hosts/*/settings/password": {
    "web": "${url}/password"
   },
+  "/api/admin/install-tokens/*/command": {
+   "web": "${encodeURIComponent(id)}/command"
+  },
   "/api/auth/sessions/*": {
    "web": "'/api/auth/sessions' : '/api/admin/sessions'"
   },
@@ -143,10 +146,6 @@
    "in": "web",
    "only": "The server's administration is on its web page, which the app opens"
   },
-  "/api/admin/install-tokens": {
-   "in": "web",
-   "only": "The server's administration is on its web page, which the app opens"
-  },
   "/api/admin/server/backup": {
    "in": "web",
    "only": "The server's administration is on its web page, which the app opens"
@@ -258,26 +257,6 @@
   "/api/invites/redeem": {
    "in": "web",
    "only": "A guest opens the link in a browser, without the app"
-  },
-  "/api/hosts/address": {
-   "in": "web",
-   "todo": "Add a computer by address"
-  },
-  "/api/hosts/*/sources": {
-   "in": "web",
-   "todo": "Add a RustDesk, Sunshine, VNC or RDP computer"
-  },
-  "/api/hosts/*/sources/*": {
-   "in": "web",
-   "todo": "Change or remove a computer of another type"
-  },
-  "/api/hosts/*/sources/setup/*": {
-   "in": "web",
-   "todo": "Pair with a computer of another type"
-  },
-  "/api/connectors": {
-   "in": "web",
-   "todo": "The types of computer that can be added"
   },
   "/api/links/redeem": {
    "in": "app",

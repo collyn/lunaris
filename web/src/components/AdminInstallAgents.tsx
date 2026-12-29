@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getLang, t } from '../i18n';
 import {
   VALIDITY_CHOICES,
+  addLinkOrigins,
   enrollCommand,
+  hostOfOrigin,
   installCommand,
+  isLoopbackOrigin,
   joinCode,
   installScriptUrl,
   parseMaxUses,
@@ -330,16 +333,18 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
   // In "Add computer": the link (servers from 0.9.8), from an address other
   // computers can reach when this page was opened on the server itself.
   const linkMode = quick && !!created?.addCode;
-  const loopbackHost = (o: string) => /^https?:\/\/(localhost|127\.[0-9.]+|\[::1\])(:|\/|$)/i.test(o);
   // With remote access on, the link goes through its address: it opens anywhere.
   const remote = useLunadesk(quick ? token : null, () => origin, 5000).state;
   const remoteUrl = remote?.linked && remote.phase === 'connected' && remote.url ? remote.url : null;
-  const linkOrigin = remoteUrl ?? (!loopbackHost(origin) ? origin
-    : created?.install?.others?.origins.find(o => !loopbackHost(o))
-      ?? (created?.install?.scriptOrigin && !loopbackHost(created.install.scriptOrigin) ? created.install.scriptOrigin : origin));
-  const linkLoopback = loopbackHost(linkOrigin);
-  // Only computers on the server's own networks reach a private address.
-  const linkLocalOnly = !remoteUrl && /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|\[?f[cd]|\[?fe80|[^/.:]+(:|\/|$)|[^/:]+\.local(:|\/|$))/i.test(linkOrigin);
+  // Private (the server's network) or Public (anywhere): only the person knows
+  // where the computer to add is. Not picked: the public link when there is one.
+  const linkWays = addLinkOrigins(origin, created?.install ?? null, remoteUrl);
+  const [pickedPlace, setPickedPlace] = useState<'private' | 'public' | null>(null);
+  const isPublic = pickedPlace ? pickedPlace === 'public' : linkWays.anywhere.length > 0;
+  const linkOrigins = isPublic ? linkWays.anywhere : linkWays.network;
+  const [pickedOrigin, setPickedOrigin] = useState('');
+  const linkOrigin = (linkOrigins.includes(pickedOrigin) ? pickedOrigin : linkOrigins[0]) ?? '';
+  const linkLoopback = isLoopbackOrigin(linkOrigin);
   const addLink = created?.addCode ? `${linkOrigin.replace(/\/+$/, '')}/a/${created.addCode}` : '';
   // How many computers the link adds: another choice makes a new link (the
   // one shown before goes when nobody used it).
@@ -560,57 +565,84 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
       )}
       {linkMode && created && (
         <section className="install-card add-link-card" aria-labelledby="add-link-title">
-          <h2 className="install-card-title" id="add-link-title">{t('Send this link to the person at the computer to add')}</h2>
-          <p className="install-hint">{t('Or open it on that computer yourself. The page there gives the installer: run it, and the computer shows up here. Nothing to type.')}</p>
-          <div className="add-link-count">
-            <span id="add-link-count-label">{t('Computers this link can add')}</span>
-            <div className="install-segmented" role="radiogroup" aria-labelledby="add-link-count-label">
-              {([1, 5, 10, null] as (number | null)[]).map((max) => (
-                <button key={String(max)} type="button" role="radio" aria-checked={created.max_uses === max}
-                  className={created.max_uses === max ? 'active' : ''} disabled={relinking} onClick={() => changeLinkMax(max)}>
-                  {max === null ? t('No limit') : String(max)}
-                </button>
-              ))}
-            </div>
+          <h2 className="install-card-title" id="add-link-title">{t('Where is the computer to add?')}</h2>
+          <div className="add-link-places" role="radiogroup" aria-labelledby="add-link-title">
+            <button type="button" role="radio" aria-checked={!isPublic} className={isPublic ? '' : 'active'} onClick={() => setPickedPlace('private')}>
+              <strong>{t('Private')}</strong><span>{t('Same network or VPN')}</span>
+            </button>
+            <button type="button" role="radio" aria-checked={isPublic} className={isPublic ? 'active' : ''} onClick={() => setPickedPlace('public')}>
+              <strong>{t('Public')}</strong><span>{t('Over the Internet')}</span>
+            </button>
           </div>
+          <p className="install-hint">
+            {isPublic
+              ? t('Choose this when the computer to add is somewhere else. The link opens anywhere: send it only to the person there.')
+              : t('Choose this when the computer to add is on the same network as the server: the same Wi-Fi, office or VPN.')}
+          </p>
           {autoError && <div className="install-error" role="alert">{autoError}</div>}
-          <div className="install-command add-link">
-            <code>{addLink}</code>
-            <CopyButton text={addLink} label={t('Copy link')} />
-          </div>
-          {remoteUrl && <p className="install-hint add-link-anywhere">{t('This link opens anywhere, through remote access.')}</p>}
-          {linkLocalOnly && remote && !linkLoopback && (
-            <div className="install-note add-link-local">
-              {t('This link only opens on computers on the same network as the server. For a computer somewhere else (another home, an office), turn on remote access first: the link then opens anywhere.')}
-              {onRemoteAccess && <div><button type="button" className="btn-secondary" onClick={onRemoteAccess}>{t('Turn on remote access')}</button></div>}
+          {linkOrigins.length === 0 ? (
+            <div className="add-link-none">
+              <p>{isPublic
+                ? t('There is no public link yet: remote access is off on this server. Turn it on once, and the link shows up here.')
+                : t('This server gave no address on its own network. Use the public link.')}</p>
+              {isPublic && remote && onRemoteAccess && <button type="button" className="btn-primary" onClick={onRemoteAccess}>{t('Turn on remote access')}</button>}
             </div>
+          ) : (
+            <>
+              <p className="add-link-do">{t('Open this link on the computer to add, or send it to the person there. Run the installer it gives, and the computer shows up here by itself.')}</p>
+              <div className="install-command add-link">
+                <code>{addLink}</code>
+                <CopyButton key={addLink} text={addLink} label={t('Copy link')} />
+              </div>
+              {linkOrigins.length > 1 && (
+                <label className="add-link-address">
+                  <span>{isPublic ? t('Address of the server') : t("Address of the server on that computer's network")}</span>
+                  <select className="themed-select" value={linkOrigin} onChange={(e) => setPickedOrigin(e.target.value)}>
+                    {linkOrigins.map(o => <option key={o} value={o}>{hostOfOrigin(o)}</option>)}
+                  </select>
+                </label>
+              )}
+              <p className={`add-link-wait${joinedHere.length > 0 ? ' done' : ''}`} role="status">
+                {joinedHere.length === 0
+                  ? t('Waiting for the new computer…')
+                  : created.max_uses !== null && created.max_uses > 1
+                    ? t('Added %1 of %2: %3', joinedHere.length, created.max_uses, joinedHere.map(c => c.name).join(', '))
+                    : t('Added: %1', joinedHere.map(c => c.name).join(', '))}
+              </p>
+              <p className="install-hint">
+                {created.max_uses === 1 ? t('The link adds one computer and works for 24 hours.')
+                  : created.max_uses === null ? t('The link adds any number of computers for 24 hours: send it only to people you trust.')
+                  : t('The link adds up to %1 computers and works for 24 hours.', created.max_uses)}
+              </p>
+              {!isPublic && !linkLoopback && linkOrigin.startsWith('https:') && (created.install?.certSha256 || created.install?.others) && (
+                <p className="install-hint">{t("The browser there may warn about the certificate: choose Advanced, then continue. The certificate is this server's own.")}</p>
+              )}
+              {linkLoopback && <p className="install-note">{t('This page was opened on the server itself: the link uses that address, which other computers cannot reach. Open this page by the server\'s network address for a link to send.')}</p>}
+            </>
           )}
-          {linkLoopback && <p className="install-note">{t('This page was opened on the server itself: the link uses that address, which other computers cannot reach. Open this page by the server\'s network address for a link to send.')}</p>}
-          <p className={`add-link-wait${joinedHere.length > 0 ? ' done' : ''}`} role="status">
-            {joinedHere.length === 0
-              ? t('Waiting for the new computer…')
-              : created.max_uses !== null && created.max_uses > 1
-                ? t('Added %1 of %2: %3', joinedHere.length, created.max_uses, joinedHere.map(c => c.name).join(', '))
-                : t('Added: %1', joinedHere.map(c => c.name).join(', '))}
-          </p>
-          <p className="install-note">
-            {created.max_uses === 1 ? t('The link adds one computer and works for 24 hours.')
-              : created.max_uses === null ? t('The link adds any number of computers for 24 hours: send it only to people you trust.')
-              : t('The link adds up to %1 computers and works for 24 hours.', created.max_uses)}{' '}
-            {t('On Windows the installer does everything; on a Mac or Linux the page says what to do.')}
-          </p>
         </section>
       )}
-      {created && (linkMode ? (
-        <details className="install-more install-other-ways">
-          <summary>{t('Other ways: install command, join code')}</summary>
-          {revealSection}
-        </details>
-      ) : revealShell(revealSection))}
+      {created && !linkMode && revealShell(revealSection)}
 
       {quick && (
         <details className="install-more">
-          <summary>{t('More options')}</summary>
+          <summary>{linkMode ? t('Other ways: several computers, install command, join code') : t('More options')}</summary>
+          {linkMode && created && (
+            <>
+              <div className="add-link-count">
+                <span id="add-link-count-label">{t('Computers this link can add')}</span>
+                <div className="install-segmented" role="radiogroup" aria-labelledby="add-link-count-label">
+                  {([1, 5, 10, null] as (number | null)[]).map((max) => (
+                    <button key={String(max)} type="button" role="radio" aria-checked={created.max_uses === max}
+                      className={created.max_uses === max ? 'active' : ''} disabled={relinking} onClick={() => changeLinkMax(max)}>
+                      {max === null ? t('No limit') : String(max)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {revealSection}
+            </>
+          )}
           <div className="form-group">
             <label htmlFor="install-name">{t('Computer name (optional)')}</label>
             <input id="install-name" type="text" maxLength={64} value={computerName}
@@ -640,7 +672,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
                   <p className="form-hint">{t('There is no install token that can be used now (they are all expired, used up or revoked). Create a new one.')}</p>
                 ) : (
                   <div className="install-existing">
-                    <select value={picked?.id ?? ''} onChange={(e) => setPickedId(e.target.value)} aria-label={t('Install token')}>
+                    <select className="themed-select" value={picked?.id ?? ''} onChange={(e) => setPickedId(e.target.value)} aria-label={t('Install token')}>
                       {usable.map(x => {
                         const c = parseTimestamp(x.created_at);
                         const ex = parseTimestamp(x.expires_at);

@@ -139,7 +139,14 @@ fn request(id: &str, what: &str, given: &Value) -> Option<Request> {
             ask(Method::PUT, format!("/api/admin/hosts/{host}/address"), Some(body), 15, "Could not save the computer")
         }
         "key" => ask(Method::POST, format!("/api/admin/hosts/{host}/reset-key"), None, 15, "Could not reset the key"),
-        "remove" => ask(Method::DELETE, format!("/api/hosts/{host}"), None, 15, "Could not remove the computer"),
+        "remove" => {
+            // One of another type goes from the computer it is reached through.
+            let path = match hosts::split_key(id) {
+                (host, Some(source)) => format!("/api/hosts/{}/sources/{}", hosts::encode_segment(host), hosts::encode_segment(source)),
+                _ => format!("/api/hosts/{host}"),
+            };
+            ask(Method::DELETE, path, None, 30, "Could not remove the computer")
+        }
         _ => None,
     }
 }
@@ -256,6 +263,7 @@ mod tests {
         assert!(request("a", "", &Value::Null).is_none());
         let r = request("a", "remove", &Value::Null).unwrap();
         assert_eq!((r.method, r.path.as_str()), (Method::DELETE, "/api/hosts/a"));
+        assert_eq!(request("a/nas-1", "remove", &Value::Null).unwrap().path, "/api/hosts/a/sources/nas-1");
         let r = request("a", "address", &json!({ "address": " 10.0.0.9 ", "password": " ", "name": "" })).unwrap();
         assert_eq!(r.body, Some(json!({ "address": "10.0.0.9", "password": null, "name": "" })), "the saved password stays");
         assert!(request("a", "update", &Value::Null).unwrap().within > Duration::from_secs(15 * 60), "longer than the server waits");

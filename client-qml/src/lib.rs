@@ -20,6 +20,7 @@ pub mod id_app;
 pub mod id_passwords;
 pub mod last_picture;
 pub mod luma_tap;
+pub mod computer_form;
 pub mod computer_lists;
 pub mod host_apps;
 pub mod host_care;

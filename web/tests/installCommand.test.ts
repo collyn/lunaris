@@ -5,7 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  addLinkOrigins,
   bashQuote,
+  hostOfOrigin,
+  isNetworkOrigin,
   installCommand,
   installScriptUrl,
   parseInstallFetch,
@@ -264,4 +267,21 @@ test('the join code holds the addresses, the certificate and the token', () => {
     { s: ['https://192.168.1.5:8443', 'https://10.66.66.1:8443'], c: CERT2, t: 'lit_abc' });
   // A server without HTTPS: the page's own address, no certificate.
   assert.deepEqual(read(joinCode('http://srv.lan:8090/', 'lit_abc', null)), { s: ['http://srv.lan:8090'], t: 'lit_abc' });
+});
+
+test('the addresses an "Add computer" link can be made with', () => {
+  const pins = { spkiSha256: 'x', certSha256: 'y' };
+  const install = (scriptOrigin: string | null, others: string[]) => ({ scriptOrigin, ...pins, others: { origins: others, ...pins } });
+  const lan = 'https://192.168.1.5:8443';
+  // The one the page was opened by first; each computer's address once.
+  assert.deepEqual(addLinkOrigins('https://10.10.0.14:8443', install('https://10.10.0.14:8443', [lan]), null), { network: ['https://10.10.0.14:8443', lan], anywhere: [] });
+  assert.deepEqual(addLinkOrigins('http://192.168.1.5:8090', install(lan, []), null).network, ['http://192.168.1.5:8090']);
+  // Opened on the server itself: one that others reach, when there is one.
+  assert.deepEqual(addLinkOrigins('http://localhost:8090', install('https://localhost:8443', [lan]), null).network, [lan]);
+  assert.deepEqual(addLinkOrigins('http://[::1]:8090', null, null), { network: ['http://[::1]:8090'], anywhere: [] });
+  // Remote access on, or a domain of one's own: both kinds.
+  assert.deepEqual(addLinkOrigins(lan, null, 'https://a.lunadesk.link'), { network: [lan], anywhere: ['https://a.lunadesk.link'] });
+  assert.deepEqual(addLinkOrigins('https://pc.example.com', install('https://pc.example.com', [lan]), null), { network: [lan], anywhere: ['https://pc.example.com'] });
+  assert.ok(isNetworkOrigin('http://nas:8090') && isNetworkOrigin('http://nas.local') && isNetworkOrigin('https://100.80.1.2') && !isNetworkOrigin('https://100.20.1.2') && !isNetworkOrigin('https://10.example.com'));
+  assert.equal(hostOfOrigin('https://[fd00::1]:8443'), 'fd00::1');
 });

@@ -4,6 +4,9 @@
 // server's pages.
 import init, { ViewerHandshake, ViewerKey, displayId, parseId } from '../id-wasm/id_handshake.js';
 import type { IdWasm } from '../src/idChannel';
+import { guardOpenMenus } from '../src/openMenu';
+
+if (typeof window !== 'undefined') guardOpenMenus();
 
 export { connectById, IdChannel, IdConnectError, KEEPALIVE_MS } from '../src/idChannel';
 export type { ConnectOptions, IdWasm, SignalingSocket } from '../src/idChannel';

@@ -1180,6 +1180,20 @@ pub mod home_qobject {
         fn care_open(self: Pin<&mut HomeBridge>, id: QString, what: QString);
         #[qinvokable]
         fn care_act(self: Pin<&mut HomeBridge>, given: QString);
+        /// Adding a computer, and changing one of another type
+        /// (computer_form.rs, `state.form`): `form_open("")` is for a new
+        /// one, `form_again` after a set-up that failed.
+        #[qinvokable]
+        fn form_open(self: Pin<&mut HomeBridge>, id: QString);
+        #[qinvokable]
+        fn form_save(self: Pin<&mut HomeBridge>, given: QString);
+        #[qinvokable]
+        fn form_again(self: Pin<&mut HomeBridge>);
+        /// Another link that adds a Lunaris computer (`state.form.link`).
+        #[qinvokable]
+        fn form_link(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn form_close(self: Pin<&mut HomeBridge>);
         /// A computer's applications (host_apps.rs, JSON): `apps_open("")`
         /// is no more looked at, `apps_setup("")` asks for what an
         /// administrator sees, with a list it saves that.
@@ -1290,7 +1304,7 @@ impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
         // All only grow.
-        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version() + crate::host_apps::version() + crate::host_care::version();
+        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version() + crate::host_apps::version() + crate::host_care::version() + crate::computer_form::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1307,6 +1321,7 @@ impl home_qobject::HomeBridge {
         state["lists"] = crate::computer_lists::state();
         state["apps"] = crate::host_apps::mark();
         state["care"] = with(|h| crate::host_care::state(&h.hosts));
+        state["form"] = crate::computer_form::state();
         QString::from(&state.to_string())
     }
 
@@ -1384,6 +1399,26 @@ impl home_qobject::HomeBridge {
 
     pub fn care_act(self: Pin<&mut Self>, given: QString) {
         crate::host_care::act(&given.to_string());
+    }
+
+    pub fn form_open(self: Pin<&mut Self>, id: QString) {
+        crate::computer_form::open(&id.to_string());
+    }
+
+    pub fn form_save(self: Pin<&mut Self>, given: QString) {
+        crate::computer_form::save(&given.to_string());
+    }
+
+    pub fn form_again(self: Pin<&mut Self>) {
+        crate::computer_form::again();
+    }
+
+    pub fn form_link(self: Pin<&mut Self>) {
+        crate::computer_form::another_link();
+    }
+
+    pub fn form_close(self: Pin<&mut Self>) {
+        crate::computer_form::close();
     }
 
     pub fn apps_open(self: Pin<&mut Self>, id: QString) {
@@ -1609,6 +1644,9 @@ impl home_qobject::HomeBridge {
 ///                             which windows this app has
 ///   care|<computer's name>|<what>|<given>   does what an administrator can
 ///                             (host_care.rs; `given` is JSON or empty)
+///   link|<seconds>            the link that adds a computer, watched that long
+///   form|<computer's name or empty>|<given>   adds or changes a computer
+///                             (computer_form.rs; `given` is JSON)
 ///   endstream                 ends the stream as one that failed does, waits for the home
 ///   sleep|<seconds>           then says where the window is (`homeActive`)
 ///   device                    asks the server for a sign-in code, waits for it
@@ -1706,6 +1744,33 @@ mod test_driver {
                         }
                         wait_settled();
                         extra = with(|h| crate::host_care::state(&h.hosts));
+                    }
+                    ["link", seconds] => {
+                        crate::computer_form::open("");
+                        std::thread::sleep(Duration::from_secs(seconds.parse().unwrap_or(5)));
+                        extra = crate::computer_form::state()["link"].clone();
+                        crate::computer_form::close();
+                    }
+                    ["form", name, given] => {
+                        let id = with(|h| h.hosts.iter().find(|host| !name.is_empty() && host.name == *name).map(|host| host.id.clone()));
+                        let settle = || {
+                            let until = Instant::now() + Duration::from_secs(40);
+                            std::thread::sleep(Duration::from_millis(300));
+                            loop {
+                                let s = crate::computer_form::state();
+                                if (s["loading"] == json!(false) && s["busy"] == json!(false)) || Instant::now() > until {
+                                    return s;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                        };
+                        crate::computer_form::open(id.as_deref().unwrap_or(""));
+                        let loaded = settle();
+                        crate::computer_form::save(given);
+                        let after = settle();
+                        crate::computer_form::close();
+                        wait_settled();
+                        extra = json!({ "source": loaded["source"], "through": loaded["through"], "done": after["done"], "error": after["error"], "setup": after["setup"] });
                     }
                     ["app", name, what, seconds] => {
                         let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));

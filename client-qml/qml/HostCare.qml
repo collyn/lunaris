@@ -94,7 +94,10 @@ DialogFrame {
         case "address": return I18n.t("The server connects to this computer at its address. Saving connects to it again.");
         case "key": return I18n.t("Each computer proves it is itself with a key it made when it first connected. Resetting forgets that key: the computer is disconnected now, and the next Lunaris agent that connects with this computer's ID is accepted and its key is kept.")
             + "\n" + I18n.t("Use it when the computer was reinstalled or lost its settings and is refused. A computer that joined with an install token needs a valid install token again. Its groups stay.");
-        case "remove": return I18n.t("Remove %1 from this server? Its running sessions stop.").arg(name);
+        case "remove":
+            // One of another type: only its place in the list.
+            if (String(was.id).indexOf("/") > 0) return I18n.t("Delete %1 from the list? It is reached through %2, which stays.").arg(name).arg(was.via);
+            return I18n.t("Remove %1 from this server? Its running sessions stop.").arg(name);
         }
         return "";
     }

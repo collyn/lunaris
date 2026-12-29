@@ -1181,9 +1181,7 @@ function App() {
   const dialogTypes: { id: string; name: string; note: string }[] = (addTo ? [] : [{
     id: '',
     name: 'Lunaris',
-    note: userRole === 'admin' && lunarisWay === 'install'
-      ? 'Send a link to the person at that computer: they open it, run the installer, and the computer shows up in the list.'
-      : 'The server connects to lunaris-agent on that computer (direct access on). `lunaris-agent status --show-password` there shows its addresses and password.',
+    note: 'The server connects to lunaris-agent on that computer (direct access on). `lunaris-agent status --show-password` there shows its addresses and password.',
   }]).concat(connectorTypes.map(c => ({ id: c.id, name: c.name, note: c.note || '' })));
   const dialogType = dialogTypes.find(type => type.id === addType);
   // The name and the Lunaris computer to go through share a row when there
@@ -3129,14 +3127,7 @@ function App() {
                 )}
                 <div className="add-host-body">
                   {/* What the chosen type is and says about itself (in its connector's words), once. */}
-                  {simpleAdd && userRole === 'admin' && (
-                    <ol className="simple-add-steps">
-                      <li><span aria-hidden="true">1</span>{t('Choose the system of the computer to control.')}</li>
-                      <li><span aria-hidden="true">2</span>{t('Run the command below on that computer, as the line above it says.')}</li>
-                      <li><span aria-hidden="true">3</span>{t('It shows up in your list by itself.')}</li>
-                    </ol>
-                  )}
-                  {!editSource && dialogType && !simpleAdd && (
+                  {!editSource && dialogType && !simpleAdd && !installWay && (
                     <p className="type-note" id="addHostTypeNote">
                       <strong>{t(dialogType.name)}</strong>
                       {dialogType.note ? <span>{t(dialogType.note)}</span> : null}
@@ -3166,7 +3157,7 @@ function App() {
                   {!sourceDialog && !addTo && userRole === 'admin' && !simpleAdd && (
                     <button type="button" className="link-btn lunaris-way-switch"
                       onClick={() => { setLunarisWay(lunarisWay === 'address' ? 'install' : 'address'); setAddHostError(''); }}>
-                      {lunarisWay === 'address' ? t('Back: install the agent with one command') : t('Or let this server connect to it by its address and password')}
+                      {lunarisWay === 'address' ? t('Back to the link') : t('It has Lunaris already? Add it by its address')}
                     </button>
                   )}
                   {simpleAdd && (

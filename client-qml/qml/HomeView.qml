@@ -134,6 +134,7 @@ FocusScope {
         admin = signedIn && s.role === "admin";
         hostSettings.st = s.computer || {};
         hostCare.st = s.care || {};
+        computerForm.st = s.form || {};
         hostApps.mark = String((s.apps || {}).version || 0);
         hostsLoading = !!s.hostsLoading;
         hostsError = String(s.hostsError || "");
@@ -343,6 +344,7 @@ FocusScope {
         /// Added by address, not connected yet.
         readonly property bool waits: String(of.id || "").indexOf("address:") === 0
         readonly property bool own: !of.kind && String(of.id || "").indexOf("/") < 0
+        readonly property bool other: String(of.id || "").indexOf("/") > 0
         component Entry: MenuItem { height: visible ? implicitHeight : 0 }
         Entry { objectName: "hostMenuWeb"; text: I18n.t("Open in the browser"); enabled: hostMenu.online; onTriggered: view.openLink(view.webLink(hostMenu.of.id)) }
         Entry { objectName: "hostMenuApps"; visible: hostMenu.own; text: I18n.t("Open an application…"); enabled: hostMenu.online; onTriggered: hostApps.ask(hostMenu.of.id, hostMenu.of.name) }
@@ -358,6 +360,9 @@ FocusScope {
         Care { what: "restart"; offered: hostMenu.of.canRestart === true; enabled: hostMenu.online; text: I18n.t("Restart…") }
         Care { what: "key"; offered: !hostMenu.waits && !hostMenu.of.address; text: I18n.t("Reset its key…") }
         Care { what: "remove"; text: I18n.t("Remove from the server…") }
+        // One of another type, reached through a Lunaris computer.
+        Entry { objectName: "hostMenuEdit"; visible: view.admin && hostMenu.other; text: I18n.t("Edit computer…"); onTriggered: computerForm.ask(hostMenu.of) }
+        Entry { objectName: "hostMenuDelete"; visible: view.admin && hostMenu.other; text: I18n.t("Delete from the list…"); onTriggered: hostCare.ask(hostMenu.of, "remove") }
     }
     function openMenu(id, item) {
         if (admin) home.careLook();
@@ -365,6 +370,7 @@ FocusScope {
     }
     HostStream { id: hostStream; home: view.home; hosts: view.hosts; parent: Overlay.overlay }
     HostApps { id: hostApps; home: view.home; admin: view.admin; parent: Overlay.overlay }
+    ComputerForm { id: computerForm; home: view.home; parent: Overlay.overlay }
     HostCare { id: hostCare; home: view.home; hosts: view.hosts; parent: Overlay.overlay }
     HostSettings { id: hostSettings; home: view.home; parent: Overlay.overlay }
     DialogFrame {
@@ -520,6 +526,13 @@ FocusScope {
                             }
                         }
                     }
+                }
+                IconButton {
+                    objectName: "homeAdd"
+                    visible: view.admin
+                    iconName: "plus"
+                    tip: I18n.t("Add computer")
+                    onClicked: computerForm.ask(null)
                 }
                 IconButton {
                     objectName: "homeRefresh"
@@ -1156,6 +1169,7 @@ FocusScope {
                     : kind === "favourites" ? I18n.t("Press the star on a computer to keep it here.")
                     : kind === "recent" ? I18n.t("The computers you connect to are listed here.")
                     : kind === "none" && !view.signedIn ? I18n.t("The computers you connect to are listed here. Does your company have its own server? Sign in to see its computers.")
+                    : kind === "none" && view.admin ? I18n.t("Press + above to add one.")
                     : kind === "none" ? I18n.t("Computers are added on this server's web page; they then appear here.") : ""
                 // The error has its own box above: nothing more to say here.
                 visible: kind !== "" && kind !== "error"

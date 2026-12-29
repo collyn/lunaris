@@ -754,6 +754,255 @@ function test_applications_of_a_computer() {
             compare(over("careWords").text, "Game mouse driver installed.");
         }
 
+        // ---- Adding a computer, changing one of another type ----
+        readonly property var address: ({ key: "host", label: "Address", kind: "text", required: true })
+        readonly property var vnc: ({ id: "vnc", name: "VNC", note: "A VNC server must run there.", fields: [address,
+            { key: "port", label: "Port", kind: "port", "default": "5900" }, { key: "password", label: "Password", kind: "secret" }] })
+        readonly property var rdp: ({ id: "rdp", name: "Remote Desktop (RDP)", note: "Remote Desktop must be enabled on that computer.", fields: [address,
+            { key: "port", label: "Port", kind: "port", "default": "3389" }, { key: "username", label: "User name", kind: "text" },
+            { key: "password", label: "Password", kind: "secret" }, { key: "domain", label: "Domain", kind: "text" },
+            { key: "security", label: "Security", kind: "choice", "default": "nla", options: [{ value: "nla", label: "NLA (recommended)" }, { value: "tls", label: "TLS (sign in on the computer's screen)" }] },
+            { key: "resolution", label: "Resolution", kind: "text", "default": "auto" }] })
+        readonly property var both: [{ host_id: "a", host_name: "Office PC", connectors: [vnc, rdp] }, { host_id: "b", host_name: "Build server", connectors: [vnc] }]
+        readonly property var nas: ({ id: "a/nas-1", name: "NAS", status: "Online", os: "", version: "", addresses: ["10.0.0.5:5901"], favourite: false, lastUsed: 0,
+            canWake: false, kind: "VNC", connector: "vnc", via: "Office PC", canFiles: false })
+        function lastSaved() {
+            for (var i = home.calls.length - 1; i >= 0; i--) if (home.calls[i][0] === "formSave") return JSON.parse(home.calls[i][1]);
+            return null;
+        }
+        function addForm(through) {
+            home.put({ role: "admin" });
+            press("homeAdd");
+            var dialog = findChild(view, "computerForm");
+            tryVerify(function () { return dialog.opened; });
+            home.putForm({ loading: false, through: through });
+            wait(50);
+            return dialog;
+        }
+
+        function test_only_an_administrator_adds_a_computer() {
+            verify(!findChild(view, "homeAdd").visible);
+            home.put({ hosts: [nas] });
+            press("more-a/nas-1");
+            tryVerify(function () { return over("hostMenuStream").visible; });
+            verify(!over("hostMenuEdit").visible && !over("hostMenuDelete").visible);
+        }
+
+        function test_add_a_computer_by_a_link() {
+            var dialog = addForm(both);
+            verify(!over("formSave").visible && !over("formName").visible, "nothing to fill in");
+            compare(over("formLink").text, "Making the link…");
+            verify(!over("formCopy").enabled);
+            var url = "https://noble-orchid.lunadesk.link/a/1VFJ9-7HE6G";
+            var link = { page: "https://10.10.0.14:8443", choices: [{ host: "noble-orchid.lunadesk.link", url: url, reach: "anywhere", warns: false }], until: 1798631321, added: [], error: "" };
+            home.putForm({ link: link });
+            compare(over("formLink").text, url);
+            verify(!over("formHost").visible && !over("formWarns").visible);
+            verify(over("formPublic").on && !over("formNoPublic").visible, "the public link first, when there is one");
+            verify(over("formReach").text.indexOf("The link adds one computer, until ") === 0, over("formReach").text);
+            shotAll("form-link");
+            mouseClick(over("formCopy"));
+            compare(over("formCopy").text, "Copied");
+            // No public address: which one the other computer reaches.
+            var two = ["10.10.0.14", "192.168.1.5"].map(function (h) { return { host: h, url: "https://" + h + ":8443/a/1VFJ9-7HE6G", reach: "network", warns: true }; });
+            home.putForm({ link: Object.assign({}, link, { choices: link.choices.concat(two) }) });
+            compare(over("formLink").text, url);
+            mouseClick(over("formPrivate"));
+            verify(over("formGuide").text.indexOf("same Wi-Fi") > 0 && over("formWarns").visible && over("formHost").visible);
+            compare(over("formCopy").text, "Copy", "the private one was not copied");
+            compare(over("formLink").text, two[0].url);
+            over("formHost").activated(1);
+            compare(over("formLink").text, two[1].url);
+            compare(over("formCopy").text, "Copy", "the other one was not copied");
+            shotAll("form-link-network");
+            // Remote access off: Public says so, and the link comes by itself.
+            home.putForm({ link: Object.assign({}, link, { choices: two }) });
+            mouseClick(over("formPublic"));
+            verify(over("formNoPublic").visible && !over("formCopy").visible && !over("formWaits").visible);
+            var opened = "";
+            dialog.openLink = function (address) { opened = address; };
+            shotAll("form-link-no-public");
+            wait(50);
+            mouseClick(over("formTurnOn"));
+            compare(opened, "https://10.10.0.14:8443");
+            home.putForm({ link: link });
+            verify(!over("formNoPublic").visible);
+            compare(over("formLink").text, url);
+            home.putForm({ link: Object.assign({}, link, { added: ["Den PC"] }) });
+            compare(over("formWaits").text, "Added: Den PC");
+            verify(!over("formCopy").enabled && !over("formOther").visible);
+            shotAll("form-link-added");
+            wait(50);
+            mouseClick(over("formAnother"));
+            compare(home.calls[home.calls.length - 1][0], "formLink");
+            home.putForm({ link: { choices: [], until: 0, added: [], error: "Could not reach the server" } });
+            compare(over("formError").text, "Could not reach the server");
+            wait(50);
+            mouseClick(over("formRetry"));
+            compare(home.calls[home.calls.length - 1][0], "formLink");
+            I18n.lang = "vi";
+            home.putForm({ link: link });
+            shotAll("form-link-vi");
+            wait(50);
+            mouseClick(over("formCancel"));
+            tryVerify(function () { return !dialog.visible; });
+            compare(home.calls[home.calls.length - 1][0], "formClose");
+        }
+
+        function test_add_a_computer_by_its_address() {
+            var dialog = addForm([]);
+            over("formOther").linkActivated("other");
+            wait(50);
+            verify(over("formNoTypes").visible, "why there are no others");
+            shotAll("form-address");
+            mouseClick(over("formSave"));
+            compare(lastSaved(), null);
+            compare(over("formError").text, "Address is required");
+            over("formAddress").text = "10.0.0.9";
+            over("formPassword").text = "a password here";
+            mouseClick(over("formSave"));
+            compare(lastSaved(), { type: "", name: "", address: "10.0.0.9", password: "a password here" });
+            verify(!over("formSave").enabled);
+            home.putForm({ busy: false, error: "Not a valid address" });
+            compare(over("formError").text, "Not a valid address");
+            compare(over("formAddress").text, "10.0.0.9", "what was typed stays");
+            home.putForm({ busy: false, error: "", done: true });
+            tryVerify(function () { return !dialog.visible; });
+            compare(home.calls[home.calls.length - 1][0], "formClose");
+            compare(over("formPassword").text, "", "not kept");
+        }
+
+        function test_add_a_computer_of_another_type() {
+            var dialog = addForm(both);
+            verify(!over("formNoTypes").visible);
+            mouseClick(over("formType-vnc"));
+            compare(dialog.through, "a");
+            compare(over("formField-port").text, "5900");
+            var host = over("formField-host"), port = over("formField-port");
+            compare(host.mapToItem(null, 0, 0).y, port.mapToItem(null, 0, 0).y, "one row");
+            verify(host.width > port.width);
+            mouseClick(over("formSave"));
+            compare(over("formError").text, "Enter a name for the computer");
+            over("formName").text = "NAS";
+            mouseClick(over("formSave"));
+            compare(over("formError").text, "Address is required");
+            host.text = " 10.0.0.5 ";
+            port.text = "70000";
+            mouseClick(over("formSave"));
+            compare(over("formError").text, "Port must be a number from 1 to 65535");
+            compare(lastSaved(), null);
+            port.text = "5901";
+            over("formField-password").text = " secret ";
+            // A poll that says the same leaves the boxes as they are.
+            host.input.forceActiveFocus();
+            home.putForm({ through: JSON.parse(JSON.stringify(both)) });
+            verify(host.input.activeFocus);
+            compare(host.text, " 10.0.0.5 ");
+            // Another Lunaris computer: what was typed stays.
+            dialog.goThrough("b");
+            compare(over("formField-host").text, " 10.0.0.5 ");
+            mouseClick(over("formSave"));
+            compare(lastSaved(), { type: "vnc", through: "b", name: "NAS", values: { host: "10.0.0.5", port: "5901", password: " secret " } });
+            home.putForm({ busy: false });
+            mouseClick(over("formType-rdp"));
+            compare(dialog.through, "a", "only one of them has it");
+            var security = over("formChoice-security");
+            verify(security.visible && !over("formField-security").visible, "a list to choose from");
+            compare(security.displayText, "NLA (recommended)");
+            shotAll("form-rdp");
+            security.activated(1);
+            over("formField-host").text = "10.0.0.6";
+            mouseClick(over("formSave"));
+            compare(lastSaved(), { type: "rdp", through: "a", name: "NAS", values: { host: "10.0.0.6", port: "3389", security: "tls", resolution: "auto" } });
+        }
+
+        function test_a_pin_for_the_other_computer() {
+            var dialog = addForm(both);
+            mouseClick(over("formType-vnc"));
+            over("formName").text = "Den"; over("formField-host").text = "10.0.0.5";
+            mouseClick(over("formSave"));
+            home.putForm({ busy: false, setup: { message: "Enter this PIN.", code: "4711", failed: "" } });
+            wait(50);
+            compare(over("formTitle").text, "Setting up Den");
+            compare(over("formSetupCode").text, "4711");
+            verify(!over("formSave").visible && !over("formScroll").visible);
+            shotAll("form-pin");
+            home.putForm({ setup: { message: "", code: "", failed: "Pairing was not completed in time" } });
+            wait(50);
+            compare(over("formError").text, "Pairing was not completed in time");
+            mouseClick(over("formAgain"));
+            wait(50);
+            compare(over("formField-host").text, "10.0.0.5", "as it was filled in");
+            verify(over("formSave").visible);
+            home.putForm({ done: true });
+            tryVerify(function () { return !dialog.visible; });
+        }
+
+        function test_change_a_computer_of_another_type() {
+            home.put({ role: "admin", hosts: [nas] });
+            choose("a/nas-1", "hostMenuEdit");
+            var dialog = findChild(view, "computerForm");
+            tryVerify(function () { return dialog.opened; });
+            compare(home.calls[home.calls.length - 1], ["formOpen", "a/nas-1"]);
+            var source = { host_id: "a", host_name: "Office PC", id: "nas-1", name: "NAS", connector: "vnc", connector_name: "VNC", address: "10.0.0.5:5901", values: { host: "10.0.0.5", port: "5901" } };
+            home.putForm({ loading: false, through: both, source: source });
+            wait(50);
+            compare(over("formField-host").text, "10.0.0.5");
+            compare(over("formField-password").text, "");
+            verify(!over("formType-vnc").visible);
+            shotAll("form-edit");
+            over("formName").text = "NAS 2";
+            over("formField-port").text = "";
+            mouseClick(over("formSave"));
+            compare(lastSaved(), { name: "NAS 2", values: { host: "10.0.0.5", port: "" } });
+            home.putForm({ busy: false, done: true });
+            tryVerify(function () { return !dialog.visible; });
+
+            // Its Lunaris computer is away: only its name.
+            choose("a/nas-1", "hostMenuEdit");
+            tryVerify(function () { return dialog.opened; });
+            home.putForm({ loading: false, through: [], source: source });
+            wait(50);
+            verify(over("formNote").text.indexOf("Only the name can be changed while Office PC is offline.") > 0);
+            mouseClick(over("formSave"));
+            compare(lastSaved(), { name: "NAS", values: {} });
+            home.putForm({ busy: false });
+            mouseClick(over("formCancel"));
+            tryVerify(function () { return !dialog.visible; });
+        }
+
+        function test_delete_a_computer_of_another_type() {
+            home.put({ role: "admin", hosts: [nas] });
+            choose("a/nas-1", "hostMenuDelete");
+            var dialog = findChild(view, "hostCare");
+            tryVerify(function () { return dialog.opened; });
+            compare(over("careWords").text, "Delete NAS from the list? It is reached through Office PC, which stays.");
+            mouseClick(over("careDo"));
+            verify(lastAct() !== null);
+            compare(home.st.care.id, "a/nas-1");
+        }
+
+        function test_the_form_in_a_small_window() {
+            frame.width = 360; frame.height = 480;
+            var w = root.width, h = root.height;
+            root.width = 360; root.height = 480;
+            I18n.lang = "vi";
+            var dialog = addForm(both);
+            dialog.choose("rdp");
+            wait(100);
+            // (The test's window keeps its size: the dialog is made as narrow.)
+            dialog.width = 336; dialog.height = 456;
+            wait(100);
+            var host = over("formField-host"), port = over("formField-port");
+            verify(port.mapToItem(null, 0, 0).y > host.mapToItem(null, 0, 0).y, "a row each");
+            over("formField-resolution").input.forceActiveFocus();
+            wait(50);
+            var scroll = over("formScroll"), at = over("formField-resolution").mapToItem(scroll, 0, 0).y;
+            verify(at >= 0 && at + 40 <= scroll.height, "brought into sight");
+            shotAll("form-small-vi");
+            root.width = w; root.height = h;
+        }
+
         function test_filter_and_sort() {
             var by = function () { var out = []; for (var i = 0; i < grid.count; i++) out.push(grid.model.get(i).name); return out; };
             var grid = findChild(view, "homeGrid"), all = by();
