@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The menu bar icon inside Lunaris.app. An id of its own: with
+         Lunaris.app's, a click on Lunaris only came to the icon that runs
+         (nothing opened). -->
+    <key>CFBundleIdentifier</key>
+    <string>dev.lunaris.menu</string>
+    <key>CFBundleName</key>
+    <string>Lunaris</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lunaris</string>
+    <key>CFBundleExecutable</key>
+    <string>lunaris-approval-helper</string>
+    <key>CFBundleIconFile</key>
+    <string>Lunaris</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <!-- Only in the menu bar: no Dock icon. -->
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>AGPL-3.0-or-later</string>
+</dict>
+</plist>

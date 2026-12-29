@@ -20,8 +20,9 @@ fn main() {
         .build();
 
     // macOS: Lunaris.app keeps Qt in Contents/Frameworks (macdeployqt,
-    // scripts/packaging/macos/make-app.sh): the helper looks there, and room
-    // is left for macdeployqt to rewrite the library paths.
+    // scripts/packaging/macos/make-app.sh; the helper is an app inside it and
+    // finds Qt by an rpath that script adds), and room is left for
+    // macdeployqt to rewrite the library paths.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
         println!("cargo:rustc-link-arg=-Wl,-headerpad_max_install_names");

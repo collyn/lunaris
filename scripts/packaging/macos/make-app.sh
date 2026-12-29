@@ -1,20 +1,21 @@
 #!/bin/bash
-# Builds Lunaris.app (the viewer, the agent and its menu bar helper) and its zip.
+# Builds Lunaris.app (the app, the agent and its menu bar icon) and its zip.
 #
-#   scripts/packaging/macos/make-app.sh <agent> <helper> <qt-dir> <version> <out-dir> [<client>]
+#   scripts/packaging/macos/make-app.sh <agent> <helper> <qt-dir> <version> <out-dir> <client>
 #
 # <agent>, <helper>, <client>: lunaris-agent, lunaris-approval-helper and
 #   client-desktop built for macOS (FFMPEG_DIR = build-ffmpeg-macos.sh's
-#   static FFmpeg). Without <client>, the app has no viewer (as to 0.10).
+#   static FFmpeg).
 # <qt-dir>: the Qt they were built with (its bin/macdeployqt, qml/).
 #
-# The app opens the menu bar helper; the agent runs from the same bundle as
-# a LaunchAgent (`lunaris-agent --enroll` sets it up; until then it does not
-# run). Both are inside one bundle so macOS shows one "Lunaris" in Privacy &
-# Security. The viewer, which lunaris:// links open, is an app of its own
-# inside it (Contents/Helpers/Lunaris Client.app, dev.lunaris.viewer; the
-# helper makes it the program of lunaris:// links when it starts): its own
-# permission (microphone), its own Dock icon, and the Qt of the outer app.
+# One app for everything: a click on Lunaris opens its window
+# (Contents/MacOS/lunaris-client, which lunaris:// links open too). The agent
+# runs from the same bundle as a LaunchAgent (turning on sharing in the
+# window, or `lunaris-agent --enroll`, sets it up; until then it does not
+# run), so macOS shows one "Lunaris" in Privacy & Security. The menu bar icon
+# is a hidden app inside it (Contents/Helpers/Lunaris Menu.app,
+# dev.lunaris.menu): with an id of its own, or a click on Lunaris would only
+# come to the icon that runs. It uses the Qt of the outer app.
 #
 # Signing: with LUNARIS_MAC_SIGN_IDENTITY (a code signing identity in the
 # keychain, e.g. the project's self-signed "Lunaris Code Signing"), every
@@ -32,7 +33,7 @@ HELPER="${2:?helper binary}"
 QT="${3:?Qt dir}"
 VERSION="${4:?version}"
 OUT="${5:?out dir}"
-CLIENT="${6:-}"
+CLIENT="${6:?client binary}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 
@@ -40,23 +41,24 @@ APP="$OUT/Lunaris.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$AGENT" "$APP/Contents/MacOS/lunaris-agent"
-cp "$HELPER" "$APP/Contents/MacOS/lunaris-approval-helper"
+cp "$CLIENT" "$APP/Contents/MacOS/lunaris-client"
 chmod 755 "$APP/Contents/MacOS/"*
 
 sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist.in" > "$APP/Contents/Info.plist"
 
-# The viewer: an app inside the app. Qt is the outer app's: its frameworks
-# (an rpath, set after macdeployqt below), plugins and QML modules (qt.conf:
-# its prefix is the outer Contents, three folders up from its own).
-VIEWER="$APP/Contents/Helpers/Lunaris Client.app"
-if [[ -n "$CLIENT" ]]; then
-  mkdir -p "$VIEWER/Contents/MacOS" "$VIEWER/Contents/Resources"
-  cp "$CLIENT" "$VIEWER/Contents/MacOS/lunaris-client"
-  chmod 755 "$VIEWER/Contents/MacOS/lunaris-client"
-  sed "s/@VERSION@/$VERSION/g" "$HERE/ClientInfo.plist.in" > "$VIEWER/Contents/Info.plist"
-  printf '[Paths]\nPrefix = ../../..\nPlugins = PlugIns\nImports = Resources/qml\nQmlImports = Resources/qml\n' \
-    > "$VIEWER/Contents/Resources/qt.conf"
-fi
+# The menu bar icon: an app inside the app. Qt is the outer app's: its
+# frameworks (an rpath, set after macdeployqt below), plugins and QML modules
+# (qt.conf: its prefix is the outer Contents, three folders up from its own).
+MENU="$APP/Contents/Helpers/Lunaris Menu.app"
+mkdir -p "$MENU/Contents/MacOS" "$MENU/Contents/Resources"
+cp "$HELPER" "$MENU/Contents/MacOS/lunaris-approval-helper"
+chmod 755 "$MENU/Contents/MacOS/lunaris-approval-helper"
+sed "s/@VERSION@/$VERSION/g" "$HERE/MenuInfo.plist.in" > "$MENU/Contents/Info.plist"
+printf '[Paths]\nPrefix = ../../..\nPlugins = PlugIns\nImports = Resources/qml\nQmlImports = Resources/qml\n' \
+  > "$MENU/Contents/Resources/qt.conf"
+# Where it was to 0.12: the login start and the update of those versions run
+# it there (it starts again from its own place, approval-helper/src/main.rs).
+ln -s "../Helpers/Lunaris Menu.app/Contents/MacOS/lunaris-approval-helper" "$APP/Contents/MacOS/lunaris-approval-helper"
 
 # The app icon, from the master artwork.
 if command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
@@ -68,34 +70,26 @@ if command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&
   done
   iconutil -c icns "$set_dir" -o "$APP/Contents/Resources/Lunaris.icns"
   rm -rf "$set_dir"
-  if [[ -n "$CLIENT" ]]; then cp "$APP/Contents/Resources/Lunaris.icns" "$VIEWER/Contents/Resources/"; fi
+  cp "$APP/Contents/Resources/Lunaris.icns" "$MENU/Contents/Resources/"
 fi
 
-# Qt frameworks, plugins and the QML modules the helper and the viewer import.
-DEPLOY=(-executable="$APP/Contents/MacOS/lunaris-approval-helper" -qmldir="$ROOT/approval-helper/qml")
-if [[ -n "$CLIENT" ]]; then
-  DEPLOY+=(-executable="$VIEWER/Contents/MacOS/lunaris-client" -qmldir="$ROOT/client-qml/qml")
-fi
-"$QT/bin/macdeployqt" "$APP" "${DEPLOY[@]}" -always-overwrite
-# What neither uses (the viewer plays video and sound: multimedia).
+# Qt frameworks, plugins and the QML modules both import.
+"$QT/bin/macdeployqt" "$APP" -qmldir="$ROOT/client-qml/qml" \
+  -executable="$MENU/Contents/MacOS/lunaris-approval-helper" -qmldir="$ROOT/approval-helper/qml" -always-overwrite
+# What neither uses (the app plays video and sound: multimedia).
 rm -rf "$APP/Contents/PlugIns/sqldrivers" "$APP/Contents/PlugIns/virtualkeyboard" 2>/dev/null || true
-if [[ -z "$CLIENT" ]]; then
-  rm -rf "$APP/Contents/PlugIns/multimedia" "$APP/Contents/PlugIns/networkinformation" 2>/dev/null || true
-fi
-# The helper finds Qt in the bundle's Frameworks: approval-helper/build.rs
-# links it with that rpath (macdeployqt does not add one).
-otool -l "$APP/Contents/MacOS/lunaris-approval-helper" | grep -q '@executable_path/../Frameworks' \
-  || { echo "error: lunaris-approval-helper has no @executable_path/../Frameworks rpath (approval-helper/build.rs)" >&2; exit 1; }
-if [[ -n "$CLIENT" ]]; then
-  # The viewer finds them in the outer app's Frameworks (client-desktop/
-  # build.rs links it with @executable_path/../Frameworks, its own bundle's).
-  install_name_tool -add_rpath "@executable_path/../../../../Frameworks" "$VIEWER/Contents/MacOS/lunaris-client"
-  # Nothing of Qt in the viewer's own bundle (macdeployqt may put some there).
-  rm -rf "$VIEWER/Contents/Frameworks" "$VIEWER/Contents/PlugIns"
-fi
+# The app finds Qt in the bundle's Frameworks: client-desktop/build.rs links
+# it with that rpath (macdeployqt does not add one).
+otool -l "$APP/Contents/MacOS/lunaris-client" | grep -q '@executable_path/../Frameworks' \
+  || { echo "error: lunaris-client has no @executable_path/../Frameworks rpath (client-desktop/build.rs)" >&2; exit 1; }
+# The menu bar icon finds them in the outer app's (approval-helper/build.rs
+# links it with @executable_path/../Frameworks, its own bundle's).
+install_name_tool -add_rpath "@executable_path/../../../../Frameworks" "$MENU/Contents/MacOS/lunaris-approval-helper"
+# Nothing of Qt in its own bundle (macdeployqt may put some there).
+rm -rf "$MENU/Contents/Frameworks" "$MENU/Contents/PlugIns"
 
 SIGN="${LUNARIS_MAC_SIGN_IDENTITY:--}"
-# Inside out: the frameworks, plugins and the viewer (dev.lunaris.viewer,
+# Inside out: the frameworks, plugins and the menu bar icon (dev.lunaris.menu,
 # its Info.plist's), then the agent under a fixed identifier (what its
 # permissions are kept under), then the bundle itself.
 codesign --force --deep --sign "$SIGN" --timestamp=none "$APP"

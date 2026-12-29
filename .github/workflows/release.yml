@@ -640,8 +640,8 @@ jobs:
           name: agent-installer-windows
           path: lunaris-agent-installer.exe
 
-  # macOS: Lunaris.app (agent, menu bar helper and, inside it, "Lunaris
-  # Client.app", the viewer that lunaris:// links open) and the server, for Apple
+  # macOS: Lunaris.app (the app, which lunaris:// links open, with the agent
+  # and the menu bar icon inside it) and the server, for Apple
   # Silicon and Intel (cross-compiled on the Apple Silicon runner; the Qt
   # from aqt is universal). The agent captures with ScreenCaptureKit and
   # encodes with VideoToolbox (trimmed static FFmpeg, build-ffmpeg-macos.sh).

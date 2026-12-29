@@ -29,6 +29,7 @@ pub mod per_session;
 pub mod pointer_in_picture;
 pub mod input;
 pub mod locked_pointer;
+mod mac_app;
 pub mod protocol;
 pub mod secure_fs;
 pub mod server_cert;
@@ -615,6 +616,11 @@ pub fn run() {
     // sign-in to a server, then its computers (home_bridge.rs). (macOS never
     // puts a link on the command line: the click that starts the app
     // delivers it once the application runs, `lunaris_handle_opened_url`.)
+
+    #[cfg(target_os = "macos")]
+    if APP_ARGS.get().is_none() {
+        mac_app::opened();
+    }
 
     // The saved sign-in, before anything connects: a connection opened with
     // its token must say so (account.rs `user_agent_for`).

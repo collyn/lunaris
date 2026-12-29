@@ -86,6 +86,13 @@ Item {
             compare(part("idOnline").text, "Connecting to Lunadesk…");
             home.putHere({ online: true });
             compare(part("idOnline").text, "Ready for connections");
+            // macOS does not allow it yet: said here, with the way to the page.
+            verify(!part("idAllow").visible);
+            home.putMachine({ missing: ["accessibility"] });
+            tryCompare(part("idOnline"), "text", "macOS does not allow it yet.");
+            verify(part("idAllow").visible);
+            home.putMachine({ missing: [] });
+            tryCompare(part("idOnline"), "text", "Ready for connections");
             verify(!part("idAccountsOnly").visible);
             home.putId({ recent: two });
             shot("on");

@@ -21,7 +21,7 @@ pub fn state_json() -> String {
     let agent = std::env::current_exe()
         .ok()
         .map(|e| {
-            e.with_file_name("lunaris-agent")
+            crate::agent_of(&e)
                 .to_string_lossy()
                 .into_owned()
         })

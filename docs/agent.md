@@ -154,8 +154,10 @@ From 0.11 the viewer comes in the same download as the agent and its tray
 (the separate "Lunaris Client" packages of earlier versions are replaced by
 it when it is installed). On a computer that only views others nothing of
 the agent runs: it starts once the computer is added to a server. The Windows
-installer asks what Lunaris is for on this computer (above); macOS keeps the viewer inside `Lunaris.app`
-(`Contents/Helpers/Lunaris Client.app`); the AppImage runs the viewer when
+installer asks what Lunaris is for on this computer (above); on macOS there is one app, `Lunaris.app`:
+a click opens its window, and the agent and the menu bar icon run from inside
+it once sharing is turned on (macOS then asks for Screen & System Audio
+Recording and Accessibility: the page "This computer" leads there). The AppImage runs the viewer when
 started without arguments or with a `lunaris://` link, and the agent with
 the agent's arguments or under the agent's name (`--agent` / `--client`
 choose).

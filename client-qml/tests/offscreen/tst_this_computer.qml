@@ -25,6 +25,27 @@ Item {
         property var page: null
         property var links: []
 
+        // macOS: what it does not allow yet is on top, each with its button;
+        // gone once both are given, never there on the other systems.
+        function test_whatMacosDoesNotAllowYet() {
+            var card = findChild(page, "herePermissions");
+            verify(!card.visible);
+            var opened = [];
+            page.openSettings = function (which) { opened.push(which); };
+            home.putMachine({ missing: ["screen_recording", "accessibility"] });
+            tryCompare(card, "visible", true);
+            mouseClick(findChild(page, "hereAllow-screen_recording"));
+            home.putMachine({ missing: ["accessibility"] });
+            tryVerify(() => findChild(page, "hereGiven-screen_recording").visible);
+            verify(!findChild(page, "hereAllow-screen_recording").visible);
+            wait(50);
+            grabImage(root).save(root.outDir + "/this-computer-macos.png");
+            mouseClick(findChild(page, "hereAllow-accessibility"));
+            compare(opened, ["screen_recording", "accessibility"]);
+            home.putMachine({ missing: [] });
+            tryCompare(card, "visible", false);
+        }
+
         function init() {
             I18n.lang = "en";
             frame.width = 888;

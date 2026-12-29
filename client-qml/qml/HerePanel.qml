@@ -19,6 +19,8 @@ ColumnLayout {
     property var st: ({})
     readonly property var here: (st.id || ({})).here || ({})
     readonly property bool sharing: here.enabled === true
+    /// macOS does not let the agent show or control this Mac yet.
+    readonly property bool barred: sharing && ((st.machine || {}).missing || []).length > 0
     // Shown with the eye only, and not for longer than it takes to read out.
     property bool passwordShown: false
     property alias passwordHides: hidePassword.interval
@@ -207,16 +209,17 @@ ColumnLayout {
         Layout.topMargin: view.roomy ? 12 : view.beside ? 10 : 4
         Layout.fillWidth: true
         spacing: 8
-        Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: view.here.online === true ? Theme.success : Theme.warning }
+        Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: view.here.online === true && !view.barred ? Theme.success : Theme.warning }
         Text {
             objectName: "idOnline"
             Layout.fillWidth: true
-            text: view.copiedText !== "" ? view.copiedText : view.here.online === true ? I18n.t("Ready for connections") : I18n.t("Connecting to Lunadesk…")
+            text: view.copiedText !== "" ? view.copiedText : view.barred ? I18n.t("macOS does not allow it yet.") : view.here.online === true ? I18n.t("Ready for connections") : I18n.t("Connecting to Lunadesk…")
             color: Theme.textMuted
             font.pixelSize: 13
             wrapMode: Text.WordWrap
         }
     }
+    LinkButton { objectName: "idAllow"; visible: view.barred; text: I18n.t("Allow it…"); onClicked: view.settingsRequested() }
     Text {
         objectName: "idHereError"
         visible: text !== ""

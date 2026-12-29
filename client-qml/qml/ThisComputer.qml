@@ -31,6 +31,8 @@ HomePage {
     }
     readonly property bool joined: m.joined === true || m.connected === true
     readonly property var people: m.people || []
+    /// macOS: what it does not allow the agent yet (this_computer.rs).
+    readonly property var missing: m.missing || []
     property bool serverForm: false
     property bool byCode: false
     // Moves the "for 5 min" words along.
@@ -48,6 +50,9 @@ HomePage {
     }
     // (A property so that an off screen test opens no browser.)
     property var openLink: function (link) { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link); }
+    property var openSettings: function (permission) {
+        Qt.openUrlExternally("x-apple.systempreferences:com.apple.preference.security?" + (permission === "screen_recording" ? "Privacy_ScreenCapture" : "Privacy_Accessibility"));
+    }
     function clearForm() { passwordField.text = ""; codeField.text = ""; joinField.text = ""; }
     function since(at, minute) {
         var min = Math.floor(Math.max(0, Date.now() / 1000 - at) / 60);
@@ -97,6 +102,36 @@ HomePage {
         title: I18n.t("Nobody can connect to this computer now")
         Note { text: page.here.error ? I18n.t(String(page.here.error)) : I18n.t("The part of Lunaris that shares this computer is not running. Turning on sharing starts it.") }
         PrimaryButton { objectName: "hereStart"; enabled: !page.busy; text: I18n.t("Turn on sharing"); onClicked: page.home.idShare(true) }
+    }
+
+    // ---- macOS: what the person allows once, in System Settings ----
+    Card {
+        objectName: "herePermissions"
+        visible: page.missing.length > 0
+        border.color: Theme.warning
+        title: I18n.t("One more step: let macOS share this Mac")
+        Note { text: I18n.t("In the window that opens, turn on Lunaris in the list. macOS may ask for your password or Touch ID.") }
+        Repeater {
+            model: ["screen_recording", "accessibility"]
+            delegate: RowLayout {
+                id: permission
+                required property string modelData
+                readonly property bool screen: modelData === "screen_recording"
+                readonly property bool given: page.missing.indexOf(modelData) < 0
+                Layout.fillWidth: true
+                spacing: 12
+                Rectangle { implicitWidth: 9; implicitHeight: 9; radius: 5; color: permission.given ? Theme.success : Theme.warning }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: permission.screen ? I18n.t("Screen & System Audio Recording") : I18n.t("Accessibility"); color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.Medium; wrapMode: Text.WordWrap }
+                    Text { Layout.fillWidth: true; text: permission.screen ? I18n.t("So the other person sees this screen and hears its sound.") : I18n.t("So the other person can use the mouse and the keyboard here."); color: Theme.textMuted; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                }
+                Text { objectName: "hereGiven-" + permission.modelData; visible: permission.given; text: I18n.t("Allowed"); color: Theme.success; font.pixelSize: 13 }
+                PrimaryButton { objectName: "hereAllow-" + permission.modelData; visible: !permission.given; text: I18n.t("Open System Settings"); onClicked: page.openSettings(permission.modelData) }
+            }
+        }
+        Note { text: I18n.t("This goes away by itself a few seconds after both are on.") }
     }
 
     PageColumns {

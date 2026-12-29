@@ -6,6 +6,8 @@
 //!   { "known": bool, "running": bool, "connected": bool, "leaving": bool,
 //!     "joined": bool|null, "autostart": bool|null, "name": "", "server": "",
 //!     "version": "", "throughLunadesk": bool,
+//!     "missing": [ "screen_recording" | "accessibility" ] (macOS: what it
+//!       does not allow the agent yet),
 //!     "people": null | [ { "id", "name", "since", "viewerId" } ],
 //!     "busy": "<what is being done>" | "",
 //!     "said": "", "bad": bool, "about": "<what it is about>",
@@ -82,6 +84,15 @@ pub fn version() -> u64 {
     with(|s| s.version)
 }
 
+/// What macOS does not allow the running agent (`permissions` of `status
+/// --json`; null on other systems and while not known).
+fn missing(status: &Value) -> Vec<&'static str> {
+    if status["running"] != json!(true) {
+        return Vec::new();
+    }
+    ["screen_recording", "accessibility"].into_iter().filter(|p| status["permissions"][*p] == json!(false)).collect()
+}
+
 impl State {
     fn json(&self) -> Value {
         let status = self.status.clone().unwrap_or_else(|| json!({}));
@@ -98,6 +109,7 @@ impl State {
             "server": text("server"),
             "version": status["running_version"].as_str().or(status["version"].as_str()).unwrap_or(""),
             "throughLunadesk": on("through_lunadesk"),
+            "missing": missing(&status),
             "people": self.people.as_ref().map(|all| all.iter().map(|p| json!({
                 "id": p.id, "name": p.name, "since": p.since,
                 "viewerId": id_handshake::id::display(&p.viewer_id),
@@ -514,6 +526,18 @@ mod tests {
         let shown = s.json();
         assert_eq!((&shown["version"], &shown["autostart"], &shown["joined"]), (&json!("2"), &json!(null), &json!(true)));
         assert_eq!(shown["people"], json!([{ "id": "x", "name": "alice", "since": 5, "viewerId": "482 913 067 251" }]));
+    }
+
+    #[test]
+    fn what_macos_does_not_allow_yet_is_said() {
+        let of = |running: bool, permissions: Value| missing(&json!({ "running": running, "permissions": permissions }));
+        assert_eq!(of(true, json!({ "screen_recording": false, "accessibility": false })), ["screen_recording", "accessibility"]);
+        assert_eq!(of(true, json!({ "screen_recording": true, "accessibility": false })), ["accessibility"]);
+        assert!(of(true, json!({ "screen_recording": true, "accessibility": true })).is_empty());
+        // Another system, or not known: nothing is asked for.
+        assert!(of(true, json!(null)).is_empty());
+        assert!(of(false, json!({ "screen_recording": false, "accessibility": false })).is_empty());
+        assert!(missing(&json!({})).is_empty());
     }
 
     #[test]

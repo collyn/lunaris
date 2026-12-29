@@ -134,6 +134,10 @@ pub mod qobject {
         fn permission_state(self: &ApprovalBridge) -> QString;
         #[qinvokable]
         fn open_permission_settings(self: &ApprovalBridge, which: &QString);
+        // The app's page of this computer, which says the same (false:
+        // there is no app, the window is shown).
+        #[qinvokable]
+        fn permission_in_app(self: &ApprovalBridge) -> bool;
     }
 }
 
@@ -231,5 +235,8 @@ impl qobject::ApprovalBridge {
     }
     pub fn open_permission_settings(&self, which: &QString) {
         crate::permissions::open_settings(&which.to_string())
+    }
+    pub fn permission_in_app(&self) -> bool {
+        crate::launch::open_this_computer()
     }
 }

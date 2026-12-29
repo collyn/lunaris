@@ -9,6 +9,9 @@ import QtQuick.Window
 // file (src/permissions.rs); this window comes up then, with a button to
 // System Settings for each, and goes away once the agent has them (it
 // starts again by itself to use one turned on, agent mac_permissions.rs).
+// With the Lunaris app it is that app's page of this computer that comes up
+// (client-qml/qml/ThisComputer.qml says the same): this window is for a Mac
+// without it.
 // "Later" hides it until something else is missing or the helper starts
 // again (the next login).
 Window {
@@ -60,6 +63,7 @@ Window {
             dismissed = "";
             if (visible) hide();
         } else if (!visible && key !== dismissed) {
+            if (agentBridge.permissionInApp()) { dismissed = key; return; }
             // In the middle of the screen, over the other windows.
             x = Screen.virtualX + (Screen.desktopAvailableWidth - width) / 2;
             y = Screen.virtualY + Math.max(40, (Screen.desktopAvailableHeight - height) / 3);

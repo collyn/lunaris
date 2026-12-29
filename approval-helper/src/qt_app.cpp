@@ -928,12 +928,18 @@ QString viewers_text(const QStringList &names) {
 // The agent's own command does the work (`lunaris-agent --join`): the code
 // holds the server's addresses, its certificate and an install token.
 
-// lunaris-agent beside this program, else the one on PATH.
+// lunaris-agent beside this program (macOS: in the Lunaris.app around it,
+// main.rs agent_of), else the one on PATH.
 QString agent_program() {
 #ifdef Q_OS_WIN
     const QString name = QStringLiteral("lunaris-agent.exe");
 #else
     const QString name = QStringLiteral("lunaris-agent");
+#endif
+#ifdef Q_OS_MACOS
+    const QString around = QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../../../../MacOS/") + name);
+    if (QFileInfo::exists(around))
+        return around;
 #endif
     const QString beside = QDir(QCoreApplication::applicationDirPath()).filePath(name);
     return QFileInfo::exists(beside) ? beside : name;

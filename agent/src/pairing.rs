@@ -599,6 +599,19 @@ fn launch_agent_plist(label: &str, program: &str, args: &[&str], keep_alive: boo
     )
 }
 
+/// macOS: the menu bar helper of the agent `exe`: an app of its own inside
+/// Lunaris.app (scripts/packaging/macos/make-app.sh), beside the agent in a
+/// build folder. (Contents/MacOS holds a link to it for the login start of
+/// versions to 0.12.)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_helper_of(exe: &std::path::Path) -> std::path::PathBuf {
+    const NAME: &str = "lunaris-approval-helper";
+    match exe.parent().filter(|dir| dir.ends_with("Contents/MacOS")).and_then(|dir| dir.parent()) {
+        Some(contents) => contents.join("Helpers/Lunaris Menu.app/Contents/MacOS").join(NAME),
+        None => exe.with_file_name(NAME),
+    }
+}
+
 /// macOS: starts the agent (`--cli`, the default config) and, when it is
 /// installed beside it, the menu bar helper at login, as LaunchAgents of
 /// this user, and starts them now.
@@ -635,7 +648,7 @@ pub fn enable_macos_login_start() {
         }
     };
     install("com.lunaris.agent", &exe, &["--cli"], true, Some(logs.join("agent.log")));
-    let helper = exe.with_file_name("lunaris-approval-helper");
+    let helper = macos_helper_of(&exe);
     if helper.exists() {
         install("com.lunaris.approval-helper", &helper, &[], false, Some(logs.join("approval-helper.log")));
     }
@@ -684,6 +697,16 @@ pub fn macos_login_start_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn macos_the_helper_is_an_app_inside_the_agents() {
+        let of = |exe: &str| super::macos_helper_of(std::path::Path::new(exe)).to_string_lossy().into_owned();
+        assert_eq!(
+            of("/Applications/Lunaris.app/Contents/MacOS/lunaris-agent"),
+            "/Applications/Lunaris.app/Contents/Helpers/Lunaris Menu.app/Contents/MacOS/lunaris-approval-helper"
+        );
+        assert_eq!(of("/Users/a/target/release/lunaris-agent"), "/Users/a/target/release/lunaris-approval-helper");
+    }
+
     #[test]
     fn macos_launch_agents_run_in_the_desktop_session() {
         let agent = super::launch_agent_plist("com.lunaris.agent", "/Applications/Lunaris & Co.app/x", &["--cli"], true, Some("/tmp/a.log"));

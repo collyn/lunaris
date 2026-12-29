@@ -29,40 +29,76 @@ mod tray;
 /// or without an agent that runs.
 pub static JOIN_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// macOS: the viewer inside Lunaris.app (Contents/Helpers/Lunaris
-/// Client.app, which lunaris:// links open), from this program's path
-/// (Contents/MacOS/lunaris-approval-helper).
+/// Where this program is inside Lunaris.app on macOS: a hidden app of its
+/// own (scripts/packaging/macos/make-app.sh).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn nested_viewer(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    let contents = exe.parent()?.parent()?;
-    (exe.parent()?.file_name()? == "MacOS").then(|| contents.join("Helpers").join("Lunaris Client.app"))
+const MENU_APP: &str = "Lunaris Menu.app";
+
+/// macOS: the Lunaris.app around this program
+/// (`<app>/Contents/Helpers/Lunaris Menu.app/Contents/MacOS/<exe>`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn outer_app(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let menu = exe.ancestors().nth(3).filter(|m| m.file_name().is_some_and(|n| n == MENU_APP))?;
+    let helpers = menu.parent().filter(|h| h.file_name().is_some_and(|n| n == "Helpers"))?;
+    let contents = helpers.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents"))?;
+    Some(contents.parent()?.to_path_buf())
 }
 
-/// macOS registers an app copied into Applications, not the apps inside it:
-/// the viewer is made known to Launch Services here, at every start (a
-/// login, the person opening Lunaris), before anything else (on a computer
-/// that only views others this program exits at once below), and made the
-/// program of lunaris:// links when another one is (a "Lunaris Client.app"
-/// of 0.10 or earlier still in Applications: registered alone it stayed the
-/// one links opened, 2026-12-15).
+/// lunaris-agent of this program: beside it, on macOS in the app around it.
+fn agent_of(exe: &std::path::Path) -> std::path::PathBuf {
+    match outer_app(exe) {
+        Some(app) => app.join("Contents/MacOS/lunaris-agent"),
+        None => exe.with_file_name("lunaris-agent"),
+    }
+}
+
+/// macOS: to 0.12 this program was Lunaris.app's own
+/// (Contents/MacOS/lunaris-approval-helper), and the login start and the
+/// update of those versions start it there still: a link to its place now.
+/// Started through the link macOS takes it for Lunaris itself (an icon in
+/// the Dock, and a click on Lunaris came to it instead of opening the
+/// window, 2026-12-29): it starts again from its own place.
 #[cfg(target_os = "macos")]
-fn register_viewer() {
+fn from_its_own_place() {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(real) = exe.canonicalize() else { return };
+    if outer_app(&exe).is_none() && outer_app(&real).is_some() {
+        let e = std::process::Command::new(&real).args(std::env::args_os().skip(1)).exec();
+        eprintln!("{}: {e}", real.display());
+    }
+}
+
+/// macOS: Lunaris.app is made the program of lunaris:// links when another
+/// one is: the viewer was an app of its own to 0.12 (dev.lunaris.viewer
+/// inside this one, dev.lunaris.client in Applications to 0.10), and Launch
+/// Services keeps the one it knew.
+#[cfg(target_os = "macos")]
+fn register_app() {
     const LSREGISTER: &str =
         "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    let Some(viewer) = std::env::current_exe().ok().as_deref().and_then(nested_viewer) else { return };
-    if !viewer.is_dir() {
+    let Some(app) = std::env::current_exe().ok().as_deref().and_then(outer_app) else { return };
+    if launch_services::default_handler("lunaris").as_deref() == Some(APP_ID) {
         return;
     }
-    match std::process::Command::new(LSREGISTER).arg("-f").arg(&viewer).status() {
-        Ok(s) if s.success() => tracing::info!("Viewer registered: {}", viewer.display()),
-        Ok(s) => tracing::warn!("lsregister {} exited with {}", viewer.display(), s),
-        Err(e) => tracing::warn!("lsregister {}: {}", viewer.display(), e),
+    match std::process::Command::new(LSREGISTER).arg("-f").arg(&app).status() {
+        Ok(s) if s.success() => tracing::info!("Registered: {}", app.display()),
+        Ok(s) => tracing::warn!("lsregister {} exited with {}", app.display(), s),
+        Err(e) => tracing::warn!("lsregister {}: {}", app.display(), e),
     }
-    let now = launch_services::default_handler("lunaris");
-    if now.as_deref() != Some(VIEWER_ID) {
-        let status = launch_services::set_default_handler("lunaris", VIEWER_ID);
-        tracing::info!("lunaris:// links: {:?} -> {} (status {})", now, VIEWER_ID, status);
-    }
+    let status = launch_services::set_default_handler("lunaris", APP_ID);
+    tracing::info!("lunaris:// links: {} (status {})", APP_ID, status);
+}
+
+/// macOS: started by the Lunaris app as it opened (`--with-app`,
+/// client-qml/src/mac_app.rs). The icon that launchd starts at login is
+/// started by launchd (nothing when it is there): true, and this one ends.
+#[cfg(target_os = "macos")]
+fn icon_is_launchds() -> bool {
+    let Some(home) = std::env::var_os("HOME") else { return false };
+    let Ok(meta) = std::fs::metadata(&home) else { return false };
+    let job = format!("gui/{}/com.lunaris.approval-helper", std::os::unix::fs::MetadataExt::uid(&meta));
+    std::process::Command::new("/bin/launchctl").args(["kickstart", &job]).output().is_ok_and(|o| o.status.success())
 }
 
 /// Whether the login start of the agent (its LaunchAgent, which runs
@@ -108,7 +144,7 @@ fn login_start_moves(
 #[cfg(target_os = "macos")]
 fn adopt_login_start() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let own = exe.with_file_name("lunaris-agent");
+    let own = agent_of(&exe);
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
     let plist = home.join("Library/LaunchAgents/com.lunaris.agent.plist");
     if !plist.exists() || !own.exists() {
@@ -180,9 +216,9 @@ fn share_again() {
     }
 }
 
-/// The viewer's bundle id (scripts/packaging/macos/ClientInfo.plist.in).
+/// Lunaris.app's bundle id (scripts/packaging/macos/Info.plist.in).
 #[cfg(target_os = "macos")]
-const VIEWER_ID: &str = "dev.lunaris.viewer";
+const APP_ID: &str = "dev.lunaris.agent";
 
 /// Launch Services' handler of a URL scheme, by bundle id.
 #[cfg(target_os = "macos")]
@@ -245,6 +281,14 @@ mod launch_services {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "macos")]
+    {
+        from_its_own_place();
+        // Qt brings a program to the front as it starts: the icon took the
+        // keyboard from the window in use (Info.plist already makes this one
+        // a menu bar program).
+        std::env::set_var("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+    }
     let join = std::env::args().skip(1).any(|a| a == "--join");
     JOIN_WANTED.store(join, std::sync::atomic::Ordering::SeqCst);
     use tracing_subscriber::layer::SubscriberExt;
@@ -255,9 +299,12 @@ fn main() -> std::process::ExitCode {
         .try_init();
     #[cfg(target_os = "macos")]
     {
-        register_viewer();
+        register_app();
         adopt_login_start();
         share_again();
+        if std::env::args().skip(1).any(|a| a == "--with-app") && icon_is_launchds() {
+            return std::process::ExitCode::SUCCESS;
+        }
     }
     if !join && !approval_channel::agent_may_listen() {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");
@@ -298,18 +345,24 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{login_start_moves, nested_viewer};
+    use super::{agent_of, login_start_moves, outer_app};
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn the_viewer_is_found_inside_the_app() {
-        assert_eq!(
-            nested_viewer(Path::new("/Applications/Lunaris.app/Contents/MacOS/lunaris-approval-helper")),
-            Some(PathBuf::from("/Applications/Lunaris.app/Contents/Helpers/Lunaris Client.app"))
-        );
-        // Not in an app bundle (a build folder, Linux, Windows): none.
-        assert_eq!(nested_viewer(Path::new("/home/a/target/release/lunaris-approval-helper")), None);
-        assert_eq!(nested_viewer(Path::new("lunaris-approval-helper")), None);
+    fn the_app_and_the_agent_are_found_around_the_menu_bar_program() {
+        let exe = Path::new("/Applications/Lunaris.app/Contents/Helpers/Lunaris Menu.app/Contents/MacOS/lunaris-approval-helper");
+        assert_eq!(outer_app(exe), Some(PathBuf::from("/Applications/Lunaris.app")));
+        assert_eq!(agent_of(exe), Path::new("/Applications/Lunaris.app/Contents/MacOS/lunaris-agent"));
+        // Through the link of older versions, or not in an app bundle (a
+        // build folder, Linux, Windows): none.
+        for exe in [
+            "/Applications/Lunaris.app/Contents/MacOS/lunaris-approval-helper",
+            "/home/a/target/release/lunaris-approval-helper",
+            "lunaris-approval-helper",
+        ] {
+            assert_eq!(outer_app(Path::new(exe)), None);
+            assert_eq!(agent_of(Path::new(exe)), Path::new(exe).with_file_name("lunaris-agent"));
+        }
     }
 
     #[test]

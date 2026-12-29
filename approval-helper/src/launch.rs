@@ -10,10 +10,9 @@
 //!   and Arch packages; scripts/packaging/linux/stage.sh).
 //! * Windows: `lunaris-client.exe` in the same folder (the install folder;
 //!   scripts/packaging/agent-installer.nsi).
-//! * macOS: `Contents/Helpers/Lunaris Client.app` of the Lunaris.app this
-//!   program is in (scripts/packaging/macos/make-app.sh), opened through
-//!   Launch Services like a click on it (its own Dock icon and permissions;
-//!   one that runs already comes forward).
+//! * macOS: the Lunaris.app this program is in
+//!   (scripts/packaging/macos/make-app.sh), opened through Launch Services
+//!   like a click on it (one that runs already comes forward).
 //!
 //! In a build folder (`target/release`) the app is `client-desktop`.
 
@@ -64,7 +63,7 @@ impl App {
 pub fn candidates(os: Os, helper_exe: &Path) -> Vec<App> {
     let mut found = Vec::new();
     if os == Os::Macos {
-        if let Some(bundle) = crate::nested_viewer(helper_exe) {
+        if let Some(bundle) = crate::outer_app(helper_exe) {
             found.push(App::Bundle(bundle));
         }
     }
@@ -178,10 +177,10 @@ mod tests {
     }
 
     #[test]
-    fn macos_the_app_is_the_viewer_inside_lunaris_app() {
-        let exe = Path::new("/Applications/Lunaris.app/Contents/MacOS/lunaris-approval-helper");
+    fn macos_the_app_is_the_one_around_this_program() {
+        let exe = Path::new("/Applications/Lunaris.app/Contents/Helpers/Lunaris Menu.app/Contents/MacOS/lunaris-approval-helper");
         let found = candidates(Os::Macos, exe);
-        let bundle = PathBuf::from("/Applications/Lunaris.app/Contents/Helpers/Lunaris Client.app");
+        let bundle = PathBuf::from("/Applications/Lunaris.app");
         assert_eq!(found[0], App::Bundle(bundle.clone()));
         // A bundle is looked for as a folder, and opened by Launch Services.
         let picked = pick(found, |p, folder| folder && p == bundle).unwrap();
