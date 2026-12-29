@@ -456,7 +456,7 @@ FocusScope {
         // ---- The server and the account ----
         Item {
             Layout.fillWidth: true
-            implicitHeight: 48
+            implicitHeight: 44
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: view.margin
@@ -468,8 +468,8 @@ FocusScope {
                     objectName: "homeServer"
                     visible: view.signedIn
                     Layout.fillWidth: true
+                    Layout.maximumWidth: view.compact ? Number.POSITIVE_INFINITY : Math.ceil(implicitWidth)
                     Layout.leftMargin: view.compact ? 0 : 4
-                    horizontalAlignment: view.compact ? Text.AlignLeft : Text.AlignRight
                     text: view.serverName(view.server)
                     color: view.compact ? Theme.textStrong : Theme.textMuted
                     font.pixelSize: view.compact ? 15 : 13
@@ -484,7 +484,7 @@ FocusScope {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
-                Item { visible: !view.signedIn; Layout.fillWidth: true }
+                Item { visible: !view.signedIn || !view.compact; Layout.fillWidth: true }
                 IconButton {
                     objectName: "homeOrder"
                     visible: view.hosts.length > 0
@@ -587,7 +587,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.leftMargin: view.margin
             Layout.rightMargin: view.margin
-            Layout.topMargin: 6
+            Layout.topMargin: 2
             columns: view.width >= 640 ? 2 : 1
             columnSpacing: 12
             rowSpacing: 10

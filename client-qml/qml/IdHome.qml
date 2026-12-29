@@ -246,13 +246,15 @@ Item {
 
             GridLayout {
                 id: page
+                /// The menu has this computer: the box for another one is a line.
+                readonly property bool slim: view.panelBeside && !view.narrow
                 x: view.narrow ? 16 : 28
-                y: 24
+                y: slim ? 16 : 24
                 width: scroller.width - 2 * x
                 height: view.narrow ? implicitHeight : scroller.height - y
                 columns: view.narrow ? 1 : 2
                 columnSpacing: 40
-                rowSpacing: 24
+                rowSpacing: slim ? 10 : 24
 
                 // This computer, unless the menu beside this page has it.
                 Item {
@@ -285,24 +287,27 @@ Item {
                     Layout.column: view.narrow || view.panelBeside ? 0 : 1
                     Layout.columnSpan: view.panelBeside && !view.narrow ? 2 : 1
                     spacing: 8
-                    Text { Layout.fillWidth: true; text: I18n.t("Quick connect"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
-                    Text { Layout.topMargin: 6; text: I18n.t("ID of the other computer"); color: Theme.text; font.pixelSize: 14 }
+                    Text { visible: !page.slim; Layout.fillWidth: true; text: I18n.t("Quick connect"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
+                    Text { visible: !page.slim; Layout.topMargin: 6; text: I18n.t("ID of the other computer"); color: Theme.text; font.pixelSize: 14 }
                     GridLayout {
                         id: idRow
                         Layout.fillWidth: true
+                        Layout.maximumWidth: page.slim ? 760 : Number.POSITIVE_INFINITY
+                        readonly property int tall: page.slim ? 38 : 46
                         // The field has a line of its own where it is short.
                         readonly property bool tight: width < 380
                         function openWeb() { var d = view.digitsOf(idField.text); view.browse(view.webLink(/^\d{12}$/.test(d) ? d : "")); }
-                        columns: tight ? 2 : 3
+                        columns: page.slim ? 4 : tight ? 2 : 3
                         columnSpacing: 10
                         rowSpacing: 8
+                        Text { objectName: "idTitle"; visible: page.slim; Layout.rightMargin: 6; text: I18n.t("Quick connect"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
                         InputField {
                             id: idField
                             objectName: "idField"
-                            Layout.columnSpan: idRow.tight ? 2 : 1
-                            implicitHeight: 46
-                            fontSize: 19
-                            placeholder: "123 456 789 012"
+                            Layout.columnSpan: idRow.tight && !page.slim ? 2 : 1
+                            implicitHeight: idRow.tall
+                            fontSize: page.slim ? 16 : 19
+                            placeholder: page.slim ? I18n.t("ID of the other computer") : "123 456 789 012"
                             input.inputMethodHints: Qt.ImhDigitsOnly
                             input.maximumLength: 32
                             Connections {
@@ -318,10 +323,10 @@ Item {
                             }
                             onAccepted: view.start(text)
                         }
-                        PrimaryButton { objectName: "idConnect"; Layout.fillWidth: idRow.tight; implicitHeight: 46; leftPadding: 24; rightPadding: 24; text: view.opening ? I18n.t("Connecting…") : I18n.t("Connect"); enabled: !view.opening; onClicked: view.start(idField.text) }
+                        PrimaryButton { objectName: "idConnect"; Layout.fillWidth: idRow.tight && !page.slim; implicitHeight: idRow.tall; leftPadding: 24; rightPadding: 24; text: view.opening ? I18n.t("Connecting…") : I18n.t("Connect"); enabled: !view.opening; onClicked: view.start(idField.text) }
                         IconButton {
                             objectName: "idWeb"
-                            implicitWidth: 46; implicitHeight: 46; iconSize: 20
+                            implicitWidth: idRow.tall; implicitHeight: idRow.tall; iconSize: page.slim ? 18 : 20
                             iconName: "globe"; tip: I18n.t("Open in the browser")
                             onClicked: idRow.openWeb()
                         }
@@ -345,7 +350,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: !view.narrow
                     Layout.minimumHeight: 0
-                    Layout.topMargin: 8
+                    Layout.topMargin: page.slim ? 0 : 8
                     margin: 0
                     flat: view.narrow
                     quiet: true

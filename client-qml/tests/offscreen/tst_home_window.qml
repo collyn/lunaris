@@ -266,6 +266,10 @@ Item {
             home.putHere({ enabled: true, online: true });
             home.putId({ recent: [{ id: "730158492616", shown: "730 158 492 616", name: "", lastUsed: 1, remembered: false }] });
             shot("one-page");
+            // Little room above the computers: the box for an ID is one line.
+            var box = findChild(app.contentItem, "idField"), title = findChild(app.contentItem, "idTitle");
+            verify(title.visible && Math.abs(title.mapToItem(null, 0, title.height / 2).y - box.mapToItem(null, 0, box.height / 2).y) < 2);
+            verify(homeView.mapToItem(null, 0, 0).y - box.mapToItem(null, 0, 0).y < 60);
             app.width = 1100; app.height = 720;
             mouseClick(findChild(homeView, "homeSignOut"));
             compare(home.calls, [["signOut"]]);
