@@ -129,7 +129,8 @@ Item {
             app.session.systemKeysPaused = false;
             tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             app.visible = false;
-            compare(lastGrab(), false);
+            // (Qt 6.4 says so a moment later.)
+            tryVerify(function () { return lastGrab() === false; }, 2000);
             // Shown again (a new surface): asked again.
             app.visible = true;
             tryCompare(app.session, "systemKeysGrabbed", true, 2000);
@@ -236,7 +237,7 @@ Item {
             app.visibility = Window.FullScreen;
             tryCompare(app.session, "systemKeysGrabbed", true, 2000);
             app.visibility = Window.Windowed;
-            compare(app.session.systemKeysGrabbed, false);
+            tryCompare(app.session, "systemKeysGrabbed", false, 2000);
             app.visible = false;
         }
 

@@ -102,13 +102,20 @@ Item {
         // The strip's empty part moves the window, as a title bar's does.
         DragHandler { target: null; onActiveChanged: if (active) tabs.win.startSystemMove() }
 
-        Rectangle {
+        // Round at the top only. (`topLeftRadius` is from Qt 6.7, and Ubuntu
+        // 24.04 has 6.4: the app would not start.)
+        component Rounded: Item {
+            property color color: "transparent"
+            clip: true
+            Rectangle { width: parent.width; height: parent.height + 8; radius: 8; color: parent.color }
+        }
+
+        Rounded {
             id: homeTab
             objectName: "tabHome"
             readonly property bool current: tabs.currentView === null
             x: 8; y: 5
             width: 40; height: strip.height - 5
-            topLeftRadius: 8; topRightRadius: 8
             color: current ? Theme.surface : homeArea.containsMouse ? Theme.surface3 : "transparent"
             BrandMark { anchors.centerIn: parent; size: 16 }
             MouseArea { id: homeArea; anchors.fill: parent; hoverEnabled: true; onClicked: tabs.home() }
@@ -144,10 +151,9 @@ Item {
                 Accessible.name: name
                 Accessible.onPressAction: tabs.show(session)
 
-                Rectangle {
+                Rounded {
                     id: face
                     width: slot.width; height: slot.height
-                    topLeftRadius: 8; topRightRadius: 8
                     color: slot.current || grip.drag.active ? Theme.surface : grip.containsMouse || closer.containsMouse ? Theme.surface3 : "transparent"
                     MouseArea {
                         id: grip
