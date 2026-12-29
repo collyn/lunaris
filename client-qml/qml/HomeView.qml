@@ -112,7 +112,6 @@ FocusScope {
     /// What the cards show of the computers besides their names:
     /// { id: { picture, screens } } (home_bridge.rs `looks`).
     property var looks: ({})
-    readonly property bool pictures: hosts.some(function (h) { return !!(looks[h.id] || {}).picture; })
     function look_() {
         var l = null;
         try { l = home && home.looks ? JSON.parse(home.looks()) : null; } catch (e) { l = null; }
@@ -273,6 +272,35 @@ FocusScope {
     }
 
     ListModel { id: cards }
+
+    // The picture of a card, larger, while the pointer rests on it.
+    Popup {
+        id: peek
+        objectName: "homePeek"
+        property Item of: null
+        property string picture: ""
+        property string name: ""
+        function ask(item, source, title) { of = item; picture = source; name = title; peekSoon.restart(); }
+        function leave(item) { if (of === item) { peekSoon.stop(); close(); } }
+        parent: of || view
+        y: of ? of.height + 8 : 0
+        margins: 8
+        padding: 8
+        width: Math.min(416, view.width - 32)
+        height: Math.round((width - 16) * (large.implicitWidth > 0 ? large.implicitHeight / large.implicitWidth : 9 / 16)) + 16
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { radius: Theme.radius; color: Theme.surface; border.color: Theme.borderStrong }
+        contentItem: Image {
+            id: large
+            source: peek.picture
+            cache: false
+            fillMode: Image.PreserveAspectFit
+            mipmap: true
+            Accessible.role: Accessible.Graphic
+            Accessible.name: I18n.t("The last picture of %1").arg(peek.name)
+        }
+    }
+    Timer { id: peekSoon; interval: 350; onTriggered: if (peek.of) peek.open() }
 
     // ---- Which are listed, and in what order ----
     ThemedMenu {
@@ -758,14 +786,7 @@ FocusScope {
                 anchors.rightMargin: view.margin - 6
                 readonly property int columns: view.lines ? 1 : Math.max(1, Math.floor(width / 288))
                 cellWidth: Math.floor(width / columns)
-                // No computer has a picture yet: cards without the room for one.
-                readonly property bool bare: !view.pictures
-                readonly property bool plain: view.lines || bare
-                // The picture of a card: two thirds of a wide screen's height;
-                // lower where the list is low, so one card with its buttons fits.
-                readonly property int pictureHeight: Math.min(Math.round((cellWidth - 28) * 9 / 16 * 0.65),
-                    view.flat ? 10000 : Math.max(72, height - topMargin - 146))
-                cellHeight: view.lines ? 62 : bare ? 142 : pictureHeight + 146
+                cellHeight: view.lines ? 62 : 144
                 topMargin: 4
                 bottomMargin: view.margin - 6
                 clip: !view.flat
@@ -845,88 +866,11 @@ FocusScope {
                             onDoubleClicked: if (cell.opened || !cell.offline) view.connectTo(cell.hostId)
                         }
 
-                        // The last picture seen of it, or its system's logo.
-                        Loader {
-                            active: !grid.plain
-                            anchors { top: parent.top; left: parent.left; right: parent.right; margins: 8 }
-                            height: grid.pictureHeight
-                            sourceComponent: Rectangle {
-                                radius: Theme.radiusSm
-                                color: Theme.surface3
-                                OsLogo {
-                                    anchors.centerIn: parent
-                                    visible: !shown.visible && cell.kind === "" && known
-                                    os: cell.os; size: 32
-                                    color: Theme.textSubtle
-                                    opacity: cell.offline ? 0.45 : 0.8
-                                }
-                                Image {
-                                    anchors.centerIn: parent
-                                    visible: !shown.visible && cell.kind !== "" && String(source) !== ""
-                                    source: cell.kind === "" ? "" : view.pictureOf(cell.typeId)
-                                    width: 44; height: 33
-                                    fillMode: Image.PreserveAspectFit
-                                    mipmap: true
-                                    opacity: cell.offline ? 0.3 : 0.55
-                                }
-                                Image {
-                                    id: shown
-                                    objectName: "picture-" + cell.hostId
-                                    anchors.fill: parent
-                                    visible: status === Image.Ready
-                                    source: cell.picture
-                                    // (Read at once: another one takes its place without a gap.)
-                                    asynchronous: false
-                                    cache: false
-                                    fillMode: Image.PreserveAspectCrop
-                                    mipmap: true
-                                    opacity: cell.offline ? 0.4 : 1
-                                    Accessible.role: Accessible.Graphic
-                                    Accessible.name: I18n.t("The last picture of %1").arg(cell.name)
-                                }
-                                // Its corners, round as the card's.
-                                Shape {
-                                    id: corners
-                                    anchors.fill: parent
-                                    visible: shown.visible
-                                    readonly property real r: Theme.radiusSm
-                                    readonly property real w: width
-                                    readonly property real h: height
-                                    ShapePath {
-                                        strokeColor: "transparent"
-                                        strokeWidth: 0
-                                        fillColor: card.color
-                                        fillRule: ShapePath.OddEvenFill
-                                        PathSvg {
-                                            path: "M0 0H" + corners.w + "V" + corners.h + "H0Z M" + corners.r + " 0H" + (corners.w - corners.r)
-                                                + "Q" + corners.w + " 0 " + corners.w + " " + corners.r + "V" + (corners.h - corners.r)
-                                                + "Q" + corners.w + " " + corners.h + " " + (corners.w - corners.r) + " " + corners.h + "H" + corners.r
-                                                + "Q0 " + corners.h + " 0 " + (corners.h - corners.r) + "V" + corners.r + "Q0 0 " + corners.r + " 0Z"
-                                        }
-                                    }
-                                }
-                                Rectangle {
-                                    visible: !cell.byId
-                                    x: 8; y: 8
-                                    width: pill.implicitWidth + 18; height: 24; radius: 12
-                                    color: Theme.surface
-                                    border.width: 1; border.color: Theme.border
-                                    Row {
-                                        id: pill
-                                        anchors.centerIn: parent
-                                        spacing: 6
-                                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: 4; color: view.statusColor(cell.status) }
-                                        Text { objectName: "status-" + cell.hostId; text: cell.byId ? "" : I18n.t(cell.status); color: Theme.text; font.pixelSize: 12; font.weight: Font.Medium }
-                                    }
-                                }
-                            }
-                        }
-
                         // A card: one under the other; a line: side by side.
                         GridLayout {
                             anchors.fill: parent
                             anchors.margins: view.lines ? 12 : 14
-                            anchors.topMargin: view.lines ? 6 : grid.bare ? 14 : grid.pictureHeight + 18
+                            anchors.topMargin: view.lines ? 6 : 14
                             anchors.bottomMargin: view.lines ? 6 : 12
                             columns: view.lines ? 2 : 1
                             rowSpacing: 0
@@ -935,24 +879,70 @@ FocusScope {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
+                                // The last picture seen of it, or its system's logo.
                                 Rectangle {
-                                    implicitWidth: 34; implicitHeight: 34
+                                    id: tile
+                                    objectName: "tile-" + cell.hostId
+                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
+                                    implicitWidth: view.lines ? 34 : 96; implicitHeight: view.lines ? 34 : 54
                                     radius: Theme.radiusSm
                                     color: Theme.surface3
-                                    opacity: cell.offline ? 0.6 : 1
                                     OsLogo {
                                         id: system
                                         anchors.centerIn: parent
-                                        visible: known
-                                        os: cell.os; size: 18
-                                        color: cell.offline ? Theme.textSubtle : Theme.text
+                                        visible: known && !shown.visible
+                                        os: cell.os; size: view.lines ? 18 : 26
+                                        color: Theme.text
+                                        opacity: cell.offline ? 0.45 : 1
                                     }
                                     Icon {
                                         anchors.centerIn: parent
-                                        visible: !system.known
-                                        name: "monitor"; size: 18
-                                        color: cell.offline ? Theme.textSubtle : Theme.text
+                                        visible: !system.known && !shown.visible
+                                        name: "monitor"; size: view.lines ? 18 : 26
+                                        color: Theme.text
+                                        opacity: cell.offline ? 0.45 : 1
                                     }
+                                    Image {
+                                        id: shown
+                                        objectName: "picture-" + cell.hostId
+                                        anchors.fill: parent
+                                        visible: status === Image.Ready
+                                        source: view.lines ? "" : cell.picture
+                                        // (Read at once: another one takes its place without a gap.)
+                                        asynchronous: false
+                                        cache: false
+                                        fillMode: Image.PreserveAspectFit
+                                        mipmap: true
+                                        opacity: cell.offline ? 0.4 : 1
+                                        Accessible.role: Accessible.Graphic
+                                        Accessible.name: I18n.t("The last picture of %1").arg(cell.name)
+                                    }
+                                    // Its corners, round as the card's.
+                                    Shape {
+                                        id: corners
+                                        anchors.fill: parent
+                                        visible: shown.visible
+                                        readonly property real r: Theme.radiusSm
+                                        readonly property real w: width
+                                        readonly property real h: height
+                                        ShapePath {
+                                            strokeColor: "transparent"
+                                            strokeWidth: 0
+                                            fillColor: card.color
+                                            fillRule: ShapePath.OddEvenFill
+                                            PathSvg {
+                                                path: "M0 0H" + corners.w + "V" + corners.h + "H0Z M" + corners.r + " 0H" + (corners.w - corners.r)
+                                                    + "Q" + corners.w + " 0 " + corners.w + " " + corners.r + "V" + (corners.h - corners.r)
+                                                    + "Q" + corners.w + " " + corners.h + " " + (corners.w - corners.r) + " " + corners.h + "H" + corners.r
+                                                    + "Q0 " + corners.h + " 0 " + (corners.h - corners.r) + "V" + corners.r + "Q0 0 " + corners.r + " 0Z"
+                                            }
+                                        }
+                                    }
+                                    HoverHandler {
+                                        enabled: shown.visible
+                                        onHoveredChanged: if (hovered) peek.ask(tile, cell.picture, cell.name); else peek.leave(tile)
+                                    }
+                                    Component.onDestruction: peek.leave(tile)
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -970,14 +960,13 @@ FocusScope {
                                         Layout.fillWidth: true
                                         spacing: 6
                                         Rectangle {
-                                            visible: grid.plain && !cell.byId
+                                            visible: !cell.byId
                                             implicitWidth: 8; implicitHeight: 8; radius: 4
                                             color: view.statusColor(cell.status)
                                         }
                                         Text {
-                                            // (A card has it on its picture.)
-                                            objectName: grid.plain ? "status-" + cell.hostId : ""
-                                            visible: grid.plain && !cell.byId
+                                            objectName: "status-" + cell.hostId
+                                            visible: !cell.byId
                                             text: cell.byId ? "" : I18n.t(cell.status)
                                             color: cell.offline ? Theme.textSubtle : Theme.textMuted
                                             font.pixelSize: 12
@@ -1005,11 +994,11 @@ FocusScope {
                                             visible: text !== "" && !(view.lines && view.compact && cell.kind === "") && view.pictureOf(cell.kind === "" ? "" : cell.typeId) === ""
                                             objectName: "kind-" + cell.hostId
                                             readonly property string what: cell.kind !== "" ? I18n.t(cell.kind) : [view.osName(cell.os),
-                                                cell.screens > 1 ? I18n.t("%1 screens").arg(cell.screens) : cell.screens === 1 ? I18n.t("1 screen") : ""].filter(function (t) { return t !== ""; }).join("  ·  ")
+                                                cell.screens > 1 ? I18n.t("%1 screens").arg(cell.screens) : ""].filter(function (t) { return t !== ""; }).join("  ·  ")
                                             // Shortened before the buttons beside it are pushed out.
                                             Layout.fillWidth: true
                                             Layout.maximumWidth: Math.ceil(implicitWidth)
-                                            text: cell.byId || !grid.plain ? what : what !== "" ? "·  " + what : ""
+                                            text: cell.byId ? what : what !== "" ? "·  " + what : ""
                                             color: Theme.textSubtle
                                             font.pixelSize: 12
                                             elide: Text.ElideRight
@@ -1025,64 +1014,72 @@ FocusScope {
                                         }
                                         Item { visible: !view.lines; Layout.fillWidth: true }
                                     }
-                                }
-                                AbstractButton {
-                                    id: star
-                                    // A line of a small window has it in its menu.
-                                    visible: !cell.byId && !(view.lines && view.compact)
-                                    objectName: "star-" + cell.hostId
-                                    readonly property bool on: cell.favourite
-                                    readonly property string tip: on ? I18n.t("Remove from favourites") : I18n.t("Add to favourites")
-                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
-                                    implicitWidth: 30; implicitHeight: 30
-                                    hoverEnabled: true
-                                    Accessible.name: tip
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: tip
-                                    ToolTip.delay: 400
-                                    onClicked: if (view.home) view.home.setFavourite(cell.hostId, !cell.favourite)
-                                    background: Rectangle {
-                                        radius: Theme.radiusSm
-                                        color: star.down ? Theme.surface3 : (star.hovered ? Theme.surface3 : "transparent")
+                                    Text {
+                                        objectName: "address-" + cell.hostId
+                                        visible: !view.lines
+                                        Layout.fillWidth: true
+                                        text: cell.where || " "
+                                        color: Theme.textMuted
+                                        font.pixelSize: 12
+                                        elide: Text.ElideRight
                                     }
-                                    contentItem: Item {
-                                        // A favourite's star is filled.
-                                        Shape {
-                                            anchors.centerIn: parent
-                                            width: 24; height: 24
-                                            scale: 17 / 24
-                                            layer.enabled: true
-                                            layer.samples: 4
-                                            ShapePath {
-                                                strokeColor: star.on ? Theme.warning : (star.hovered ? Theme.textStrong : Theme.textSubtle)
-                                                strokeWidth: 1.8
-                                                fillColor: star.on ? Theme.warning : "transparent"
-                                                capStyle: ShapePath.RoundCap
-                                                joinStyle: ShapePath.RoundJoin
-                                                PathSvg { path: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" }
+                                }
+                                // A name has more room with one under the other.
+                                GridLayout {
+                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
+                                    Layout.topMargin: view.lines ? 0 : -4
+                                    Layout.rightMargin: view.lines ? 0 : -6
+                                    columns: view.lines ? 2 : 1
+                                    columnSpacing: 10
+                                    rowSpacing: 0
+                                    AbstractButton {
+                                        id: star
+                                        // A line of a small window has it in its menu.
+                                        visible: !cell.byId && !(view.lines && view.compact)
+                                        objectName: "star-" + cell.hostId
+                                        readonly property bool on: cell.favourite
+                                        readonly property string tip: on ? I18n.t("Remove from favourites") : I18n.t("Add to favourites")
+                                        Layout.alignment: Qt.AlignVCenter
+                                        implicitWidth: 30; implicitHeight: 30
+                                        hoverEnabled: true
+                                        Accessible.name: tip
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: tip
+                                        ToolTip.delay: 400
+                                        onClicked: if (view.home) view.home.setFavourite(cell.hostId, !cell.favourite)
+                                        background: Rectangle {
+                                            radius: Theme.radiusSm
+                                            color: star.down ? Theme.surface3 : (star.hovered ? Theme.surface3 : "transparent")
+                                        }
+                                        contentItem: Item {
+                                            // A favourite's star is filled.
+                                            Shape {
+                                                anchors.centerIn: parent
+                                                width: 24; height: 24
+                                                scale: 17 / 24
+                                                layer.enabled: true
+                                                layer.samples: 4
+                                                ShapePath {
+                                                    strokeColor: star.on ? Theme.warning : (star.hovered ? Theme.textStrong : Theme.textSubtle)
+                                                    strokeWidth: 1.8
+                                                    fillColor: star.on ? Theme.warning : "transparent"
+                                                    capStyle: ShapePath.RoundCap
+                                                    joinStyle: ShapePath.RoundJoin
+                                                    PathSvg { path: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" }
+                                                }
                                             }
                                         }
                                     }
+                                    IconButton {
+                                        objectName: "more-" + cell.hostId
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.leftMargin: view.lines ? -6 : 0
+                                        implicitWidth: 30; implicitHeight: 30
+                                        iconName: "more"
+                                        tip: I18n.t("More")
+                                        onClicked: if (cell.byId) view.idMenuAsked(cell.hostId, this); else view.openMenu(cell.hostId, this)
+                                    }
                                 }
-                                IconButton {
-                                    objectName: "more-" + cell.hostId
-                                    Layout.alignment: view.lines ? Qt.AlignVCenter : Qt.AlignTop
-                                    Layout.leftMargin: -6
-                                    iconName: "more"
-                                    tip: I18n.t("More")
-                                    onClicked: if (cell.byId) view.idMenuAsked(cell.hostId, this); else view.openMenu(cell.hostId, this)
-                                }
-                            }
-
-                            Text {
-                                objectName: "address-" + cell.hostId
-                                visible: !view.lines
-                                Layout.fillWidth: true
-                                Layout.topMargin: 8
-                                text: cell.where || " "
-                                color: Theme.textMuted
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
                             }
 
                             Item { visible: !view.lines; Layout.fillHeight: true }

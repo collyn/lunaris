@@ -522,15 +522,26 @@ function test_applications_of_a_computer() {
             grabImage(root).save(file);
             home.seenOf = { a: { picture: "file://" + file + "?1", screens: 2 }, c: { picture: "file://" + file + "?2", screens: 1 }, b: { picture: "file:///nowhere.png" } };
             compare(home.looks().length > 0, true);
-            // None has one: no room is kept for it.
-            compare(findChild(view, "picture-a"), null);
+            verify(!part("picture-a").visible);
             home.put({ open: ["a"] });
             tryVerify(function () { return part("picture-a").visible; });
             verify(!part("picture-b").visible, "one that is gone leaves the system's logo");
-            compare(part("kind-a").text, view.osName("windows") + "  ·  2 screens");
+            compare(part("kind-a").text, "·  " + view.osName("windows") + "  ·  2 screens");
             compare(part("picture-c").opacity, 0.4);
-            verify(inside(part("status-a"), part("picture-a")));
+            compare([part("tile-a").width, part("tile-a").height], [part("tile-b").width, part("tile-b").height]);
             shot("pictures");
+            // Larger while the pointer rests on it.
+            var peek = findChild(view, "homePeek"), tile = part("tile-a");
+            mouseMove(tile, 20, 20);
+            tryVerify(function () { return peek.opened; });
+            compare(peek.contentItem.status, Image.Ready);
+            verify(peek.contentItem.width > 3 * tile.width);
+            shotAll("peek");
+            mouseMove(root, root.width - 2, root.height - 2);
+            tryVerify(function () { return !peek.visible; });
+            mouseMove(part("tile-b"), 20, 20);
+            wait(500);
+            verify(!peek.visible, "nothing to show");
             // The session kept another one.
             home.seenOf = { a: { picture: "file://" + file + "?3", screens: 2 } };
             view.look_();
