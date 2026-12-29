@@ -158,9 +158,9 @@ Item {
         function test_an_id_opens_in_the_browser_too() {
             var links = [];
             view.openLink = function (link) { links.push(link); };
-            mouseClick(part("idWebSmall"));
+            mouseClick(part("idWeb"));
             part("idField").text = "730 158 492 616";
-            mouseClick(part("idWebSmall"));
+            mouseClick(part("idWeb"));
             compare(links, ["https://app.lunadesk.net/remote", "https://app.lunadesk.net/remote#id=730158492616"]);
         }
 
@@ -333,8 +333,7 @@ Item {
                     var panel = part("idPanel"), list = part("homeView");
                     compare(Math.round(list.mapToItem(frame, 0, 0).x), Math.round(panel.mapToItem(frame, 0, 0).x), name);
                     verify(list.mapToItem(frame, 0, 0).y >= panel.mapToItem(frame, 0, panel.height).y, name);
-                    ["idWebSmall", "idWeb"].forEach(function (n) { var b = part(n); verify(!b.visible || b.mapToItem(frame, b.width, 0).x <= frame.width - 20, n + name); });
-                    verify(part("idWebSmall").visible !== part("idWeb").visible);
+                    ["idWeb"].forEach(function (n) { var b = part(n); verify(!b.visible || b.mapToItem(frame, b.width, 0).x <= frame.width - 20, n + name); });
                     compare(part("idHere").truncated, false);
                     if (size[0] > 800) verify(panel.height < 150, name + " " + panel.height);
                     shot("wide-" + size[0] + "-" + lang);

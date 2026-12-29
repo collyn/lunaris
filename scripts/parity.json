@@ -18,6 +18,9 @@
   "lunaris_computer_stream": {
    "app": "stream_memory"
   },
+  "lunaris_computer_order": {
+   "app": "kept.computerOrder"
+  },
   "lunaris_computer_type": {
    "app": "view.type"
   },
@@ -244,30 +247,6 @@
    "in": "web",
    "todo": "The notice of a new sign-in to the account"
   },
-  "/api/admin/hosts/*/address": {
-   "in": "web",
-   "todo": "Changing the address of a computer added by address"
-  },
-  "/api/admin/hosts/*/game-mouse": {
-   "in": "web",
-   "todo": "Installing the game mouse from Computer settings"
-  },
-  "/api/admin/hosts/*/reset-key": {
-   "in": "web",
-   "todo": "Reset a computer's key"
-  },
-  "/api/admin/hosts/*/update": {
-   "in": "web",
-   "todo": "Update the agent of a computer"
-  },
-  "/api/hosts/*": {
-   "in": "web",
-   "todo": "Delete a computer"
-  },
-  "/api/hosts/*/restart": {
-   "in": "web",
-   "todo": "Restart a computer"
-  },
   "/api/hosts/*/invites": {
    "in": "web",
    "todo": "Invite a guest to a computer"
@@ -311,10 +290,6 @@
   "/api/links/status": {
    "in": "web",
    "only": "The web page makes the link that opens the app"
-  },
-  "/api/server/info": {
-   "in": "web",
-   "only": "The server's administration is on its web page, which the app opens"
   },
   "/api/server/ports": {
    "in": "web",

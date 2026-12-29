@@ -34,7 +34,7 @@ import { CardSheet } from './components/CardSheet';
 import { parseSetupStatus } from './setup';
 import { computerFromHash, stripSessionLinkParams } from './linkParams';
 import {
-  browserStore, buildCards, choiceAsList, currentMethod, effectiveType, filterCards, layoutFields, loadMethods, loadTypeFilter, loadView, methodType,
+  browserStore, buildCards, choiceAsList, currentMethod, effectiveType, cardsInState, filterCards, loadOrder, orderCards, saveOrder, type CardOrder, type CardState, layoutFields, loadMethods, loadTypeFilter, loadView, methodType,
   newGroup, rememberMethod, saveTypeFilter, saveView, typeShortName, typesOf, type Card, type ComputerView, type Method,
 } from './computerCards';
 import { typeLogo } from './typeLogos';
@@ -1048,6 +1048,9 @@ function App() {
   // list. The view and the type are remembered in this browser.
   const [computerSearch, setComputerSearch] = useState('');
   const [computerView, setComputerView] = useState<ComputerView>(() => loadView(browserStore()));
+  const [cardState, setCardState] = useState<CardState>('');
+  const [cardOrder, setCardOrder] = useState<CardOrder>(() => loadOrder(browserStore()));
+  const chooseOrder = (order: CardOrder) => { setCardOrder(order); saveOrder(browserStore(), order); };
   const [typeChoice, setTypeChoice] = useState<string>(() => loadTypeFilter(browserStore()));
   const cardTypeList = useMemo(
     () => typesOf(cards, (id, source) => (id === 'lunaris' ? 'Lunaris' : typeShortName(id, t(source?.connector_name || id)))),
@@ -1070,12 +1073,12 @@ function App() {
   const toggleFav = (cardKey: string) => setMarks({ ...marks, favourites: toggleFavourite(browserStore(), account, cardKey) });
   const noteUsed = (cardKey: string) => setMarks({ ...marks, recent: recordRecent(browserStore(), account, cardKey) });
   const shownCards = useMemo(
-    () => arrangeCards(filterCards(cards, computerSearch, typeFilter), cardShow, favourites, recent),
-    [cards, computerSearch, typeFilter, cardShow, favourites, recent],
+    () => orderCards(arrangeCards(cardsInState(filterCards(cards, computerSearch, typeFilter), cardState), cardShow, favourites, recent), cardOrder, recent),
+    [cards, computerSearch, typeFilter, cardState, cardShow, favourites, recent, cardOrder],
   );
   const chooseView = (view: ComputerView) => { setComputerView(view); saveView(browserStore(), view); };
   const chooseType = (type: string) => { setTypeChoice(type); saveTypeFilter(browserStore(), type); };
-  const clearFinding = () => { setComputerSearch(''); chooseType(''); chooseShow('all'); };
+  const clearFinding = () => { setComputerSearch(''); chooseType(''); chooseShow('all'); setCardState(''); };
   const methodOf = (card: ComputerCard): ComputerMethod | undefined =>
     card.methods.find(m => m.key === pickedMethods[card.key]) || currentMethod(card.methods, cardMethods[card.key]);
   const pickMethod = (card: ComputerCard, method: ComputerMethod) => {
@@ -2446,6 +2449,17 @@ function App() {
                             ))}
                           </div>
                           <div className="finder-end">
+                            <select className={`finder-select${cardState ? ' chosen' : ''}`} value={cardState} aria-label={t('Status')} onChange={(e) => setCardState(e.target.value as CardState)}>
+                              <option value="">{t('Online and offline')}</option>
+                              <option value="on">{t('Online only')}</option>
+                              <option value="off">{t('Offline only')}</option>
+                            </select>
+                            <select className={`finder-select${cardOrder ? ' chosen' : ''}`} value={cardOrder} aria-label={t('Sort by')} title={t('Sort by')} onChange={(e) => chooseOrder(e.target.value as CardOrder)}>
+                              <option value="">{t('Favourites first')}</option>
+                              <option value="name">{t('By name')}</option>
+                              <option value="status">{t('By status')}</option>
+                              <option value="recent">{t('Last connected')}</option>
+                            </select>
                             <span className="computer-count" aria-live="polite">
                               {shownCards.length === cards.length
                                 ? (cards.length === 1 ? t('1 computer') : t('%1 computers', cards.length))
@@ -2475,11 +2489,11 @@ function App() {
                         {shownCards.length === 0 ? (
                           <div className="empty-card no-match">
                             <div className="empty-icon" aria-hidden="true">{cardIcon(<><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></>, 30)}</div>
-                            <h3>{cardShow === 'favourites' && !computerSearch && !typeFilter ? t('No favourites yet')
-                              : cardShow === 'recent' && !computerSearch && !typeFilter ? t('No computer used yet')
+                            <h3>{cardShow === 'favourites' && !computerSearch && !typeFilter && !cardState ? t('No favourites yet')
+                              : cardShow === 'recent' && !computerSearch && !typeFilter && !cardState ? t('No computer used yet')
                               : t('No computer matches')}</h3>
-                            <p>{cardShow === 'favourites' && !computerSearch && !typeFilter ? t('Mark a computer with its star to keep it here.')
-                              : cardShow === 'recent' && !computerSearch && !typeFilter ? t('The computers you connect to are listed here, the last one first.')
+                            <p>{cardShow === 'favourites' && !computerSearch && !typeFilter && !cardState ? t('Mark a computer with its star to keep it here.')
+                              : cardShow === 'recent' && !computerSearch && !typeFilter && !cardState ? t('The computers you connect to are listed here, the last one first.')
                               : t('Try other words, or show every type.')}</p>
                             <button type="button" className="btn-secondary" onClick={clearFinding}>{t('Clear search and filter')}</button>
                           </div>

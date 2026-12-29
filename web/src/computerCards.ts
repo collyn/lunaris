@@ -390,6 +390,31 @@ export const effectiveType = (types: CardType[], chosen: string | null | undefin
 export const filterCards = <C extends Searchable>(cards: C[], query: string, type: string): C[] =>
   cards.filter((card) => (!type || cardTypes(card).includes(type)) && matchesSearch(card, query));
 
+// ---- Which of them, and in what order (as in the app: client-qml/qml/HomeView.qml) ----
+
+/** "": those that are on and those that are off. */
+export type CardState = '' | 'on' | 'off';
+/** "": the usual order (favourites.ts arrangeCards). */
+export type CardOrder = '' | 'name' | 'status' | 'recent';
+export const ORDER_STORE = 'lunaris_computer_order';
+
+type Placed = { key: string; title: string; methods: { online: boolean }[] };
+const isOn = (card: Placed): boolean => card.methods.some((m) => m.online);
+
+/** The cards with a way that is on, or those with none. */
+export const cardsInState = <C extends Placed>(cards: C[], state: CardState): C[] =>
+  (state === '' ? cards : cards.filter((card) => isOn(card) === (state === 'on')));
+
+/** The cards in another order; equal ones stay as they were. */
+export const orderCards = <C extends Placed>(cards: C[], order: CardOrder, recent: Record<string, number>): C[] => {
+  if (order === '') return cards;
+  const byName = (a: C, b: C) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+  const compare = order === 'name' ? byName
+    : order === 'status' ? (a: C, b: C) => Number(isOn(b)) - Number(isOn(a)) || byName(a, b)
+      : (a: C, b: C) => (recent[b.key] ?? 0) - (recent[a.key] ?? 0);
+  return [...cards].sort(compare);
+};
+
 // ---- How the list looks, and the type filtered by: kept in the browser ----
 
 export type ComputerView = 'grid' | 'list';
@@ -411,6 +436,15 @@ export function loadView(store: Store): ComputerView {
 }
 export function saveView(store: Store, view: ComputerView): void {
   try { store.setItem(VIEW_STORE, view); } catch { /* storage unavailable */ }
+}
+export function loadOrder(store: Store): CardOrder {
+  try {
+    const v = store.getItem(ORDER_STORE);
+    return v === 'name' || v === 'status' || v === 'recent' ? v : '';
+  } catch { return ''; }
+}
+export function saveOrder(store: Store, order: CardOrder): void {
+  try { store.setItem(ORDER_STORE, order); } catch { /* storage unavailable */ }
 }
 /** The type remembered ("" = all). */
 export function loadTypeFilter(store: Store): string {

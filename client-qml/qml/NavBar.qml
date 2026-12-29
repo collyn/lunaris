@@ -25,7 +25,7 @@ Rectangle {
     readonly property bool wide: shape === "wide"
     implicitWidth: wide ? 272 : 64
     implicitHeight: 60
-    color: Theme.surface
+    color: Theme.side
 
     Rectangle {
         color: Theme.border
@@ -40,6 +40,51 @@ Rectangle {
         { id: "here", icon: "monitor", label: "This computer" },
         { id: "settings", icon: "settings", label: "Settings" }
     ]
+
+    component Page: AbstractButton {
+        id: item
+        property var page: ({})
+        readonly property bool on: bar.page === page.id
+        objectName: "nav-" + page.id
+        implicitHeight: bar.low ? 58 : 42
+        hoverEnabled: true
+        text: I18n.t(page.label)
+        Accessible.name: text
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: on
+        onClicked: bar.picked(page.id)
+        ToolTip.visible: bar.shape === "icons" && hovered
+        ToolTip.text: text
+        ToolTip.delay: 400
+        background: Rectangle {
+            radius: bar.low ? 0 : Theme.radius
+            color: item.on && !bar.low ? Theme.accentA(0.14) : item.hovered ? Theme.surface2 : "transparent"
+            border.width: item.visualFocus ? 2 : 0
+            border.color: Theme.accent
+        }
+        contentItem: Item {
+            Icon {
+                id: glyph
+                name: item.page.icon
+                size: 19
+                color: item.on ? Theme.accentFg : Theme.textMuted
+                x: bar.wide ? 12 : Math.round((parent.width - width) / 2)
+                y: bar.low ? 9 : Math.round((parent.height - height) / 2)
+            }
+            Text {
+                visible: bar.shape !== "icons"
+                text: item.text
+                color: item.on ? (bar.low ? Theme.accentFg : Theme.textStrong) : Theme.text
+                font.pixelSize: bar.low ? 11 : 14
+                font.weight: item.on ? Font.DemiBold : Font.Medium
+                elide: Text.ElideRight
+                horizontalAlignment: bar.low ? Text.AlignHCenter : Text.AlignLeft
+                x: bar.low ? 2 : 43
+                y: bar.low ? 34 : Math.round((parent.height - height) / 2)
+                width: bar.low ? parent.width - 4 : parent.width - 50
+            }
+        }
+    }
 
     Column {
         id: brand
@@ -74,54 +119,20 @@ Rectangle {
         columnSpacing: 0
         rowSpacing: 4
         Repeater {
-            model: bar.pages
-            AbstractButton {
-                id: item
+            model: bar.low ? bar.pages : bar.pages.slice(0, 2)
+            Page {
                 required property var modelData
-                readonly property bool on: bar.page === modelData.id
-                objectName: "nav-" + modelData.id
+                page: modelData
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                implicitHeight: bar.low ? 58 : 42
-                hoverEnabled: true
-                text: I18n.t(modelData.label)
-                Accessible.name: text
-                Accessible.role: Accessible.PageTab
-                Accessible.selected: on
-                onClicked: bar.picked(modelData.id)
-                ToolTip.visible: bar.shape === "icons" && hovered
-                ToolTip.text: text
-                ToolTip.delay: 400
-                background: Rectangle {
-                    radius: bar.low ? 0 : Theme.radius
-                    color: item.on && !bar.low ? Theme.accentA(0.14) : item.hovered ? Theme.surface2 : "transparent"
-                    border.width: item.visualFocus ? 2 : 0
-                    border.color: Theme.accent
-                }
-                contentItem: Item {
-                    Icon {
-                        id: glyph
-                        name: item.modelData.icon
-                        size: 19
-                        color: item.on ? Theme.accentFg : Theme.textMuted
-                        x: bar.wide ? 12 : Math.round((parent.width - width) / 2)
-                        y: bar.low ? 9 : Math.round((parent.height - height) / 2)
-                    }
-                    Text {
-                        visible: bar.shape !== "icons"
-                        text: item.text
-                        color: item.on ? (bar.low ? Theme.accentFg : Theme.textStrong) : Theme.text
-                        font.pixelSize: bar.low ? 11 : 14
-                        font.weight: item.on ? Font.DemiBold : Font.Medium
-                        elide: Text.ElideRight
-                        horizontalAlignment: bar.low ? Text.AlignHCenter : Text.AlignLeft
-                        x: bar.low ? 2 : 43
-                        y: bar.low ? 34 : Math.round((parent.height - height) / 2)
-                        width: bar.low ? parent.width - 4 : parent.width - 50
-                    }
-                }
             }
         }
+    }
+    // The settings of the app are the last thing in it.
+    Loader {
+        active: !bar.low
+        anchors { left: parent.left; right: parent.right; bottom: foot.visible ? foot.top : parent.bottom; leftMargin: 10; rightMargin: 10; bottomMargin: foot.visible ? 2 : 10 }
+        sourceComponent: Page { page: bar.pages[2] }
     }
 
     // Whether this computer can be reached, and by whom it is now.

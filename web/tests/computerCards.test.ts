@@ -16,7 +16,11 @@ import {
   METHODS_STORE,
   cardTypes,
   effectiveType,
+  cardsInState,
   filterCards,
+  loadOrder,
+  orderCards,
+  saveOrder,
   foldText,
   loadTypeFilter,
   loadView,
@@ -326,4 +330,23 @@ test('view and type are remembered, nonsense and broken storage are the defaults
   assert.equal(loadView(broken), 'grid');
   assert.equal(loadTypeFilter(broken), '');
   saveView(broken, 'list');
+});
+
+test('online or offline only, and in another order', () => {
+  const card = (key: string, title: string, online: boolean) => ({ key, title, methods: [{ online: false }, { online }] });
+  const cards = [card('a', 'PC 10', false), card('b', 'pc 2', true), card('c', 'Attic', true)];
+  const keys = (list: { key: string }[]) => list.map((c) => c.key).join('');
+  assert.equal(keys(cardsInState(cards, '')), 'abc');
+  assert.equal(keys(cardsInState(cards, 'on')), 'bc');
+  assert.equal(keys(cardsInState(cards, 'off')), 'a');
+  assert.equal(keys(orderCards(cards, '', {})), 'abc');
+  assert.equal(keys(orderCards(cards, 'name', {})), 'cba', 'numbers by their value');
+  assert.equal(keys(orderCards(cards, 'status', {})), 'cba');
+  assert.equal(keys(orderCards(cards, 'recent', { c: 5, a: 9 })), 'acb', 'never used: last');
+  const data = new Map<string, string>();
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
+  saveOrder(store, 'status');
+  assert.equal(loadOrder(store), 'status');
+  data.set('lunaris_computer_order', 'nonsense');
+  assert.equal(loadOrder(store), '');
 });

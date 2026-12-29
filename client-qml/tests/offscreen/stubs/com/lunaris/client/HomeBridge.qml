@@ -82,6 +82,10 @@ QtObject {
     function appsLoad() { note(["appsLoad"]); }
     function appsSetup(list) { note(["appsSetup", list]); }
     function openApp(id, what) { note(["openApp", id, what]); return true; }
+    function putCare(part) { var c = JSON.parse(JSON.stringify(st.care || {})); for (var k in part) c[k] = part[k]; put({ care: c }); }
+    function careLook() {}
+    function careOpen(id, what) { note(["careOpen", id, what]); putCare({ id: id, what: what, busy: false, done: false, error: "", others: 0 }); }
+    function careAct(given) { note(["careAct", given]); putCare({ busy: true, others: 0, error: "" }); }
     function hostClose() { note(["hostClose"]); put({ computer: { id: "", busy: false, loadError: "", error: "", notice: "", values: null, password: null } }); }
     function hostLoad() { note(["hostLoad"]); }
     function hostSave(changes) { note(["hostSave", changes]); }

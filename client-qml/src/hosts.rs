@@ -242,6 +242,15 @@ pub struct Host {
     /// The Lunaris computer it is reached through, "" for none.
     pub via: String,
     pub can_files: bool,
+    /// Its agent takes a restart, and an update, from the server.
+    pub can_restart: bool,
+    pub can_update: bool,
+    /// Its game mouse's driver can be installed from here.
+    pub can_game_mouse: bool,
+    /// The address it was added by, "" for a computer that connects itself.
+    pub address: String,
+    /// The name it gives itself, when it was renamed on the server.
+    pub agent_name: String,
 }
 
 /// The list's id of a source: its computer's, then its own.
@@ -276,6 +285,11 @@ impl Host {
             via: source.host_name.clone(),
             // Not known (its computer is away): offered, as on the web page.
             can_files: source.capabilities.is_none_or(|c| c.files),
+            can_restart: false,
+            can_update: false,
+            can_game_mouse: false,
+            address: String::new(),
+            agent_name: String::new(),
         }
     }
 
@@ -302,6 +316,11 @@ impl Host {
             connector: String::new(),
             via: String::new(),
             can_files: true,
+            can_restart: info.agent.as_ref().is_some_and(|a| a.remote_restart == Some(true)),
+            can_update: info.agent.as_ref().is_some_and(|a| a.remote_update == Some(true)),
+            can_game_mouse: info.agent.as_ref().is_some_and(|a| a.game_mouse.as_deref() == Some(common::GAME_MOUSE_INSTALLABLE)),
+            address: info.address.clone().unwrap_or_default(),
+            agent_name: info.agent_name.clone().unwrap_or_default(),
         }
     }
 
@@ -692,7 +711,8 @@ mod tests {
             json!({
                 "id": OFFICE, "name": "Office PC", "status": "Online", "os": "windows", "version": "0.11.2",
                 "addresses": ["192.168.10.45", "100.64.0.3"], "favourite": false, "lastUsed": 1_800_000_000u64,
-                "canWake": false, "needsApproval": false, "kind": "", "connector": "", "via": "", "canFiles": true
+                "canWake": false, "needsApproval": false, "kind": "", "connector": "", "via": "", "canFiles": true,
+                "canRestart": true, "canUpdate": true, "canGameMouse": false, "address": "", "agentName": ""
             })
         );
         assert_eq!(value[0]["favourite"], json!(true));
@@ -700,7 +720,8 @@ mod tests {
         assert_eq!(value[0]["os"], json!("macos"));
         assert_eq!(value[3]["status"], json!("Busy"));
         assert_eq!(value[4]["needsApproval"], json!(true));
-        assert_eq!(value[4]["id"], json!("address:10.0.0.77:47990"));
+        assert_eq!((&value[4]["id"], &value[4]["address"]), (&json!("address:10.0.0.77:47990"), &json!("10.0.0.77:47990")));
+        assert_eq!((&value[3]["agentName"], &value[3]["canRestart"]), (&json!("ubuntu-box"), &json!(false)));
         // An agent from before it said what it is.
         assert_eq!((value[1]["os"].as_str(), value[1]["version"].as_str(), value[1]["addresses"].as_array().map(Vec::len)), (Some(""), Some(""), Some(0)));
     }
@@ -717,6 +738,7 @@ mod tests {
             last_used: 0,
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
+            can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
         }
     }
 

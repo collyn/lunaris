@@ -58,6 +58,7 @@ ApplicationWindow {
         homeBridge.setTabs(kept.openIn === "tab");
         idHome.look = kept.computers === "list" ? "list" : "grid";
         idHome.type = typeof kept.computerType === "string" ? kept.computerType : "";
+        idHome.order = ["name", "status", "recent"].indexOf(kept.computerOrder) >= 0 ? kept.computerOrder : "";
     }
     // Set once the window is up without a stream to start at once.
     property bool homeReady: false
@@ -219,7 +220,7 @@ ApplicationWindow {
             panelBeside: navBar.visible && navBar.panelHere
             onServerRequested: window.showPage("sign-in")
             onLooked: {
-                var kept = Object.assign({}, window.appSettings, { computers: look, computerType: type });
+                var kept = Object.assign({}, window.appSettings, { computers: look, computerType: type, computerOrder: order });
                 window.appSettings = kept;
                 ownSession.bridge.saveStore("app_settings", JSON.stringify(kept));
             }

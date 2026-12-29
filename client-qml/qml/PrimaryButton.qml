@@ -3,6 +3,8 @@ import QtQuick.Controls
 
 Button {
     id: pb
+    /// What it does cannot be taken back.
+    property bool danger: false
     hoverEnabled: true
     implicitHeight: 36
     leftPadding: 18
@@ -17,6 +19,6 @@ Button {
     }
     background: Rectangle {
         radius: Theme.radiusSm
-        color: !pb.enabled ? Theme.surface3 : (pb.down || pb.hovered ? Theme.accentHover : Theme.accent)
+        color: !pb.enabled ? Theme.surface3 : pb.danger ? (pb.down || pb.hovered ? Qt.darker(Theme.danger, 1.45) : Qt.darker(Theme.danger, 1.25)) : (pb.down || pb.hovered ? Theme.accentHover : Theme.accent)
     }
 }

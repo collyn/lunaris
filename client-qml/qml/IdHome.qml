@@ -32,6 +32,7 @@ Item {
     /// How the computers are listed (HomeView.qml), kept by the window.
     property alias look: computers.look
     property alias type: computers.type
+    property alias order: computers.order
     signal looked()
 
     signal serverRequested()
@@ -284,20 +285,21 @@ Item {
                     Layout.column: view.narrow || view.panelBeside ? 0 : 1
                     Layout.columnSpan: view.panelBeside && !view.narrow ? 2 : 1
                     spacing: 8
-                    Text { Layout.fillWidth: true; text: I18n.t("Control another computer"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
+                    Text { Layout.fillWidth: true; text: I18n.t("Quick connect"); color: Theme.textStrong; font.pixelSize: 24; font.weight: Font.Bold; wrapMode: Text.WordWrap }
                     Text { Layout.topMargin: 6; text: I18n.t("ID of the other computer"); color: Theme.text; font.pixelSize: 14 }
                     GridLayout {
                         id: idRow
                         Layout.fillWidth: true
-                        // The browser's button beside the other where it fits.
-                        readonly property bool roomy: width >= 540
+                        // The field has a line of its own where it is short.
+                        readonly property bool tight: width < 380
                         function openWeb() { var d = view.digitsOf(idField.text); view.browse(view.webLink(/^\d{12}$/.test(d) ? d : "")); }
-                        columns: roomy || !view.narrow ? 3 : 2
+                        columns: tight ? 2 : 3
                         columnSpacing: 10
                         rowSpacing: 8
                         InputField {
                             id: idField
                             objectName: "idField"
+                            Layout.columnSpan: idRow.tight ? 2 : 1
                             implicitHeight: 46
                             fontSize: 19
                             placeholder: "123 456 789 012"
@@ -316,20 +318,10 @@ Item {
                             }
                             onAccepted: view.start(text)
                         }
-                        PrimaryButton { objectName: "idConnect"; implicitHeight: 46; leftPadding: 24; rightPadding: 24; text: view.opening ? I18n.t("Connecting…") : I18n.t("Connect"); enabled: !view.opening; onClicked: view.start(idField.text) }
-                        SecondaryButton {
-                            objectName: "idWeb"
-                            visible: idRow.roomy || view.narrow
-                            implicitHeight: idRow.roomy ? 46 : 36
-                            Layout.columnSpan: idRow.roomy ? 1 : 2
-                            text: I18n.t("Open in the browser")
-                            onClicked: idRow.openWeb()
-                        }
-                        // The same with no room for the words: as on the cards.
+                        PrimaryButton { objectName: "idConnect"; Layout.fillWidth: idRow.tight; implicitHeight: 46; leftPadding: 24; rightPadding: 24; text: view.opening ? I18n.t("Connecting…") : I18n.t("Connect"); enabled: !view.opening; onClicked: view.start(idField.text) }
                         IconButton {
-                            objectName: "idWebSmall"
-                            visible: !idRow.roomy && !view.narrow
-                            implicitWidth: 40; implicitHeight: 40; iconSize: 20
+                            objectName: "idWeb"
+                            implicitWidth: 46; implicitHeight: 46; iconSize: 20
                             iconName: "globe"; tip: I18n.t("Open in the browser")
                             onClicked: idRow.openWeb()
                         }

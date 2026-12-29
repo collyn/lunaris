@@ -181,8 +181,8 @@ Item {
             app.useAppSettings({ openIn: "tab", computers: "list" });
             var list = findChild(app, "homeView");
             compare(list.look, "list");
-            list.look = "grid"; list.type = "vnc"; list.looked();
-            compare([app.appSettings.openIn, app.appSettings.computers, app.appSettings.computerType], ["tab", "grid", "vnc"]);
+            list.look = "grid"; list.type = "vnc"; list.order = "status"; list.looked();
+            compare([app.appSettings.openIn, app.appSettings.computers, app.appSettings.computerType, app.appSettings.computerOrder], ["tab", "grid", "vnc", "status"]);
         }
 
         function test_many_in_a_narrow_window() {

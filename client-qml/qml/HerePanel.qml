@@ -70,14 +70,8 @@ ColumnLayout {
         }
     }
 
-    // A label and its value, beside a bar.
-    component Barred: RowLayout {
-        default property alias content: barredColumn.data
-        Layout.fillWidth: true
-        spacing: 12
-        Rectangle { Layout.fillHeight: true; implicitWidth: 3; radius: 1.5; color: Theme.accent }
-        ColumnLayout { id: barredColumn; Layout.fillWidth: true; spacing: 0 }
-    }
+    // A label and its value.
+    component Named: ColumnLayout { Layout.fillWidth: true; spacing: 0 }
 
     ThemedMenu {
         id: hereMenu
@@ -162,7 +156,7 @@ ColumnLayout {
         columns: view.width >= 400 ? 2 : 1
         columnSpacing: 16
         rowSpacing: 12
-        Barred {
+        Named {
             Layout.preferredWidth: 235
             Text { Layout.fillWidth: true; text: "ID"; color: Theme.textMuted; font.pixelSize: 13 }
             RowLayout {
@@ -185,7 +179,7 @@ ColumnLayout {
             }
         }
         // (A new one and one's own are in the menu.)
-        Barred {
+        Named {
             Layout.preferredWidth: 190
             Text { Layout.fillWidth: true; text: I18n.t("Password"); color: Theme.textMuted; font.pixelSize: 13 }
             RowLayout {

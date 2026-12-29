@@ -7,14 +7,14 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  --bg: #0a0a0c;
-  --surface: #111114;
-  --surface-2: #18181c;
-  --surface-3: #212126;
-  --text-strong: #fafafa;
+  --bg: #101216;
+  --surface: #1c2027;
+  --surface-2: #232832;
+  --surface-3: #2c323c;
+  --text-strong: #f1f5f9;
   --text: #e4e4e7;
-  --text-muted: #a1a1aa;
-  --text-subtle: #71717a;
+  --text-muted: #a3abb8;
+  --text-subtle: #8b93a1;   /* 5.3:1 on a card */
   --accent: #2563eb;          /* solid fills (buttons): 5.2:1 with white text */
   --accent-hover: #1d4ed8;
   --accent-fg: #60a5fa;       /* accent-coloured text/borders on surfaces */
@@ -29,8 +29,8 @@
   /* RGB channels for translucent tints: rgb(var(--ink-rgb) / 0.08) */
   --ink-rgb: 255 255 255;
   --accent-rgb: 59 130 246;
-  --surface-rgb: 17 17 20;
-  --muted-rgb: 161 161 170;
+  --surface-rgb: 28 32 39;
+  --muted-rgb: 163 171 184;
 
   --border: rgb(var(--ink-rgb) / 0.08);
   --border-strong: rgb(var(--ink-rgb) / 0.14);
@@ -4784,6 +4784,18 @@ select option:disabled { color: var(--text-subtle); }
   cursor: pointer;
 }
 .finder-clear:hover { background: var(--surface-2); color: var(--text-strong); }
+.finder-select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.finder-select.chosen { border-color: var(--accent-fg); color: var(--text-strong); }
+.finder-select:focus-visible { outline: none; border-color: var(--accent-fg); box-shadow: var(--ring); }
 .type-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; }
 .type-chip {
   display: inline-flex;

@@ -522,7 +522,8 @@ function test_applications_of_a_computer() {
             grabImage(root).save(file);
             home.seenOf = { a: { picture: "file://" + file + "?1", screens: 2 }, c: { picture: "file://" + file + "?2", screens: 1 }, b: { picture: "file:///nowhere.png" } };
             compare(home.looks().length > 0, true);
-            verify(!part("picture-a").visible);
+            // None has one: no room is kept for it.
+            compare(findChild(view, "picture-a"), null);
             home.put({ open: ["a"] });
             tryVerify(function () { return part("picture-a").visible; });
             verify(!part("picture-b").visible, "one that is gone leaves the system's logo");
@@ -631,6 +632,139 @@ function test_applications_of_a_computer() {
             verify(!findChild(view, "web-e").visible);
             view.query = "vnc";
             compare(view.shownCount, 1);
+        }
+
+        function care(id, what, more) {
+            var hosts = JSON.parse(JSON.stringify(home.st.hosts));
+            for (var i = 0; i < hosts.length; i++) if (hosts[i].id === id) for (var k in more || {}) hosts[i][k] = more[k];
+            home.put({ role: "admin", hosts: hosts });
+            wait(50);
+            choose(id, "hostMenuCare-" + what);
+            var dialog = findChild(view, "hostCare");
+            tryVerify(function () { return dialog.opened; });
+            return dialog;
+        }
+        function lastAct() {
+            for (var i = home.calls.length - 1; i >= 0; i--) if (home.calls[i][0] === "careAct") return JSON.parse(home.calls[i][1]);
+            return null;
+        }
+
+        function test_only_an_administrator_manages_a_computer() {
+            press("more-a");
+            tryVerify(function () { return over("hostMenuStream").visible; });
+            ["remove", "restart", "key", "update", "mouse", "address"].forEach(function (w) { verify(!over("hostMenuCare-" + w).visible, w); });
+        }
+
+        function test_restart_a_computer() {
+            var dialog = care("a", "restart", { canRestart: true });
+            shotAll("care-restart");
+            mouseClick(over("careDo"));
+            compare(lastAct(), { what: "computer", confirm: false });
+            verify(!over("careDo").enabled);
+            home.putCare({ busy: false, others: 2 });
+            verify(over("careOthers").visible);
+            wait(50);
+            mouseClick(over("careDo"));
+            compare(lastAct(), { what: "computer", confirm: true });
+            home.putCare({ busy: false, error: "That computer is offline." });
+            compare(over("careError").text, "That computer is offline.");
+            wait(50);
+            mouseClick(over("careAgent"));
+            mouseClick(over("careDo"));
+            compare(lastAct().what, "agent");
+            home.putCare({ busy: false, done: true });
+            verify(!over("careDo").visible);
+            compare(over("careWords").text, "The agent is restarting.");
+            wait(50);
+            mouseClick(over("careCancel"));
+            tryVerify(function () { return !dialog.visible; });
+        }
+
+        function test_update_an_agent() {
+            home.putCare({ server: "0.13.0", older: ["a"] });
+            var dialog = care("a", "update", { canUpdate: true, version: "0.12.1" });
+            verify(over("careWords").text.indexOf("0.12.1 → 0.13.0") > 0, over("careWords").text);
+            shotAll("care-update");
+            mouseClick(over("careDo"));
+            home.putCare({ busy: false, done: true });
+            verify(dialog.installing && !over("careDo").visible);
+            var hosts = JSON.parse(JSON.stringify(home.st.hosts));
+            hosts.forEach(function (h) { if (h.id === "a") h.status = "Offline"; });
+            home.put({ hosts: hosts });
+            verify(dialog.installing, "away while it is installed");
+            hosts.forEach(function (h) { if (h.id === "a") { h.status = "Online"; h.version = "0.13.0"; } });
+            home.putCare({ older: [] });
+            home.put({ hosts: hosts });
+            verify(!dialog.installing && dialog.updated);
+            compare(over("careWords").text, "Updated: the computer now runs version 0.13.0.");
+            wait(50);
+            mouseClick(over("careCancel"));
+            tryVerify(function () { return !dialog.visible; });
+            // One that cannot: said how.
+            home.putCare({ server: "0.14.0", older: ["a"] });
+            dialog = care("a", "update", { canUpdate: false });
+            verify(!over("careDo").visible && over("careWords").text.indexOf("cannot be updated from here") > 0);
+        }
+
+        function test_key_address_mouse_and_removal() {
+            var dialog = care("a", "remove");
+            shotAll("care-remove");
+            mouseClick(over("careCancel"));
+            tryVerify(function () { return !dialog.visible; });
+            compare(lastAct(), null, "nothing without a yes");
+            care("a", "remove");
+            mouseClick(over("careDo"));
+            verify(lastAct() !== null);
+            home.putCare({ busy: false, done: true });
+            tryVerify(function () { return !dialog.visible; });
+
+            care("a", "address", { address: "10.0.0.7:8091" });
+            shotAll("care-address");
+            compare(over("careAddress").text, "10.0.0.7:8091");
+            over("careAddress").text = "";
+            verify(!over("careDo").enabled);
+            over("careAddress").text = "10.0.0.8";
+            over("carePassword").text = "a password here";
+            mouseClick(over("careDo"));
+            compare(lastAct().address, "10.0.0.8");
+            home.putCare({ busy: false, done: true });
+            tryVerify(function () { return !dialog.visible; });
+            compare(over("carePassword").text, "", "not kept");
+
+            I18n.lang = "vi";
+            care("a", "key", { address: "" });
+            shotAll("care-key-vi");
+            mouseClick(over("careCancel"));
+            tryVerify(function () { return !dialog.visible; });
+            I18n.lang = "en";
+            care("a", "mouse", { canGameMouse: true });
+            mouseClick(over("careDo"));
+            home.putCare({ busy: false, done: true });
+            compare(over("careWords").text, "Game mouse driver installed.");
+        }
+
+        function test_filter_and_sort() {
+            var by = function () { var out = []; for (var i = 0; i < grid.count; i++) out.push(grid.model.get(i).name); return out; };
+            var grid = findChild(view, "homeGrid"), all = by();
+            mouseClick(findChild(view, "homeOrder"));
+            tryVerify(function () { return over("homeOrder-name").visible; });
+            shotAll("order");
+            mouseClick(over("homeOrder-name"));
+            compare(by(), all.slice().sort(function (a, b) { return a.localeCompare(b); }));
+            view.order = "status";
+            var states = []; for (var i = 0; i < grid.count; i++) states.push(grid.model.get(i).status);
+            verify(states.lastIndexOf("Online") < states.indexOf("Offline"), states.join());
+            view.order = "";
+            compare(by(), all);
+            mouseClick(findChild(view, "homeOrder"));
+            tryVerify(function () { return over("homeState-off").visible; });
+            mouseClick(over("homeState-off"));
+            verify(grid.count > 0 && grid.count < all.length);
+            for (var j = 0; j < grid.count; j++) compare(grid.model.get(j).status, "Offline");
+            wait(50);
+            shot("offline-only");
+            mouseClick(findChild(view, "homeStateChip"));
+            compare(by(), all);
         }
 
         function test_search_filters() {

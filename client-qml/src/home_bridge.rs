@@ -1171,6 +1171,15 @@ pub mod home_qobject {
         fn host_password(self: Pin<&mut HomeBridge>, action: QString, value: QString);
         #[qinvokable]
         fn host_rename(self: Pin<&mut HomeBridge>, id: QString, name: QString);
+        /// What an administrator does with a computer (host_care.rs,
+        /// `state.care`): `care_open` says about which one and what, `care_act`
+        /// does it; `care_look` reads the server's version.
+        #[qinvokable]
+        fn care_look(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
+        fn care_open(self: Pin<&mut HomeBridge>, id: QString, what: QString);
+        #[qinvokable]
+        fn care_act(self: Pin<&mut HomeBridge>, given: QString);
         /// A computer's applications (host_apps.rs, JSON): `apps_open("")`
         /// is no more looked at, `apps_setup("")` asks for what an
         /// administrator sees, with a list it saves that.
@@ -1281,7 +1290,7 @@ impl home_qobject::HomeBridge {
     pub fn poll(mut self: Pin<&mut Self>) {
         tick();
         // All only grow.
-        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version() + crate::host_apps::version();
+        let version = with(|h| h.version()) + crate::id_app::version() + crate::this_computer::version() + crate::session_windows::version() + crate::host_settings::version() + crate::computer_lists::version() + crate::host_apps::version() + crate::host_care::version();
         if self.as_ref().rust().told != version {
             self.as_mut().rust_mut().told = version;
             self.as_mut().changed();
@@ -1297,6 +1306,7 @@ impl home_qobject::HomeBridge {
         state["computer"] = crate::host_settings::state();
         state["lists"] = crate::computer_lists::state();
         state["apps"] = crate::host_apps::mark();
+        state["care"] = with(|h| crate::host_care::state(&h.hosts));
         QString::from(&state.to_string())
     }
 
@@ -1362,6 +1372,18 @@ impl home_qobject::HomeBridge {
 
     pub fn host_rename(self: Pin<&mut Self>, id: QString, name: QString) {
         crate::host_settings::rename(&id.to_string(), &name.to_string());
+    }
+
+    pub fn care_look(self: Pin<&mut Self>) {
+        crate::host_care::look();
+    }
+
+    pub fn care_open(self: Pin<&mut Self>, id: QString, what: QString) {
+        crate::host_care::open(&id.to_string(), &what.to_string());
+    }
+
+    pub fn care_act(self: Pin<&mut Self>, given: QString) {
+        crate::host_care::act(&given.to_string());
     }
 
     pub fn apps_open(self: Pin<&mut Self>, id: QString) {
@@ -1585,6 +1607,8 @@ impl home_qobject::HomeBridge {
 ///   apps|<computer's name>    asks for its applications and open windows
 ///   app|<computer's name>|<3 or window:12>|<seconds>   opens one, then says
 ///                             which windows this app has
+///   care|<computer's name>|<what>|<given>   does what an administrator can
+///                             (host_care.rs; `given` is JSON or empty)
 ///   endstream                 ends the stream as one that failed does, waits for the home
 ///   sleep|<seconds>           then says where the window is (`homeActive`)
 ///   device                    asks the server for a sign-in code, waits for it
@@ -1670,6 +1694,18 @@ mod test_driver {
                             std::thread::sleep(Duration::from_millis(100));
                         }
                         extra = crate::host_apps::state();
+                    }
+                    ["care", name, what, given] => {
+                        let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));
+                        crate::host_care::open(id.as_deref().unwrap_or(name), what);
+                        crate::host_care::act(given);
+                        let until = Instant::now() + Duration::from_secs(30);
+                        std::thread::sleep(Duration::from_millis(300));
+                        while with(|h| crate::host_care::state(&h.hosts))["busy"] == json!(true) && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        wait_settled();
+                        extra = with(|h| crate::host_care::state(&h.hosts));
                     }
                     ["app", name, what, seconds] => {
                         let id = with(|h| h.hosts.iter().find(|host| host.name == *name || host.id == *name).map(|host| host.id.clone()));
@@ -1839,6 +1875,7 @@ mod tests {
             last_used: 0,
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
+            can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
         }
     }
 

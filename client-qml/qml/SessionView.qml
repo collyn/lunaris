@@ -1267,41 +1267,20 @@ FocusScope {
             }
         }
 
-        // Full screen (F11): at the top right of the picture, shown while
-        // the pointer is near its top edge (over the title bar). Above the
-        // input area, which takes every other press.
-        Rectangle {
-            id: fullscreenButton
+        // Full screen (F11), shown while the pointer is near the picture's top
+        // edge (over the title bar). Above the input area, which takes every
+        // other press.
+        AppFullscreenButton {
             z: 20
             readonly property bool near: streamMouseArea.containsMouse
                 && streamMouseArea.mouseY - videoContainer.y < 48
                 && streamMouseArea.mouseY >= videoContainer.y
-            visible: view.appWindow && view.isStreamMode && view.appPicture
-                && (near || fullscreenButtonArea.containsMouse)
-            x: Math.min(parent.width, videoContainer.x + videoContainer.width) - width - 8
-            y: Math.max(0, videoContainer.y) + 6
-            width: 30
-            height: 26
-            radius: 7
-            color: fullscreenButtonArea.containsMouse ? "#e0303030" : "#b0202020"
-            border.color: "#40ffffff"
-            border.width: 1
-            Icon {
-                anchors.centerIn: parent
-                name: (view.hostFullscreen || view.appFullscreen) ? "fullscreenExit" : "fullscreen"
-                color: "white"
-                size: 16
-            }
-            MouseArea {
-                id: fullscreenButtonArea
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: view.toggleAppFullscreen()
-            }
-            ToolTip.visible: fullscreenButtonArea.containsMouse
-            ToolTip.delay: 600
-            ToolTip.text: (view.hostFullscreen || view.appFullscreen) ? I18n.t("Exit full screen (F11)") : I18n.t("Full screen (F11)")
+            visible: view.appWindow && view.isStreamMode && view.appPicture && (near || hovered)
+            full: view.hostFullscreen || view.appFullscreen
+            pictureX: videoContainer.x
+            pictureY: videoContainer.y
+            pictureWidth: Math.min(parent.width, videoContainer.width)
+            onPressed: view.toggleAppFullscreen()
         }
 
         HostCursor {

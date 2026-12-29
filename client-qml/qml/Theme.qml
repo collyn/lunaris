@@ -16,14 +16,16 @@ QtObject {
         && Qt.styleHints.colorScheme === Qt.ColorScheme.Light
     readonly property bool dark: mode === "dark" || (mode !== "light" && !systemLight)
 
-    readonly property color bg:          dark ? "#0a0a0c" : "#f6f6f7"
-    readonly property color surface:     dark ? "#111114" : "#ffffff"
-    readonly property color surface2:    dark ? "#18181c" : "#f4f4f5"
-    readonly property color surface3:    dark ? "#212126" : "#e9e9ec"
-    readonly property color textStrong:  dark ? "#fafafa" : "#09090b"
+    readonly property color bg:          dark ? "#101216" : "#f6f6f7"
+    /// The menu beside the pages, between the page and its cards.
+    readonly property color side:        dark ? "#16191f" : "#ffffff"
+    readonly property color surface:     dark ? "#1c2027" : "#ffffff"
+    readonly property color surface2:    dark ? "#232832" : "#f4f4f5"
+    readonly property color surface3:    dark ? "#2c323c" : "#e9e9ec"
+    readonly property color textStrong:  dark ? "#f1f5f9" : "#09090b"
     readonly property color text:        dark ? "#e4e4e7" : "#27272a"
-    readonly property color textMuted:   dark ? "#a1a1aa" : "#52525b"
-    readonly property color textSubtle:  "#71717a"
+    readonly property color textMuted:   dark ? "#a3abb8" : "#52525b"
+    readonly property color textSubtle:  dark ? "#8b93a1" : "#71717a"   // 5.3:1 on a dark card
     readonly property color accent:      "#2563eb"   // fills: 5.2:1 with white text
     readonly property color accentHover: "#1d4ed8"
     readonly property color accentFg:    dark ? "#60a5fa" : "#1d4ed8"   // accent text/borders
@@ -36,7 +38,7 @@ QtObject {
 
     function ink(a) { return dark ? Qt.rgba(1, 1, 1, a) : Qt.rgba(24 / 255, 24 / 255, 27 / 255, a) }
     function accentA(a) { return dark ? Qt.rgba(59 / 255, 130 / 255, 246 / 255, a) : Qt.rgba(37 / 255, 99 / 255, 235 / 255, a) }
-    function surfaceA(a) { return dark ? Qt.rgba(17 / 255, 17 / 255, 20 / 255, a) : Qt.rgba(1, 1, 1, a) }
+    function surfaceA(a) { return dark ? Qt.rgba(28 / 255, 32 / 255, 39 / 255, a) : Qt.rgba(1, 1, 1, a) }
 
     readonly property int radiusSm: 6
     readonly property int radius: 10

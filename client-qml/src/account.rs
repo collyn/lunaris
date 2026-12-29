@@ -173,6 +173,12 @@ impl SignedIn {
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
+    /// As `request_text`, for what takes the server longer than most.
+    pub async fn request_text_within(&self, method: Method, path: &str, body: Option<&Value>, within: Duration) -> Result<(u16, String), AccountError> {
+        let (status, bytes) = call_raw(&self.base_url, method, path, Some(&self.token), body, within).await?;
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     /// `GET path` as this account: the JSON of a good answer; a sign-in the
     /// server no longer takes is `NotSignedIn`.
     pub async fn get_json(&self, path: &str) -> Result<Value, AccountError> {

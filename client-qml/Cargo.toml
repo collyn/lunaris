@@ -15,6 +15,7 @@ turn-stream = { path = "../turn-stream" }
 # The direct connection to an agent (agent::direct) and the key positions
 # of the scan codes sent (agent::connector::sunshine::keymap).
 agent = { path = "../agent" }
+updater = { path = "../updater" }
 # Connecting by ID (id_app.rs): IDs, and this computer's own ID state.
 id-handshake = { path = "../id-handshake" }
 approval-channel = { path = "../approval-channel" }
