@@ -394,7 +394,7 @@ pub(crate) fn hardware_encoder_opens_blocking(
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    // An AMD Mac's video encoder hangs on H.265 (mac_gpu.rs).
+    // Some AMD Macs' video encoder hangs on H.265 (mac_gpu.rs).
     #[cfg(target_os = "macos")]
     if codec == lunaris_media::VideoCodec::H265 && !crate::mac_gpu::hevc_allowed() {
         return false;

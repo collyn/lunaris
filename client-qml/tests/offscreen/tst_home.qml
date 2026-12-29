@@ -154,6 +154,15 @@ Item {
             wait(150);
             mouseClick(over(entry));
         }
+        // One of the other ways to connect, at the arrow beside "Connect".
+        function byWay(id, entry) {
+            press("ways-" + id);
+            tryVerify(function () { return over(entry).visible; });
+            wait(250);
+            mouseClick(over(entry));
+            tryVerify(function () { return !findChild(view, "waysMenu").visible; });
+            wait(250);
+        }
         readonly property var settings: ({
             remote_changes: true, direct_enabled: true, direct_port: 8091, has_password: true, approve_mode: "password-click", server_sessions: "trusted",
             allow_clipboard: true, allow_file_transfer: true, file_access: "home", rustdesk_enabled: false, rustdesk_port: 21128, rustdesk_file_transfer: false,
@@ -174,7 +183,7 @@ Item {
         }
 
 function test_applications_of_a_computer() {
-            choose("a", "hostMenuApps");
+            byWay("a", "wayApps");
             var dialog = findChild(view, "hostApps");
             tryVerify(function () { return dialog.opened; });
             compare(home.calls[home.calls.length - 1], ["appsOpen", "a"]);
@@ -560,7 +569,7 @@ function test_applications_of_a_computer() {
             var cells = cardItems();
             for (var i = 0; i < cells.length; i++) {
                 var card = findChild(cells[i], "host-" + cells[i].hostId);
-                ["connect-", "wake-", "star-", "more-", "files-", "web-", "place-", "name-"].forEach(function (n) {
+                ["connect-", "wake-", "star-", "more-", "files-", "ways-", "place-", "name-"].forEach(function (n) {
                     var item = findChild(card, n + cells[i].hostId);
                     if (item && item.visible) verify(inside(item, card), n + cells[i].hostId);
                 });
@@ -637,10 +646,25 @@ function test_applications_of_a_computer() {
             // The same computers in the server's web page.
             var links = [];
             view.openLink = function (link) { links.push(link); };
-            press("web-a/mac-1");
-            press("web-d");
+            byWay("a/mac-1", "wayWeb");
+            byWay("d", "wayWeb");
             compare(links, ["https://desk.example:8443/#open=a%2Fmac-1", "https://desk.example:8443/#open=d"]);
-            verify(!findChild(view, "web-e").visible);
+            verify(!findChild(view, "ways-e").visible);
+            // One of another type has no applications of its own; a second
+            // press on the arrow closes the menu.
+            var menu = findChild(view, "waysMenu");
+            press("ways-a/mac-1");
+            tryCompare(menu, "opened", true);
+            verify(!over("wayApps").visible);
+            press("ways-a/mac-1");
+            tryCompare(menu, "visible", false);
+            wait(250);
+            press("ways-d");
+            tryCompare(menu, "opened", true);
+            verify(over("wayApps").visible);
+            shotAll("ways");
+            menu.close();
+            tryCompare(menu, "visible", false);
             view.query = "vnc";
             compare(view.shownCount, 1);
         }
@@ -1287,7 +1311,7 @@ function test_applications_of_a_computer() {
                 var id = cells[c].hostId;
                 var card = part("host-" + id);
                 verify(card.mapToItem(view, 0, 0).x >= 0 && card.mapToItem(view, card.width, 0).x <= 360, "card " + id);
-                var parts = ["name-", "status-", "address-", "star-", "more-", "connect-", "files-", "wake-"];
+                var parts = ["name-", "status-", "address-", "star-", "more-", "connect-", "ways-", "files-", "wake-"];
                 for (var p = 0; p < parts.length; p++) {
                     var it = part(parts[p] + id);
                     if (it.visible) verify(inside(it, card), parts[p] + id + " is inside its card");

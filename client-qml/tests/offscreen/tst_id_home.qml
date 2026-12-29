@@ -296,7 +296,11 @@ Item {
             var grid = part("homeGrid");
             verify(grid.cellHeight <= grid.height, grid.cellHeight + " in " + grid.height);
             shot("cards");
-            pressOn("web-", "730158492616");
+            pressOn("ways-", "730158492616");
+            tryVerify(function () { return part("wayWeb").visible; });
+            verify(!part("wayApps").visible);
+            wait(250);
+            mouseClick(part("wayWeb"));
             compare(links, ["https://app.lunadesk.net/remote#id=730158492616"]);
             // It is said, as the page may come up out of sight.
             verify(part("linkSaid").visible);

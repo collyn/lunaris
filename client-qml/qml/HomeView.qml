@@ -346,8 +346,6 @@ FocusScope {
         readonly property bool own: !of.kind && String(of.id || "").indexOf("/") < 0
         readonly property bool other: String(of.id || "").indexOf("/") > 0
         component Entry: MenuItem { height: visible ? implicitHeight : 0 }
-        Entry { objectName: "hostMenuWeb"; text: I18n.t("Open in the browser"); enabled: hostMenu.online; onTriggered: view.openLink(view.webLink(hostMenu.of.id)) }
-        Entry { objectName: "hostMenuApps"; visible: hostMenu.own; text: I18n.t("Open an application…"); enabled: hostMenu.online; onTriggered: hostApps.ask(hostMenu.of.id, hostMenu.of.name) }
         Entry { objectName: "hostMenuFiles"; visible: hostMenu.of.canFiles !== false; text: I18n.t("Send and receive files"); enabled: hostMenu.online && view.connecting === ""; onTriggered: if (view.home.openFiles(hostMenu.of.id)) view.filesOpened(hostMenu.of.id) }
         Entry { objectName: "hostMenuStar"; visible: view.lines && view.compact; text: hostMenu.of.favourite ? I18n.t("Remove from favourites") : I18n.t("Add to favourites"); onTriggered: view.home.setFavourite(hostMenu.of.id, !hostMenu.of.favourite) }
         Entry { objectName: "hostMenuStream"; text: I18n.t("Stream settings…"); onTriggered: view.streamSettings(hostMenu.of.id, hostMenu.of.name) }
@@ -363,6 +361,43 @@ FocusScope {
         // One of another type, reached through a Lunaris computer.
         Entry { objectName: "hostMenuEdit"; visible: view.admin && hostMenu.other; text: I18n.t("Edit computer…"); onTriggered: computerForm.ask(hostMenu.of) }
         Entry { objectName: "hostMenuDelete"; visible: view.admin && hostMenu.other; text: I18n.t("Delete from the list…"); onTriggered: hostCare.ask(hostMenu.of, "remove") }
+    }
+    // ---- The other ways to connect, at the arrow beside "Connect" (as on
+    // the web page) ----
+    ThemedMenu {
+        id: waysMenu
+        objectName: "waysMenu"
+        property string of: ""
+        property string name: ""
+        property bool own: false
+        // A press on the arrow that closed it does not open it again.
+        property double closedAt: 0
+        onClosed: closedAt = Date.now()
+        width: 290
+        component Way: MenuItem {
+            id: way
+            property string iconName: ""
+            property string note: ""
+            height: visible ? implicitHeight : 0
+            topPadding: 9; bottomPadding: 9
+            contentItem: RowLayout {
+                spacing: 12
+                Icon { Layout.leftMargin: 4; name: way.iconName; size: 18; color: Theme.text }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { Layout.fillWidth: true; text: way.text; color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                    Text { visible: way.note !== ""; Layout.fillWidth: true; text: way.note; color: Theme.textMuted; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                }
+            }
+        }
+        Way { objectName: "wayWeb"; iconName: "globe"; text: I18n.t("Open in the browser"); onTriggered: view.openLink(view.webLink(waysMenu.of)) }
+        Way { objectName: "wayApps"; visible: waysMenu.own; iconName: "grid"; text: I18n.t("Open an application…"); note: I18n.t("One program, its windows on their own"); onTriggered: hostApps.ask(waysMenu.of, waysMenu.name) }
+    }
+    function openWays(id, name, own, item) {
+        if (Date.now() - waysMenu.closedAt < 200) return;
+        waysMenu.of = id; waysMenu.name = name; waysMenu.own = own;
+        waysMenu.popup(item, 0, item.height + 4);
     }
     function openMenu(id, item) {
         if (admin) home.careLook();
@@ -1102,15 +1137,38 @@ FocusScope {
                                 // The buttons of the lines start at one place.
                                 Layout.minimumWidth: view.lines && !view.compact ? 210 : 0
                                 spacing: 8
-                                PrimaryButton {
-                                    objectName: "connect-" + cell.hostId
-                                    implicitHeight: 32
-                                    leftPadding: 16; rightPadding: 16
+                                RowLayout {
+                                    id: connectPair
                                     // A line of one that is off has "Wake" here.
                                     visible: !(view.lines && cell.offline && cell.canWake && !cell.opened)
-                                    text: cell.opened ? I18n.t("Show window") : cell.opening ? I18n.t("Connecting…") : I18n.t("Connect")
-                                    enabled: cell.opened || (!cell.offline && view.connecting === "")
-                                    onClicked: view.connectTo(cell.hostId)
+                                    spacing: 0
+                                    PrimaryButton {
+                                        objectName: "connect-" + cell.hostId
+                                        implicitHeight: 32
+                                        leftPadding: 16; rightPadding: ways.visible ? 13 : 16
+                                        joined: ways.visible ? "right" : ""
+                                        text: cell.opened ? I18n.t("Show window") : cell.opening ? I18n.t("Connecting…") : I18n.t("Connect")
+                                        enabled: cell.opened || (!cell.offline && view.connecting === "")
+                                        onClicked: view.connectTo(cell.hostId)
+                                    }
+                                    PrimaryButton {
+                                        id: ways
+                                        objectName: "ways-" + cell.hostId
+                                        readonly property bool open: waysMenu.visible && waysMenu.of === cell.hostId
+                                        visible: !cell.offline
+                                        implicitWidth: 31; implicitHeight: 32
+                                        leftPadding: 0; rightPadding: 0
+                                        joined: "left"
+                                        Accessible.name: I18n.t("Other ways to connect")
+                                        ToolTip.visible: hovered && !open
+                                        ToolTip.text: I18n.t("Other ways to connect")
+                                        ToolTip.delay: 400
+                                        contentItem: Item {
+                                            Rectangle { width: 1; height: parent.height; color: Theme.textOnAccent; opacity: 0.35 }
+                                            Icon { anchors.centerIn: parent; name: "chevronDown"; size: 15; rotation: ways.open ? 180 : 0; color: Theme.textOnAccent }
+                                        }
+                                        onClicked: view.openWays(cell.hostId, cell.name, !cell.byId && cell.kind === "" && cell.hostId.indexOf("/") < 0, connectPair)
+                                    }
                                 }
                                 SecondaryButton {
                                     objectName: "files-" + cell.hostId
@@ -1119,14 +1177,6 @@ FocusScope {
                                     text: I18n.t("Files")
                                     enabled: !cell.offline && view.connecting === ""
                                     onClicked: if (view.home && view.home.openFiles(cell.hostId)) view.filesOpened(cell.hostId)
-                                }
-                                IconButton {
-                                    objectName: "web-" + cell.hostId
-                                    implicitWidth: 32; implicitHeight: 32
-                                    visible: !cell.offline && !(view.lines && view.compact)
-                                    iconName: "globe"
-                                    tip: I18n.t("Open in the browser")
-                                    onClicked: view.openLink(view.webLink(cell.hostId))
                                 }
                                 Item { visible: !view.lines; Layout.fillWidth: true }
                                 SecondaryButton {

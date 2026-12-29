@@ -264,6 +264,8 @@ QtObject {
         "Signed in to a server": "Đã đăng nhập server",
         "No server": "Chưa có server",
         "Open in the browser": "Mở trên trình duyệt",
+        "Other ways to connect": "Cách kết nối khác",
+        "One program, its windows on their own": "Một chương trình, mỗi cửa sổ riêng",
 
         // ---- Server on this computer ----
         "Running": "Đang chạy",

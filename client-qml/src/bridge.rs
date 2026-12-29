@@ -2908,7 +2908,10 @@ fn auto_codec_for_host(encoders: &[String], gpu_info: Option<&str>, codecs: Opti
     let hw_hevc = (nvidia && has("hevc_nvenc"))
         || ((intel || amd) && (has("hevc_vaapi") || has("hevc_qsv")))
         || (amd && has("hevc_amf"));
-    if hw_hevc {
+    // A Mac has one encoder whatever its GPU, and says itself (`codecs`)
+    // whether H.265 opens on it.
+    let mac_hevc = codecs.is_some() && has("hevc_videotoolbox");
+    if hw_hevc || mac_hevc {
         "h265"
     } else {
         "h264"
@@ -5459,7 +5462,13 @@ mod chroma_tests {
         // nvenc compiled in but no NVIDIA GPU, no VAAPI HEVC: software only.
         assert_eq!(auto_codec_for_host(&list(&["hevc_nvenc", "libx265", "libx264"]), Some("Intel UHD 620"), None), "h264");
         assert_eq!(auto_codec_for_host(&all, None, None), "h264");
-        // A host that says it does not stream H.265 (an AMD Mac).
+        // A Mac: as it says itself.
+        let mac = list(&["h264_videotoolbox", "hevc_videotoolbox"]);
+        assert_eq!(auto_codec_for_host(&mac, Some("Apple M2"), Some(&list(&["h264", "h265"]))), "h265");
+        assert_eq!(auto_codec_for_host(&mac, None, Some(&list(&["h264", "h265"]))), "h265");
+        assert_eq!(auto_codec_for_host(&mac, Some("AMD Radeon RX 6600 XT"), Some(&list(&["h264"]))), "h264");
+        assert_eq!(auto_codec_for_host(&mac, None, None), "h264");
+        // A host that says it does not stream H.265.
         assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070"), Some(&list(&["h264"]))), "h264");
         assert_eq!(auto_codec_for_host(&all, Some("NVIDIA GeForce RTX 2070"), Some(&list(&["h264", "h265"]))), "h265");
     }

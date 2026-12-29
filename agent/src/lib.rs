@@ -66,7 +66,8 @@ mod viewers;
 mod virtual_display;
 mod host_audio;
 mod cover;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_gpu;
 mod window_drag;
 #[cfg(target_os = "windows")]
