@@ -567,6 +567,10 @@ pub struct AgentSettingsMsg {
     /// Whether a picture is set for the covered screens.
     #[serde(default)]
     pub cover_image: bool,
+    /// The person there is asked about someone who connects by ID for the
+    /// first time; None from an agent that always asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_ask_new: Option<bool>,
 }
 
 /// What to change of a computer's settings; a field left out keeps its
@@ -605,6 +609,8 @@ pub struct AgentSettingsChange {
     /// most [`MAX_COVER_IMAGE_BYTES`]); empty: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_ask_new: Option<bool>,
 }
 
 /// The most characters of the words on covered screens.

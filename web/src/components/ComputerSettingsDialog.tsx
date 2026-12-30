@@ -272,6 +272,11 @@ export default function ComputerSettingsDialog({ hostId, hostName, token, apiBas
                       <option value="ask">{t('Ask on the computer')}</option>
                     </select>
                   </Row>
+                  {typeof draft.id_ask_new === 'boolean' && (
+                    <Row title={t('Ask about new people')} hint={t('Someone who connects by ID for the first time: ask "Do you know this person?" at the computer. Turn it off if nobody sits there. Sessions through this server never ask it.')}>
+                      <Switch label={t('Ask about new people')} checked={draft.id_ask_new} disabled={!editable} onChange={(v) => set('id_ask_new', v)} />
+                    </Row>
+                  )}
                 </div>
 
                 <h3 className="ssd-section">{t('Clipboard & files')}</h3>

@@ -269,6 +269,10 @@ pub struct IdState {
     /// Files both ways in ID sessions; None from an agent that has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<bool>,
+    /// The person here is asked about someone who connects for the first
+    /// time; None from an agent that always asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_new: Option<bool>,
     /// The person here turned all remote control off, by ID or not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_off: bool,

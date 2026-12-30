@@ -111,6 +111,7 @@ pub fn view(config: &AgentConfig, channel: &Channel) -> AgentSettingsMsg {
         linked_by_address: channel.link,
         cover_text: config.cover_text.clone(),
         cover_image: crate::cover::image_path().is_some(),
+        id_ask_new: Some(config.id_access_ask_new),
     }
 }
 
@@ -126,12 +127,13 @@ fn described(request: &SettingsRequest) -> String {
     }
 }
 
-/// Whether a change is only of the covers' words and picture (read when the
-/// screens are covered): the services go on without starting again.
-fn only_cover(request: &SettingsRequest) -> bool {
+/// Whether a change is only of what is read when it is needed (the covers'
+/// words and picture, the question about a first visit by ID): the services
+/// go on without starting again.
+fn read_when_needed(request: &SettingsRequest) -> bool {
     match request {
         SettingsRequest::Change { change } => {
-            let rest = AgentSettingsChange { cover_text: None, cover_image: None, ..change.clone() };
+            let rest = AgentSettingsChange { cover_text: None, cover_image: None, id_ask_new: None, ..change.clone() };
             rest == AgentSettingsChange::default()
         }
         _ => false,
@@ -186,6 +188,9 @@ pub fn apply_change(config: &mut AgentConfig, change: &AgentSettingsChange, chan
     }
     if let Some(access) = &change.file_access {
         config.file_access = access.clone();
+    }
+    if let Some(on) = change.id_ask_new {
+        config.id_access_ask_new = on;
     }
     if let Some(on) = change.rustdesk_file_transfer {
         config.rustdesk_file_transfer = on;
@@ -316,7 +321,7 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
         warn!("Settings: {} could not be saved: {}", path, e);
         return answer(None, None, Some((common::SETTINGS_FAILED, "That computer's settings could not be saved".into())));
     }
-    if only_cover(request) {
+    if read_when_needed(request) {
         info!("Settings: {} made by {} through {}", described(request), who, channel.via);
     } else {
         info!("Settings: {} made by {} through {}; local services start again with it", described(request), who, channel.via);
@@ -328,6 +333,18 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_turns_the_first_visit_question_off_without_a_restart() {
+        let mut config = crate::pairing::new_config();
+        let channel = Channel::server();
+        assert_eq!(view(&config, &channel).id_ask_new, Some(true));
+        let change = AgentSettingsChange { id_ask_new: Some(false), ..Default::default() };
+        assert!(apply_change(&mut config, &change, &channel).is_ok());
+        assert_eq!(view(&config, &channel).id_ask_new, Some(false));
+        assert!(read_when_needed(&SettingsRequest::Change { change: change.clone() }), "open sessions go on");
+        assert!(!read_when_needed(&SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(false), ..change } }));
+    }
 
     fn temp_config(name: &str, config: &AgentConfig) -> (std::path::PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("lunaris-settings-{}-{}", name, std::process::id()));

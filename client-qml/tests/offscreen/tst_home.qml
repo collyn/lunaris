@@ -166,7 +166,7 @@ Item {
         readonly property var settings: ({
             remote_changes: true, direct_enabled: true, direct_port: 8091, has_password: true, approve_mode: "password-click", server_sessions: "trusted",
             allow_clipboard: true, allow_file_transfer: true, file_access: "home", rustdesk_enabled: false, rustdesk_port: 21128, rustdesk_file_transfer: false,
-            wayland_capture: "auto", input_ready: true, version: "0.12.2", os: "windows", cover_text: "" })
+            wayland_capture: "auto", input_ready: true, version: "0.12.2", os: "windows", cover_text: "", id_ask_new: true })
         function shotAll(name) { wait(250); grabImage(root.Window.window.contentItem).save(root.outDir + "/home-" + name + ".png"); }
 
         function openStream(id) {

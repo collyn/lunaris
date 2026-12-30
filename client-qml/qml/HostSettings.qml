@@ -51,7 +51,7 @@ DialogFrame {
 
     // web/src/computerSettings.ts has the same.
     readonly property var fields: ["direct_enabled", "direct_port", "approve_mode", "server_sessions", "allow_clipboard", "allow_file_transfer",
-        "file_access", "rustdesk_enabled", "rustdesk_port", "rustdesk_file_transfer", "wayland_capture", "cover_text"]
+        "file_access", "rustdesk_enabled", "rustdesk_port", "rustdesk_file_transfer", "wayland_capture", "cover_text", "id_ask_new"]
     function changesOf(was, now) {
         var out = {};
         if (was && now) fields.forEach(function (f) { if (f === "cover_text" ? (was[f] || "") !== (now[f] || "") : was[f] !== now[f]) out[f] = now[f]; });
@@ -260,6 +260,10 @@ DialogFrame {
                     Chosen {
                         key: "server_sessions"; title: I18n.t("Sessions through this server"); hint: I18n.t("Trusted: whoever this server lets through connects at once (unattended access). Ask: the person at the computer accepts each session.")
                         options: [{ value: "trusted", label: "Trusted" }, { value: "ask", label: "Ask on the computer" }]
+                    }
+                    Switched {
+                        key: "id_ask_new"; visible: dialog.draft !== null && typeof dialog.draft.id_ask_new === "boolean"
+                        title: I18n.t("Ask about new people"); hint: I18n.t("Someone who connects by ID for the first time: ask \"Do you know this person?\" at the computer. Turn it off if nobody sits there. Sessions through this server never ask it.")
                     }
                     Heading { text: I18n.t("Clipboard & files") }
                     Switched { key: "allow_clipboard"; title: I18n.t("Allow clipboard"); hint: I18n.t("Clients may share the clipboard with this computer, both ways.") }

@@ -25,12 +25,14 @@ export type ComputerSettings = {
   cover_text?: string;
   /** Whether a picture is set for them. */
   cover_image?: boolean;
+  /** Asks there about someone who connects by ID for the first time; not told by an agent that always asks. */
+  id_ask_new?: boolean;
 };
 
 /** The fields that can be changed (common::AgentSettingsChange). */
 const CHANGEABLE = [
   'direct_enabled', 'direct_port', 'approve_mode', 'server_sessions', 'allow_clipboard', 'allow_file_transfer',
-  'file_access', 'rustdesk_enabled', 'rustdesk_port', 'rustdesk_file_transfer', 'wayland_capture', 'cover_text',
+  'file_access', 'rustdesk_enabled', 'rustdesk_port', 'rustdesk_file_transfer', 'wayland_capture', 'cover_text', 'id_ask_new',
 ] as const;
 
 /** The most characters of the words on covered screens (common::MAX_COVER_TEXT_CHARS). */

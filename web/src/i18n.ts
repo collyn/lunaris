@@ -1094,6 +1094,8 @@ const vi: Record<string, string> = {
   'Allow clipboard': 'Cho phép bảng nhớ tạm',
   'Clients may share the clipboard with this computer, both ways.': 'Các máy kết nối có thể dùng chung bảng nhớ tạm với máy tính này, cả hai chiều.',
   'Allow file transfer': 'Cho phép truyền tệp',
+  'Ask about new people': 'Hỏi khi có người lạ vào',
+  'Someone who connects by ID for the first time: ask "Do you know this person?" at the computer. Turn it off if nobody sits there. Sessions through this server never ask it.': 'Khi có người kết nối bằng ID lần đầu: hỏi "Bạn có quen người này không?" ngay trên máy đó. Nên tắt nếu không có ai ngồi ở máy. Phiên qua server này không bao giờ hỏi câu đó.',
   'Clients may send files to this computer and take files from it.': 'Các máy kết nối có thể gửi tệp tới máy tính này và lấy tệp từ nó.',
   'File access': 'Quyền truy cập tệp',
   'What file transfer may reach on this computer.': 'Phạm vi truyền tệp được phép truy cập trên máy tính này.',

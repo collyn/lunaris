@@ -215,6 +215,10 @@ pub struct AgentConfig {
     /// what they reach is `file_access`).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub id_access_files: bool,
+    /// The person here is asked about someone who connects by ID for the
+    /// first time. Off: for a computer nobody sits at.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub id_access_ask_new: bool,
     /// The hub's address (`wss://host`); empty: Lunadesk's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id_access_hub: String,

@@ -1132,7 +1132,10 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
     warn!("ID access: {} connected from {} ({}){}", requester, ctx.ip, conn_id, if first_time { ", for the first time" } else { "" });
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
     last_input().lock().unwrap().insert(conn_id.clone(), Instant::now());
-    crate::viewers::note_caller(&conn_id, ctx.caller.viewer.as_deref().unwrap_or_default(), first_time);
+    // Read once, as the session starts: someone being asked about cannot
+    // make the question go by turning it off from the other side.
+    let asked_about = first_time && load(ctx.path).is_none_or(|c| c.id_access_ask_new);
+    crate::viewers::note_caller(&conn_id, ctx.caller.viewer.as_deref().unwrap_or_default(), asked_about);
     let features = |files| ServerToClientMessage::Signaling(SignalingMessage::SessionFeatures { target_id: conn_id.clone(), files, chat: true });
     let mut files_said = files_allowed(ctx.path);
     let _ = tx.send(features(files_said));
@@ -1327,6 +1330,8 @@ pub enum IdCommand {
     Clipboard { value: String },
     /// Files both ways in ID sessions: on|off
     Files { value: String },
+    /// Ask at this computer about someone who connects for the first time: on|off
+    AskNew { value: String },
     /// A new ID (a new key): the old ID stops working
     NewId,
     /// The hub's address (testing only)
@@ -1505,6 +1510,10 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
                 (false, _) => "Files in ID sessions: off.".into(),
             }
         }
+        IdCommand::AskNew { value } => {
+            config.id_access_ask_new = on_off(value)?;
+            format!("Ask here about someone who connects for the first time: {} (from the next ID session).", if config.id_access_ask_new { "on" } else { "off" })
+        }
         IdCommand::NewId => {
             config.id_access_key = hex::encode(&random::<32>());
             config.id_access_claim.clear();
@@ -1549,6 +1558,7 @@ pub(crate) fn helper_state(path: &str, password: bool) -> Option<approval_channe
         blocked: config.id_access_blocked.clone(),
         clipboard: config.id_access_clipboard,
         files: Some(config.id_access_files),
+        ask_new: Some(config.id_access_ask_new),
         all_off: config.remote_control_off,
     })
 }
@@ -1890,6 +1900,9 @@ mod tests {
         cli(&path, &IdCommand::On { guests: false, start: false }).unwrap();
         let state = helper_state(&path, false).unwrap();
         assert!(state.enabled && state.password_set && !state.chosen && state.clipboard);
+        assert_eq!(state.ask_new, Some(true), "a first visit is asked about unless turned off");
+        cli(&path, &IdCommand::AskNew { value: "off".into() }).unwrap();
+        assert_eq!(helper_state(&path, false).unwrap().ask_new, Some(false));
         assert_eq!((state.id.len(), state.password.as_deref()), (12, None), "no password unless asked");
         let config = crate::pairing::load_config(&path).unwrap();
         assert_eq!(helper_state(&path, true).unwrap().password, Some(password::display(&config.id_access_password)));

@@ -474,6 +474,8 @@ fn id_args(action: &str, value: &str) -> Option<Vec<String>> {
         "clipboard-off" => vec!["id", "clipboard", "off"],
         "files-on" => vec!["id", "files", "on"],
         "files-off" => vec!["id", "files", "off"],
+        "ask-new-on" => vec!["id", "ask-new", "on"],
+        "ask-new-off" => vec!["id", "ask-new", "off"],
         // Not only by ID: every way to this computer.
         "remote-on" => vec!["set", "remote-control", "on"],
         "remote-off" => vec!["set", "remote-control", "off"],
@@ -562,6 +564,7 @@ mod tests {
         assert_eq!(id_args("unblock", "482913067251").unwrap(), ["id", "unblock", "482913067251"]);
         assert_eq!(id_args("forget", "abcdefgh12345678").unwrap()[2], "abcdefgh12345678");
         assert_eq!(id_args("files-off", "").unwrap(), ["id", "files", "off"]);
+        assert_eq!(id_args("ask-new-off", "").unwrap(), ["id", "ask-new", "off"]);
         assert_eq!(id_args("remote-off", "").unwrap(), ["set", "remote-control", "off"]);
         // A password is never an argument.
         assert_eq!(id_args("password", "secret words here").unwrap(), ["id", "password", "-"]);

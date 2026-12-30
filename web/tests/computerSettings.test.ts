@@ -14,6 +14,10 @@ const loaded: ComputerSettings = {
 test('only what changed is sent', () => {
   assert.deepEqual(settingsChanges(loaded, { ...loaded }), {});
   assert.deepEqual(
+    settingsChanges({ ...loaded, id_ask_new: true }, { ...loaded, id_ask_new: false }),
+    { id_ask_new: false },
+  );
+  assert.deepEqual(
     settingsChanges(loaded, { ...loaded, direct_port: 9000, allow_clipboard: false, wayland_capture: 'portal' }),
     { direct_port: 9000, allow_clipboard: false, wayland_capture: 'portal' },
   );

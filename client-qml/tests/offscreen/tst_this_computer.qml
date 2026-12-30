@@ -32,6 +32,13 @@ Item {
             wait(50);
             mouseClick(part("hereFiles"));
             compare(home.calls.pop(), ["machineId", "files-off", ""]);
+            verify(!part("hereAskNew").visible, "an agent that always asks");
+            home.putHere({ files: true, askNew: true });
+            tryVerify(function () { return part("hereAskNew").visible && part("hereAskNew").checked; });
+            wait(50);
+            mouseClick(part("hereAskNew"));
+            compare(home.calls.pop(), ["machineId", "ask-new-off", ""]);
+            shot("ask-new");
             verify(!part("hereAllOff").visible);
             home.putHere({ allOff: true, enabled: false });
             tryVerify(function () { return part("hereAllOff").visible; });

@@ -184,7 +184,7 @@ pub const MAX_SETTINGS_BODY: usize = common::MAX_COVER_IMAGE_BYTES / 3 * 4 + 64 
 
 /// The fields a change may have (`AgentSettingsChange`); anything else is
 /// refused, `remote_changes` above all.
-const CHANGE_FIELDS: [&str; 13] = [
+const CHANGE_FIELDS: [&str; 14] = [
     "direct_enabled",
     "direct_port",
     "approve_mode",
@@ -198,6 +198,7 @@ const CHANGE_FIELDS: [&str; 13] = [
     "wayland_capture",
     "cover_text",
     "cover_image",
+    "id_ask_new",
 ];
 
 /// The change in a request's body, checked; or the response that says why

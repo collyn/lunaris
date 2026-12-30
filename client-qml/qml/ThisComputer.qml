@@ -214,6 +214,13 @@ HomePage {
                         Toggle { objectName: "hereFiles"; enabled: !page.busy; checkable: false; checked: page.here.files === true; Accessible.name: I18n.t("Send and get files"); onClicked: page.home.machineId(checked ? "files-off" : "files-on", "") }
                     }
                     SettingLine {
+                        visible: typeof page.here.askNew === "boolean"
+                        title: I18n.t("Ask about new people")
+                        hint: page.here.askNew === false ? I18n.t("Off. Someone who connects for the first time is not asked about.")
+                            : I18n.t("Shows \"Do you know this person?\" here on a first visit. Turn it off if nobody sits at this computer (from the next session).")
+                        Toggle { objectName: "hereAskNew"; enabled: !page.busy; checkable: false; checked: page.here.askNew === true; Accessible.name: I18n.t("Ask about new people"); onClicked: page.home.machineId(checked ? "ask-new-off" : "ask-new-on", "") }
+                    }
+                    SettingLine {
                         title: I18n.t("Lunadesk accounts")
                         hint: page.here.anyAccount === true ? I18n.t("Any signed-in account that knows the password may connect.")
                             : I18n.t("Accounts that may connect with the password. The link opens in your browser, where you are signed in.")

@@ -10,6 +10,7 @@
 //!               "accounts": number, "anyAccount": bool,
 //!               "accountList": [""], "clipboard": bool,
 //!               "files": bool|null (an agent without), "allOff": bool,
+//!               "askNew": bool|null (an agent that always asks),
 //!               "blocked": [ { "id": "", "shown": "" } ] },
 //!     "recent": [ { "id": "730158492616", "shown": "730 158 492 616",
 //!                   "name": "", "lastUsed": seconds, "remembered": bool } ],
@@ -250,6 +251,7 @@ impl State {
                 "blocked": here.blocked.iter().map(|b| json!({ "id": b, "shown": id::display(b) })).collect::<Vec<_>>(),
                 "clipboard": here.clipboard,
                 "files": here.files,
+                "askNew": here.ask_new,
                 "allOff": here.all_off,
             },
             "recent": recent.iter().map(|c| json!({
