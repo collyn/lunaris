@@ -215,11 +215,11 @@ pub(crate) async fn addresses_announced(state: &Arc<SignalingState>, agent_id: &
 /// its host, to show and to say how to update it. Anything that is not one
 /// of the known values is not kept.
 pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str, build: common::AgentBuild) {
-    let Some(build) = checked_build(build) else {
+    let Some(build) = checked_build(agent_id, build) else {
         warn!("{} said an agent version that is not one: not kept", agent_id);
         return;
     };
-    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ?, agent_remote_restart = ?, agent_guests = ? WHERE id = ?")
+    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ?, agent_remote_restart = ?, agent_guests = ?, agent_lunadesk_id = ? WHERE id = ?")
         .bind(&build.version)
         .bind(&build.os)
         .bind(&build.install)
@@ -227,6 +227,7 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
         .bind(build.remote_update)
         .bind(build.remote_restart)
         .bind(build.guests)
+        .bind(&build.lunadesk_id)
         .bind(agent_id)
         .execute(&state.db)
         .await
@@ -235,18 +236,37 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
     }
 }
 
-fn checked_build(build: common::AgentBuild) -> Option<common::AgentBuild> {
+/// The Lunadesk ID an agent says is its own, when it proves that: another
+/// computer of this server would else be opened in place of the one meant.
+fn proven_id(agent_id: &str, build: &common::AgentBuild) -> Option<String> {
+    let id = build.lunadesk_id.as_deref()?;
+    let proven = build.lunadesk_proof.as_deref().and_then(|p| p.split_once('.')).is_some_and(|(key, sig)| {
+        match (id_handshake::hex::decode::<32>(key), id_handshake::hex::decode::<64>(sig)) {
+            (Some(key), Some(sig)) => id_handshake::id::verify_host(id, &key, agent_id, &sig).is_ok(),
+            _ => false,
+        }
+    });
+    if !proven {
+        warn!("{} said a Lunadesk ID without a proof that it is its own: not kept", agent_id);
+    }
+    proven.then(|| id.to_string())
+}
+
+fn checked_build(agent_id: &str, build: common::AgentBuild) -> Option<common::AgentBuild> {
     let version_ok = !build.version.is_empty()
         && build.version.len() <= 32
         && build.version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
     let os_ok = matches!(build.os.as_str(), "linux" | "windows" | "macos");
     let install_ok = [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_WINDOWS, common::INSTALL_MACOS, common::INSTALL_PACKAGE, common::INSTALL_MANUAL]
         .contains(&build.install.as_str());
+    let lunadesk_id = proven_id(agent_id, &build);
     // Only the values this server knows (shown on the computer's page).
     let game_mouse = build
         .game_mouse
         .filter(|g| [common::GAME_MOUSE_USBIP, common::GAME_MOUSE_NONE, common::GAME_MOUSE_INSTALLABLE].contains(&g.as_str()));
     (version_ok && os_ok).then(|| common::AgentBuild {
+        lunadesk_id,
+        lunadesk_proof: None,
         install: if install_ok { build.install } else { common::INSTALL_MANUAL.to_string() },
         game_mouse,
         ..build
@@ -703,10 +723,41 @@ mod tests {
             remote_update: Some(true),
             remote_restart: None,
             guests: None,
+            lunadesk_id: None,
+            lunadesk_proof: None,
         };
-        assert_eq!(super::checked_build(build("macos")).unwrap().install, "macos");
-        assert_eq!(super::checked_build(build("windows")).unwrap().install, "windows");
-        assert_eq!(super::checked_build(build("<script>")).unwrap().install, "manual");
+        assert_eq!(super::checked_build("h1", build("macos")).unwrap().install, "macos");
+        assert_eq!(super::checked_build("h1", build("windows")).unwrap().install, "windows");
+        assert_eq!(super::checked_build("h1", build("<script>")).unwrap().install, "manual");
+    }
+
+    #[test]
+    fn an_id_is_kept_only_with_its_proof() {
+        use id_handshake::{hex, id};
+        let key = id::signing_key(&[9u8; 32]);
+        let own = id::id_of(&id::public_key(&key));
+        let kept = |agent: &str, said: &str, proof: Option<String>| {
+            let build = common::AgentBuild {
+                version: "0.12.3".into(),
+                os: "linux".into(),
+                install: "deb".into(),
+                game_mouse: None,
+                remote_update: None,
+                remote_restart: None,
+                guests: None,
+                lunadesk_id: Some(said.into()),
+                lunadesk_proof: proof,
+            };
+            let kept = super::checked_build(agent, build).expect("the rest is kept all the same");
+            assert_eq!(kept.lunadesk_proof, None);
+            kept.lunadesk_id
+        };
+        let proof = Some(format!("{}.{}", hex::encode(&id::public_key(&key)), hex::encode(&id::sign_host(&key, "h1"))));
+        assert_eq!(kept("h1", &own, proof.clone()).as_deref(), Some(own.as_str()));
+        assert_eq!(kept("h2", &own, proof.clone()), None, "said again by another computer");
+        assert_eq!(kept("h1", "123456789012", proof), None);
+        assert_eq!(kept("h1", &own, None), None);
+        assert_eq!(kept("h1", &own, Some("x.y".into())), None);
     }
 
     use super::*;
@@ -926,7 +977,7 @@ mod tests {
             connectors: vec![],
             manageable: true,
             addresses: vec![],
-            build: Some(common::AgentBuild { version: version.into(), os: os.into(), install: install.into(), game_mouse: None, remote_update: None, remote_restart: None, guests: None }),
+            build: Some(common::AgentBuild { version: version.into(), os: os.into(), install: install.into(), game_mouse: None, remote_update: None, remote_restart: None, guests: None, lunadesk_id: None, lunadesk_proof: None }),
             interfaces: vec![],
         };
         let kept = || async {
@@ -951,7 +1002,7 @@ mod tests {
             connectors: vec![],
             manageable: true,
             addresses: vec![],
-            build: Some(common::AgentBuild { version: "0.7.8".into(), os: "windows".into(), install: "windows".into(), game_mouse: Some(game_mouse.into()), remote_update: Some(true), remote_restart: None, guests: None }),
+            build: Some(common::AgentBuild { version: "0.7.8".into(), os: "windows".into(), install: "windows".into(), game_mouse: Some(game_mouse.into()), remote_update: Some(true), remote_restart: None, guests: None, lunadesk_id: None, lunadesk_proof: None }),
             interfaces: vec![],
         };
         let mouse = || async {

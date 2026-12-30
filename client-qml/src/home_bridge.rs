@@ -1941,6 +1941,7 @@ mod tests {
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
             can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
+            lunadesk_id: String::new(),
         }
     }
 

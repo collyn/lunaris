@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 common = { path = "../common" }
+# A computer proves that its Lunadesk ID is its own (sources.rs).
+id-handshake = { path = "../id-handshake" }
 # update_notice.rs: "a new version exists" in the log (release parsing and
 # version comparison only; no downloads) over tokio-rustls below, with the
 # system's CA certificates.

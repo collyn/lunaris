@@ -78,8 +78,10 @@ Item {
         return c && c.name ? c.name : shownId(id);
     }
 
-    // The ID typed: its password is asked for, unless it is remembered.
-    function start(id) {
+    // The ID typed: its password is asked for, unless it is remembered. A
+    // computer of the server signed in to is opened there, without one;
+    // `byId`: by its ID all the same.
+    function start(id, byId) {
         if (!home || opening) return;
         // Open already: its window comes forward.
         if (opened(digitsOf(id)) && home.showWindow(digitsOf(id))) return;
@@ -90,6 +92,8 @@ Item {
             idField.input.forceActiveFocus();
             return;
         }
+        var served = byId === true ? "" : computers.servedAs(digits);
+        if (served !== "") { home.connectTo(served); return; }
         home.dismiss();
         var c = computer(digits);
         if (c && c.remembered) {
@@ -359,7 +363,8 @@ Item {
                     onFilesOpened: (id) => view.filesOpened(id)
                     onSignInAsked: view.serverRequested()
                     onLooked: view.looked()
-                    onIdAsked: (id) => view.start(id)
+                    onIdAsked: (id) => view.start(id, false)
+                    onIdWanted: (id) => view.start(id, true)
                     onIdMenuAsked: (id, item) => { rowMenu.of = view.computer(id) || ({ id: id }); rowMenu.popup(item, 0, item.height); }
                     onReached: (y, size) => {
                         var top = page.y + computers.y + y;

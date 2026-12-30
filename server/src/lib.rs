@@ -855,13 +855,13 @@ async fn hosts_handler(
     // the signaling WebSocket applies).
     let access = security::host_access(&state.db, &user.user_id).await.map_err(db_error)?;
     #[allow(clippy::type_complexity)]
-    let all: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>)> =
-        sqlx::query_as("SELECT id, name, status, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests FROM hosts")
+    let all: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<String>)> =
+        sqlx::query_as("SELECT id, name, status, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests, agent_lunadesk_id FROM hosts")
             .fetch_all(&state.db)
             .await
             .map_err(db_error)?;
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>)> = all
+    let rows: Vec<(String, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<String>)> = all
             .into_iter()
             .filter(|(id, ..)| access.allows(id))
             .collect();
@@ -881,9 +881,9 @@ async fn hosts_handler(
 
     let mut futures = Vec::new();
 
-    for (id, agent_name, status_str, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests) in rows {
+    for (id, agent_name, status_str, ip_address, server_codec_mode_support, addresses, display_name, agent_version, agent_os, agent_install, agent_game_mouse, agent_remote_update, agent_remote_restart, agent_guests, lunadesk_id) in rows {
         let agent = match (agent_version, agent_os) {
-            (Some(version), Some(os)) => Some(common::AgentBuild { version, os, install: agent_install.unwrap_or_default(), game_mouse: agent_game_mouse, remote_update: agent_remote_update, remote_restart: agent_remote_restart, guests: agent_guests }),
+            (Some(version), Some(os)) => Some(common::AgentBuild { version, os, install: agent_install.unwrap_or_default(), game_mouse: agent_game_mouse, remote_update: agent_remote_update, remote_restart: agent_remote_restart, guests: agent_guests, lunadesk_id, lunadesk_proof: None }),
             _ => None,
         };
         // An administrator's name for it, else the one its agent announces.

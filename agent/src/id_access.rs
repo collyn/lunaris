@@ -747,6 +747,34 @@ fn clipboard_in(path: &str) -> bool {
     load(path).is_some_and(|c| c.id_access_clipboard)
 }
 
+/// The ID and its proof for the server (`AgentBuild::lunadesk_proof`), as
+/// of the config last read.
+static FOR_THE_SERVER: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// This computer's ID and the proof that it is its own, for the server it
+/// belongs to; None before it has one. Said while ID access is off too: it
+/// is the same computer.
+pub(crate) fn for_the_server() -> Option<(String, String)> {
+    FOR_THE_SERVER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn proof_for_the_server(config: &AgentConfig) -> Option<(String, String)> {
+    let key = signing_key(config)?;
+    let proof = format!("{}.{}", hex::encode(&key.public), hex::encode(&id::sign_host(&key.signing, &config.client_unique_id)));
+    Some((key.id, proof))
+}
+
+/// The servers hear of the ID, once, whenever it is another one.
+fn tell_the_server(config: Option<&AgentConfig>) {
+    let Some(now) = config.map(proof_for_the_server) else { return };
+    let mut said = FOR_THE_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if *said != now {
+        *said = now;
+        drop(said);
+        crate::connector::sources::note_sources_changed();
+    }
+}
+
 async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::UnboundedSender<SignalingMessage>) {
     *CONFIG_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     let mut failures = 0u32;
@@ -756,7 +784,9 @@ async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::Unbounded
     loop {
         // Off: looked at again every few seconds, so `lunaris-agent id on`
         // (or the tray's switch) starts it without a restart.
-        let Some(config) = load(path).filter(|c| c.by_id()) else {
+        let config = load(path);
+        tell_the_server(config.as_ref());
+        let Some(config) = config.filter(|c| c.by_id()) else {
             if !said_off {
                 info!("ID access is off");
                 said_off = true;
@@ -1918,6 +1948,20 @@ mod tests {
         assert!(cli(&path, &IdCommand::Password { value: format!("@{}", file.display()) }).is_err(), "weak in a file is refused too");
         assert!(cli(&path, &IdCommand::Password { value: "hunter2hunter2".into() }).is_err(), "never on the command line");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_server_is_told_the_id_with_a_proof_for_this_computer() {
+        let mut config = crate::pairing::new_config();
+        config.client_unique_id = "H-1".into();
+        assert_eq!(proof_for_the_server(&config), None, "no ID yet");
+        apply(&mut config, &IdCommand::On { guests: false, start: false }, |_| unreachable!()).unwrap();
+        let (own, proof) = proof_for_the_server(&config).unwrap();
+        assert_eq!(Some(&own), computer_id(&config).as_ref());
+        let (key, sig) = proof.split_once('.').unwrap();
+        let (key, sig) = (hex::decode::<32>(key).unwrap(), hex::decode::<64>(sig).unwrap());
+        assert_eq!(id::verify_host(&own, &key, "H-1", &sig), Ok(()));
+        assert!(id::verify_host(&own, &key, "H-2", &sig).is_err());
     }
 
     #[test]

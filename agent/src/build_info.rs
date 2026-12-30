@@ -11,6 +11,7 @@ const INSTALLED_APPIMAGE: &str = "/opt/lunaris-agent/lunaris-agent.AppImage";
 const INSTALLED_APPIMAGE_EXE: &str = "/opt/lunaris-agent/app/usr/bin/lunaris-agent";
 
 pub fn current() -> common::AgentBuild {
+    let (lunadesk_id, lunadesk_proof) = crate::id_access::for_the_server().unzip();
     common::AgentBuild {
         version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
@@ -19,6 +20,8 @@ pub fn current() -> common::AgentBuild {
         remote_update: Some(crate::remote_update::offered()),
         remote_restart: Some(crate::restart::offered()),
         guests: Some(true),
+        lunadesk_id,
+        lunadesk_proof,
     }
 }
 

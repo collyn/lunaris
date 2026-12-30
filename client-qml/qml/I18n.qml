@@ -1296,6 +1296,7 @@ QtObject {
         "Someone who connects by ID for the first time: ask \"Do you know this person?\" at the computer. Turn it off if nobody sits there. Sessions through this server never ask it.": "Khi có người kết nối bằng ID lần đầu: hỏi \"Bạn có quen người này không?\" ngay trên máy đó. Nên tắt nếu không có ai ngồi ở máy. Phiên qua server này không bao giờ hỏi câu đó.",
         "Off. Someone who connects for the first time is not asked about.": "Đang tắt. Không hỏi khi có người kết nối lần đầu.",
         "Shows \"Do you know this person?\" here on a first visit. Turn it off if nobody sits at this computer (from the next session).": "Hiện câu \"Bạn có quen người này không?\" khi ai đó kết nối lần đầu. Nên tắt nếu không có ai ngồi ở máy này (áp dụng từ phiên sau).",
+        "Through Lunadesk, with its password": "Qua Lunadesk, dùng mật khẩu của máy đó",
         "Clipboard text": "Văn bản clipboard",
         "Connected now": "Đang kết nối",
         "Connected": "Đã kết nối",

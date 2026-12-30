@@ -103,6 +103,50 @@ Item {
             compare(home.calls[1], ["idShare", false]);
         }
 
+        // Used by its ID before and on the server signed in to: one card,
+        // the server's, and its ID when the server does not reach it.
+        function test_one_computer_is_one_card() {
+            function pc(status) { return { id: "h1", name: "Office", status: status, os: "windows", addresses: ["10.0.0.5"], lastUsed: 0, kind: "", lunadeskId: "730158492616" }; }
+            home.put({ signedIn: true, server: "https://desk.example/", username: "huy" });
+            home.putId({ recent: two });
+            var grid = findChild(view, "homeGrid");
+            compare(grid.count, 2);
+            home.put({ hosts: [pc("Online")] });
+            compare(grid.count, 2, "Office once, and the other ID");
+            wait(50);
+            // Its button, and its ID typed, go through the server.
+            pressOn("connect-", "h1");
+            compare(home.calls.pop(), ["connectTo", "h1"]);
+            part("idField").text = "730 158 492 616";
+            mouseClick(part("idConnect"));
+            compare(home.calls.pop(), ["connectTo", "h1"]);
+            verify(!dialog().visible);
+            // By its ID all the same, at the arrow.
+            pressOn("ways-", "h1");
+            tryVerify(function () { return part("wayId").visible; });
+            shot("one-card");
+            wait(250);
+            mouseClick(part("wayId"));
+            tryVerify(function () { return dialog().visible; });
+            compare(dialog().computerId, "730158492616");
+            dialog().close();
+            wait(300);
+            // The server does not reach it: its ID may.
+            home.put({ hosts: [pc("Offline")] });
+            compare(grid.count, 2);
+            wait(50);
+            home.calls = [];
+            pressOn("connect-", "h1");
+            tryVerify(function () { return dialog().visible; });
+            verify(home.calls.every(function (c) { return c[0] !== "connectTo"; }));
+            dialog().close();
+            wait(300);
+            // Signed out, only the ID is left.
+            home.put({ signedIn: false, hosts: [] });
+            compare(grid.count, 2);
+            verify(findChild(view, "connect-730158492616") !== null);
+        }
+
         // A server's computer: the switch is for its people too.
         function test_the_switch_of_a_computer_of_a_server() {
             home.putMachine({ running: true, joined: true, connected: true, server: "https://desk.example:8443/" });

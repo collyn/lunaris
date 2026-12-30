@@ -6048,6 +6048,7 @@ dependencies = [
  "hostname",
  "hyper",
  "hyper-util",
+ "id-handshake",
  "jsonwebtoken",
  "libc",
  "num-derive 0.5.1",

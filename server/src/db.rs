@@ -327,6 +327,8 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         ("agent_remote_restart", "ALTER TABLE hosts ADD COLUMN agent_remote_restart INTEGER;"),
         // Whether its agent takes guests' sessions as asked (invites.rs): 1, or NULL.
         ("agent_guests", "ALTER TABLE hosts ADD COLUMN agent_guests INTEGER;"),
+        // The ID it is called by through Lunadesk, proven (sources.rs), or NULL.
+        ("agent_lunadesk_id", "ALTER TABLE hosts ADD COLUMN agent_lunadesk_id TEXT;"),
     ] {
         if !columns.iter().any(|c| c == column) {
             sqlx::query(add).execute(&pool).await?;

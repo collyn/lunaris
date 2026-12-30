@@ -1320,6 +1320,16 @@ pub struct AgentBuild {
     /// before 0.8.11.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_restart: Option<bool>,
+    /// The ID it is called by through Lunadesk, so that an app shows one
+    /// computer once and calls it through its server. An agent says it with
+    /// `lunadesk_proof`; the server believes it only with that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lunadesk_id: Option<String>,
+    /// Agent -> server only: the ID's public key and its signature for this
+    /// computer on the server (`id_handshake::id::sign_host`), in hex with
+    /// a dot between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lunadesk_proof: Option<String>,
     /// It takes guests' sessions as asked (`IncomingSession` `view_only`,
     /// `ask_first`). Absent from agents before 0.8.11, which would let a
     /// view-only guest control the computer: they are not offered invites.

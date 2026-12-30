@@ -850,12 +850,16 @@ pub fn announcement_with(manageable: bool, detailed: bool) -> common::AgentMessa
             info.online = monitor.status(&source.target, available.iter().find(|c| c.id == source.target.connector));
         }
     }
+    let mut build = crate::build_info::current();
+    if !detailed {
+        (build.lunadesk_id, build.lunadesk_proof) = (None, None);
+    }
     common::AgentMessage::Sources {
         sources,
         connectors: connector_infos(&available),
         manageable,
         addresses: if detailed { crate::direct::known_local_addresses() } else { Vec::new() },
-        build: Some(crate::build_info::current()),
+        build: Some(build),
         interfaces: if detailed { crate::wake::known_interfaces() } else { Vec::new() },
     }
 }

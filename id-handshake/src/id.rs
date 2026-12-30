@@ -13,6 +13,7 @@ const ID_LABEL: &[u8] = b"lunadesk-id-v1";
 const REGISTER_LABEL: &[u8] = b"lunadesk-id-register-v1";
 const ANSWER_LABEL: &[u8] = b"lunadesk-id-answer-v1";
 const CONNECT_LABEL: &[u8] = b"lunadesk-id-connect-v1";
+const SERVER_LABEL: &[u8] = b"lunadesk-id-on-server-v1";
 const CARD_LABEL: &[u8] = b"lunadesk-id-viewer-card-v1";
 
 /// The 12-digit ID of a public key.
@@ -65,6 +66,20 @@ pub fn sign_register(key: &SigningKey, nonce: &Nonce) -> [u8; 64] {
 /// The agent's signature in `answer`.
 pub fn sign_answer(key: &SigningKey, session: &SessionId) -> [u8; 64] {
     key.sign(&answer_message(session, &id_of(&public_key(key)))).to_bytes()
+}
+
+/// The computer's signature for the Lunaris server it belongs to: it is
+/// `host` there, and this ID is its own.
+pub fn sign_host(key: &SigningKey, host: &str) -> [u8; 64] {
+    key.sign(&[SERVER_LABEL, host.as_bytes()].concat()).to_bytes()
+}
+
+/// What the server checks before it believes that `host` has the ID `id`.
+pub fn verify_host(id: &str, public_key: &[u8; 32], host: &str, signature: &[u8; 64]) -> Result<(), Error> {
+    if id_of(public_key) != id {
+        return Err(Error::IdMismatch);
+    }
+    verify(public_key, &[SERVER_LABEL, host.as_bytes()].concat(), signature)
 }
 
 /// The viewer's signature in `connect` (§4.3): its key asks for the
@@ -171,6 +186,17 @@ mod tests {
         assert_eq!(card.verify(&[5; 16], "123456789012"), Err(Error::Signature));
         assert_eq!(card.verify(&[4; 16], "123456789013"), Err(Error::Signature));
         assert_eq!(Card::from_json(br#"{"type":"Signaling"}"#), Err(Error::Protocol));
+    }
+
+    #[test]
+    fn a_computer_proves_its_id_to_its_server_for_itself_only() {
+        let key = signing_key(&[7u8; 32]);
+        let pk = public_key(&key);
+        let id = id_of(&pk);
+        let sig = sign_host(&key, "h1");
+        assert_eq!(verify_host(&id, &pk, "h1", &sig), Ok(()));
+        assert_eq!(verify_host(&id, &pk, "h2", &sig), Err(Error::Signature), "another computer repeats it");
+        assert_eq!(verify_host("123456789012", &pk, "h1", &sig), Err(Error::IdMismatch));
     }
 
     #[test]

@@ -251,6 +251,9 @@ pub struct Host {
     pub address: String,
     /// The name it gives itself, when it was renamed on the server.
     pub agent_name: String,
+    /// The ID it is called by through Lunadesk, "" when the server does not
+    /// know one: a computer called by that ID is this one.
+    pub lunadesk_id: String,
 }
 
 /// The list's id of a source: its computer's, then its own.
@@ -290,6 +293,7 @@ impl Host {
             can_game_mouse: false,
             address: String::new(),
             agent_name: String::new(),
+            lunadesk_id: String::new(),
         }
     }
 
@@ -321,6 +325,7 @@ impl Host {
             can_game_mouse: info.agent.as_ref().is_some_and(|a| a.game_mouse.as_deref() == Some(common::GAME_MOUSE_INSTALLABLE)),
             address: info.address.clone().unwrap_or_default(),
             agent_name: info.agent_name.clone().unwrap_or_default(),
+            lunadesk_id: info.agent.as_ref().and_then(|a| a.lunadesk_id.clone()).unwrap_or_default(),
         }
     }
 
@@ -712,7 +717,7 @@ mod tests {
                 "id": OFFICE, "name": "Office PC", "status": "Online", "os": "windows", "version": "0.11.2",
                 "addresses": ["192.168.10.45", "100.64.0.3"], "favourite": false, "lastUsed": 1_800_000_000u64,
                 "canWake": false, "needsApproval": false, "kind": "", "connector": "", "via": "", "canFiles": true,
-                "canRestart": true, "canUpdate": true, "canGameMouse": false, "address": "", "agentName": ""
+                "canRestart": true, "canUpdate": true, "canGameMouse": false, "address": "", "agentName": "", "lunadeskId": ""
             })
         );
         assert_eq!(value[0]["favourite"], json!(true));
@@ -739,6 +744,7 @@ mod tests {
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
             can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
+            lunadesk_id: String::new(),
         }
     }
 

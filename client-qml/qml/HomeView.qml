@@ -42,6 +42,8 @@ FocusScope {
     signal filesOpened(string id)
     /// A computer used by its ID: to be opened, or its menu at `item`.
     signal idAsked(string id)
+    /// By its ID, although its server could reach it too.
+    signal idWanted(string id)
     signal idMenuAsked(string id, var item)
     signal signInAsked()
     /// The card `y`..`y + size` of this item was reached with the keys.
@@ -147,7 +149,19 @@ FocusScope {
         var known = ((s.id || {}).recent || []).map(function (c) {
             return { id: c.id, name: c.name || c.shown, addresses: c.name ? [c.shown] : [], lastUsed: c.lastUsed, byId: true };
         });
-        hosts = known.concat(Array.isArray(s.hosts) ? s.hosts.filter(function (h) { return h && h.id !== undefined && h.id !== ""; }) : []);
+        var served = Array.isArray(s.hosts) ? s.hosts.filter(function (h) { return h && h.id !== undefined && h.id !== ""; }) : [];
+        // One computer is one card: used by its ID before and on this
+        // server too, it is the server's (which needs no password).
+        for (var i = 0; i < served.length; i++) {
+            var called = String(served[i].lunadeskId || "");
+            for (var k = known.length - 1; called !== "" && k >= 0; k--) {
+                if (known[k].id !== called) continue;
+                served[i].callId = called;
+                served[i].lastUsed = Math.max(served[i].lastUsed || 0, known[k].lastUsed || 0);
+                known.splice(k, 1);
+            }
+        }
+        hosts = known.concat(served);
         relist();
     }
 
@@ -166,7 +180,7 @@ FocusScope {
             if (state_ !== "" && (h.byId || (h.status === "Offline") !== (state_ === "off"))) continue;
             if (q !== "") {
                 // An ID is found with and without its spaces.
-                if (h.byId && /^[\d\s]+$/.test(q) && String(h.id).indexOf(q.replace(/\s/g, "")) >= 0) { out.push(h); continue; }
+                if (/^[\d\s]+$/.test(q) && String(h.byId ? h.id : h.lunadeskId || "").indexOf(q.replace(/\s/g, "")) >= 0) { out.push(h); continue; }
                 var hay = [String(h.name || ""), String(h.id), String(h.kind || ""), String(h.via || "")].concat(Array.isArray(h.addresses) ? h.addresses : []);
                 var hit = false;
                 for (var k = 0; k < hay.length && !hit; k++) hit = plain(hay[k]).indexOf(q) >= 0;
@@ -194,6 +208,8 @@ FocusScope {
             name: String(h.name || h.id),
             // Whether an ID answers is known when it is called.
             byId: h.byId === true,
+            // The ID of one of the server's that was used by it before.
+            callId: String(h.callId || ""),
             status: h.byId ? "" : String(h.status || "Offline"),
             os: String(h.os || ""),
             address: addresses.length > 0 ? String(addresses[0]) : "",
@@ -206,8 +222,8 @@ FocusScope {
             screens: (looks[h.id] || {}).screens || 0,
             via: String(h.via || ""),
             canFiles: h.canFiles !== false,
-            opened: open.indexOf(String(h.id)) >= 0,
-            opening: connecting !== "" && String(h.id) === connecting
+            opened: open.indexOf(String(h.id)) >= 0 || (!!h.callId && open.indexOf(String(h.callId)) >= 0),
+            opening: connecting !== "" && (String(h.id) === connecting || h.callId === connecting)
         };
     }
 
@@ -238,7 +254,20 @@ FocusScope {
 
     function connectTo(id) {
         if (!home || connecting !== "") return;
-        if (/^\d{12}$/.test(id)) idAsked(id); else home.connectTo(id);
+        if (/^\d{12}$/.test(id)) { idAsked(id); return; }
+        for (var i = 0; i < hosts.length; i++) {
+            var h = hosts[i];
+            if (String(h.id) !== id || !h.callId) continue;
+            // Its window by the ID is open, or the server does not reach it:
+            // by the ID it was used by before.
+            if (open.indexOf(h.callId) >= 0 || (h.status === "Offline" && open.indexOf(id) < 0)) { idWanted(h.callId); return; }
+        }
+        home.connectTo(id);
+    }
+    /// The server's computer that has this ID and can be reached there, "" for none.
+    function servedAs(digits) {
+        for (var i = 0; i < hosts.length; i++) if (!hosts[i].byId && digits !== "" && hosts[i].lunadeskId === digits && hosts[i].status !== "Offline") return String(hosts[i].id);
+        return "";
     }
     function osName(os) { return os === "windows" ? "Windows" : os === "linux" ? "Linux" : os === "macos" ? "macOS" : ""; }
     function statusColor(status) { return status === "Online" ? Theme.success : status === "Busy" ? Theme.warning : Theme.textSubtle; }
@@ -372,6 +401,8 @@ FocusScope {
         property string of: ""
         property string name: ""
         property bool own: false
+        property string callId: ""
+        property bool offline: false
         // A press on the arrow that closed it does not open it again.
         property double closedAt: 0
         onClosed: closedAt = Date.now()
@@ -393,10 +424,13 @@ FocusScope {
                 }
             }
         }
-        Way { objectName: "wayWeb"; iconName: "globe"; text: I18n.t("Open in the browser"); onTriggered: view.openLink(view.webLink(waysMenu.of)) }
-        Way { objectName: "wayApps"; visible: waysMenu.own; iconName: "grid"; text: I18n.t("Open an application…"); note: I18n.t("One program, its windows on their own"); onTriggered: hostApps.ask(waysMenu.of, waysMenu.name) }
+        Way { objectName: "wayWeb"; visible: !waysMenu.offline; iconName: "globe"; text: I18n.t("Open in the browser"); onTriggered: view.openLink(view.webLink(waysMenu.of)) }
+        Way { objectName: "wayApps"; visible: waysMenu.own && !waysMenu.offline; iconName: "grid"; text: I18n.t("Open an application…"); note: I18n.t("One program, its windows on their own"); onTriggered: hostApps.ask(waysMenu.of, waysMenu.name) }
+        Way { objectName: "wayId"; visible: waysMenu.callId !== ""; iconName: "link"; text: I18n.t("Connect by ID"); note: I18n.t("Through Lunadesk, with its password"); onTriggered: view.idWanted(waysMenu.callId) }
     }
     function openWays(id, name, own, item) {
+        waysMenu.callId = ""; waysMenu.offline = false;
+        for (var i = 0; i < hosts.length; i++) if (String(hosts[i].id) === id && hosts[i].callId) { waysMenu.callId = hosts[i].callId; waysMenu.offline = hosts[i].status === "Offline"; }
         if (Date.now() - waysMenu.closedAt < 200) return;
         waysMenu.of = id; waysMenu.name = name; waysMenu.own = own;
         waysMenu.popup(item, 0, item.height + 4);
@@ -646,7 +680,7 @@ FocusScope {
                 }
                 // Enter with one computer left: that one.
                 onAccepted: {
-                    if (cards.count === 1 && cards.get(0).status !== "Offline") view.connectTo(cards.get(0).hostId);
+                    if (cards.count === 1 && (cards.get(0).status !== "Offline" || cards.get(0).callId !== "")) view.connectTo(cards.get(0).hostId);
                     else if (cards.count > 0) grid.forceActiveFocus();
                 }
                 Icon {
@@ -862,7 +896,7 @@ FocusScope {
                 function activate() {
                     if (currentIndex < 0 || currentIndex >= cards.count) return;
                     var c = cards.get(currentIndex);
-                    if (c.status !== "Offline") view.connectTo(c.hostId);
+                    if (c.status !== "Offline" || c.callId !== "") view.connectTo(c.hostId);
                 }
 
                 delegate: Item {
@@ -885,6 +919,9 @@ FocusScope {
                     required property bool canFiles
                     required property bool opened
                     required property bool byId
+                    required property string callId
+                    /// Its server reaches it, or its ID may.
+                    readonly property bool reach: !offline || callId !== ""
                     readonly property bool offline: status === "Offline"
                     readonly property string where: address === "" ? (via !== "" ? I18n.t("Through %1").arg(via) : "")
                         : moreAddresses > 0 ? address + "  " + I18n.t("+%1 more").arg(moreAddresses) : address
@@ -913,7 +950,7 @@ FocusScope {
                             anchors.fill: parent
                             hoverEnabled: true
                             onPressed: { grid.currentIndex = cell.index; grid.forceActiveFocus(); }
-                            onDoubleClicked: if (cell.opened || !cell.offline) view.connectTo(cell.hostId)
+                            onDoubleClicked: if (cell.opened || cell.reach) view.connectTo(cell.hostId)
                         }
 
                         // A card: one under the other; a line: side by side.
@@ -1150,14 +1187,14 @@ FocusScope {
                                         leftPadding: 16; rightPadding: ways.visible ? 13 : 16
                                         joined: ways.visible ? "right" : ""
                                         text: cell.opened ? I18n.t("Show window") : cell.opening ? I18n.t("Connecting…") : I18n.t("Connect")
-                                        enabled: cell.opened || (!cell.offline && view.connecting === "")
+                                        enabled: cell.opened || (cell.reach && view.connecting === "")
                                         onClicked: view.connectTo(cell.hostId)
                                     }
                                     PrimaryButton {
                                         id: ways
                                         objectName: "ways-" + cell.hostId
                                         readonly property bool open: waysMenu.visible && waysMenu.of === cell.hostId
-                                        visible: !cell.offline
+                                        visible: cell.reach
                                         implicitWidth: 31; implicitHeight: 32
                                         leftPadding: 0; rightPadding: 0
                                         joined: "left"

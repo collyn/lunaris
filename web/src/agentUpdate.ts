@@ -19,6 +19,8 @@ export interface AgentBuild {
   remote_restart?: boolean;
   /** It takes invite links' guests as asked (server/src/invites.rs). */
   guests?: boolean;
+  /** The ID it is called by through Lunadesk (the app shows one computer once by it). */
+  lunadesk_id?: string;
 }
 
 /** Whether "Update now" is offered: an older agent that says it can, online. */
