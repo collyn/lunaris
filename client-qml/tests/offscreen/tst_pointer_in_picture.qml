@@ -100,6 +100,29 @@ Item {
             };
         }
 
+        // A Mac can say for a whole session that its pointer is hidden. Each
+        // such message hid the viewer's pointer and the next move of the
+        // mouse showed it: it flickered (2026-12-30). Unlocked, the pointer
+        // under the person's own mouse stays, as on the web.
+        function test_a_host_that_says_hidden_does_not_make_the_pointer_flicker() {
+            bridge.hostOsUpdated("macos");
+            app.session.isStreamMode = true;
+            for (var i = 0; i < 5; i++) {
+                app.session.updateLocalCursorPrediction(10 + i, 10);
+                verify(!pointers().systemBlank);
+                bridge.hostCursorUpdated(100 + i, 100, false, "arrow", false);
+                verify(!pointers().systemBlank, "still shown after \"hidden\", message " + i);
+            }
+            // Locked, the host decides: a game hides the system's pointer.
+            app.session.isPointerLocked = true;
+            bridge.hostCursorUpdated(110, 100, true, "arrow", false);
+            bridge.lockedCursorMoved(110, 100);
+            verify(pointers().drawn);
+            bridge.hostCursorUpdated(111, 100, false, "arrow", false);
+            verify(!pointers().drawn);
+            app.session.isPointerLocked = false;
+        }
+
         function test_always_in_the_picture_shows_no_pointer_data() {
             // Whatever the host's system is said to be (a Sunshine host does not say).
             return [{ tag: "unknown" }, { tag: "windows" }, { tag: "linux" }];

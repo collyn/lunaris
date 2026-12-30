@@ -739,7 +739,12 @@ FocusScope {
             view.hostCursorKind = view.normalizeCursorKind(kind)
             view.hostCursorInWindowMoveSize = inWindowMoveSize
             if (!visible) {
-                view.localCursorVisible = false
+                // Only for a locked pointer. Otherwise it is under the
+                // person's own mouse and stays (as the web,
+                // src/pointerShown.ts streamCursorCss): a Mac can say
+                // "hidden" with every message, and the next move showed the
+                // pointer again, so it flickered (2026-12-30).
+                if (view.isPointerLocked) view.localCursorVisible = false
             } else if (!view.isPointerLocked && !view.localCursorInitialized) {
                 view.localCursorX = x
                 view.localCursorY = y
