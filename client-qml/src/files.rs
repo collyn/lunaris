@@ -90,6 +90,8 @@ struct Job {
 
 #[derive(Default)]
 struct Shared {
+    /// What it is open to (`open`).
+    of: String,
     host_name: String,
     status: String,
     error: String,
@@ -241,9 +243,15 @@ fn conn() -> Result<Arc<Conn>, String> {
 /// connector (the computer of the session being shown).
 pub fn open(server_url: String, token: String, host_id: String, host_name: String, source_id: Option<String>) {
     let source_id = source_id.filter(|id| !id.is_empty());
+    // Open already, or about to be: another file sent does not cut the one
+    // on its way.
+    let of = format!("{server_url}\n{host_id}\n{}\n{}", source_id.as_deref().unwrap_or_default(), crate::id_app::serial());
+    if with_state(|s| s.of == of && (s.connected || !s.status.is_empty())) {
+        return;
+    }
     close();
     with_state(|s| {
-        *s = Shared { host_name, status: "Connecting…".into(), ..Default::default() };
+        *s = Shared { of, host_name, status: "Connecting…".into(), ..Default::default() };
     });
     runtime().spawn(async move {
         if let Err(e) = connect(server_url, token, host_id, source_id).await {
@@ -257,6 +265,7 @@ pub fn open(server_url: String, token: String, host_id: String, host_name: Strin
 }
 
 pub fn close() {
+    crate::id_app::files_closed();
     if let Some(c) = CONN.lock().unwrap().take() {
         let pc = c.pc.clone();
         runtime().spawn(async move {
@@ -268,7 +277,23 @@ pub fn close() {
             j.cancel.store(true, Ordering::SeqCst);
         }
         s.connected = false;
+        s.status.clear();
+        s.of.clear();
     });
+}
+
+/// The connection, once it is up when it is being made.
+async fn conn_soon() -> Result<Arc<Conn>, String> {
+    loop {
+        if let Ok(c) = conn() {
+            return Ok(c);
+        }
+        let (waiting, error) = with_state(|s| (!s.status.is_empty(), s.error.clone()));
+        if !waiting {
+            return Err(if error.is_empty() { "not connected".into() } else { error });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Events of the file connection (webrtc 0.21: a handler object instead of
@@ -306,7 +331,11 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
         .then(|| server_url.strip_prefix("ws://").or_else(|| server_url.strip_prefix("wss://")))
         .flatten()
         .map(|a| a.trim_end_matches('/').to_string());
-    let (mut ws_tx, mut ws_rx) = if let Some(address) = direct {
+    let by_id = server_url == crate::id_app::SERVER;
+    let (mut ws_tx, mut ws_rx) = if by_id {
+        // Beside the stream, on the session's own connection.
+        crate::id_app::files_socket()?
+    } else if let Some(address) = direct {
         crate::server_cert::halves(
             agent::direct::connect(&address, "/ws/client", &token, &crate::session_info::client_name_query())
             .await
@@ -335,6 +364,7 @@ async fn connect(server_url: String, token: String, host_id: String, source_id: 
         let _ = ws_tx.close().await;
     });
     let _ = out_tx.send(SignalingMessage::RequestFileSession { host_id: host_id.clone(), source_id: source_id.clone() });
+    let host_id = if by_id { common::FILES_TARGET.to_string() } else { host_id };
 
     let mut pc: Option<Arc<dyn PeerConnection>> = None;
     let (ready_tx, mut ready_rx) = mpsc::unbounded_channel::<Arc<dyn DataChannel>>();
@@ -758,16 +788,25 @@ fn safe_local_path(base: &Path, rel: &str) -> Result<PathBuf, String> {
 /// Remote entries (names in `remote_dir`) -> the local folder `local_dir`.
 pub fn download(names: Vec<String>, remote_dir: String, local_dir: PathBuf) {
     runtime().spawn(async move {
-        let c = match conn() {
+        let c = match conn_soon().await {
             Ok(c) => c,
             Err(e) => return set_error(e),
         };
-        let entries = STATE
+        // What they are and their sizes: from the folder shown, when they
+        // are of it; a file named in the chat may be in any other.
+        let shown = STATE
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|s| s.remote.get("entries").cloned())
-            .unwrap_or(Value::Null);
+            .filter(|s| s.remote.get("path").and_then(Value::as_str) == Some(remote_dir.as_str()))
+            .and_then(|s| s.remote.get("entries").cloned());
+        let entries = match shown {
+            Some(entries) => entries,
+            None => match c.request(json!({"type": "list", "path": remote_dir, "hidden": true}), 30).await {
+                Ok(listed) => listed.get("entries").cloned().unwrap_or(Value::Null),
+                Err(e) => return set_error(e),
+            },
+        };
         let mut jobs = Vec::new();
         let mut rejected: Vec<String> = Vec::new();
         for name in names {

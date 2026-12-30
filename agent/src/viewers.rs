@@ -165,6 +165,44 @@ pub fn disconnect(client: &str) {
     }
 }
 
+/// When a viewer last pressed a mouse button or touched here (ms since the
+/// agent started, plus one; 0: never).
+static PRESSED: AtomicU64 = AtomicU64::new(0);
+/// A click counts as a viewer's for this long after the viewer's own.
+const PRESS_FRESH: std::time::Duration = std::time::Duration::from_millis(1500);
+
+fn up_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// A viewer pressed (or let go) a button of the mouse, or touched.
+pub fn note_press() {
+    PRESSED.store(up_ms(), Ordering::Relaxed);
+}
+
+fn viewer_pressed_just_now() -> bool {
+    let at = PRESSED.load(Ordering::Relaxed);
+    at != 0 && up_ms().saturating_sub(at) < PRESS_FRESH.as_millis() as u64
+}
+
+/// The person here knows `client`, who is here for the first time: no more
+/// warning about it. Not when a viewer clicked just now: it is the one
+/// warned about that pressed the button, from the other side.
+pub fn known(client: &str) {
+    if viewer_pressed_just_now() {
+        tracing::warn!("\"I know them\" was pressed from the other side ({}): the warning stays", client);
+        return;
+    }
+    let now = {
+        let mut viewers = lock(&VIEWERS);
+        let Some(v) = viewers.iter_mut().find(|v| v.id == client && v.first_time) else { return };
+        v.first_time = false;
+        snapshot(&viewers)
+    };
+    publish(now);
+}
+
 /// The helper of `token` went away (unless another one attached since).
 pub fn detach(token: u64) {
     let mut sink = lock(&SINK);
@@ -220,6 +258,24 @@ mod tests {
         detach(newer);
         left("t-c3");
         assert_eq!(seen.lock().unwrap().last().unwrap(), &vec!["bob".to_string()]);
+    }
+
+    #[test]
+    fn a_viewer_does_not_say_that_it_is_known() {
+        let _turn = lock(&ONE_AT_A_TIME);
+        note_caller("k-c1", "730158492616", true);
+        joined("k-c1", Some("stranger"));
+        let warned = || now().people.unwrap().iter().any(|v| v.id == "k-c1" && v.first_time);
+        note_press();
+        known("k-c1");
+        assert!(warned(), "the click was the viewer's");
+        PRESSED.store(0, Ordering::Relaxed);
+        known("k-other");
+        assert!(warned());
+        known("k-c1");
+        assert!(!warned());
+        left("k-c1");
+        forget_caller("k-c1");
     }
 
     #[test]

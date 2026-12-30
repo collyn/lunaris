@@ -151,9 +151,11 @@ FocusScope {
         relist();
     }
 
+    /// For the search: "may me" finds "Máy mẹ".
+    function plain(text) { return String(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\u0111/g, "d"); }
     /// The computers the tab and the search leave, in the order shown.
     function listed() {
-        var q = query.trim().toLowerCase();
+        var q = plain(query.trim());
         var out = [];
         for (var i = 0; i < hosts.length; i++) {
             var h = hosts[i];
@@ -167,7 +169,7 @@ FocusScope {
                 if (h.byId && /^[\d\s]+$/.test(q) && String(h.id).indexOf(q.replace(/\s/g, "")) >= 0) { out.push(h); continue; }
                 var hay = [String(h.name || ""), String(h.id), String(h.kind || ""), String(h.via || "")].concat(Array.isArray(h.addresses) ? h.addresses : []);
                 var hit = false;
-                for (var k = 0; k < hay.length && !hit; k++) hit = String(hay[k]).toLowerCase().indexOf(q) >= 0;
+                for (var k = 0; k < hay.length && !hit; k++) hit = plain(hay[k]).indexOf(q) >= 0;
                 if (!hit) continue;
             }
             out.push(h);

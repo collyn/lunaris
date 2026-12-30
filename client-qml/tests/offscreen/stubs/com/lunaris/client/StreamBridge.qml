@@ -93,6 +93,8 @@ StubBridge {
     // Opened by an ID.
     property bool byId: false
     function sessionById() { return byId; }
+    property int offers: 0
+    function sessionOffers() { return offers; }
     // The game mouse packets "sent" (true: on).
     property var gameMice: []
     function sendGameMouse(on) { stub.gameMice = stub.gameMice.concat([on]); }

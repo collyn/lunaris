@@ -112,6 +112,16 @@ pub(crate) struct Shared {
     pub(crate) viewing: AtomicBool,
 }
 
+/// Ends when the person here turns all remote control off.
+async fn remote_control_off() {
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if crate::pairing::remote_control_off() {
+            return;
+        }
+    }
+}
+
 /// Accepts RustDesk clients on `config.port` until the task is aborted.
 pub async fn run_listener(config: RustdeskConfig) -> anyhow::Result<()> {
     // All interfaces, as direct.rs and RustDesk's `direct_server`
@@ -197,6 +207,10 @@ pub(crate) async fn serve_listener(
         // rustdesk/src/server.rs `create_tcp_connection`: a connection takes
         // its place among the unauthorized ones before anything is read
         // (`admit_unauthorized`); here with the limits of direct.rs.
+        if crate::pairing::remote_control_off() {
+            debug!("RustDesk connection from {} refused: remote control is off at this computer", peer);
+            continue;
+        }
         let Some(slot) = UnauthSlot::take(&ctx.limits, peer.ip()) else {
             debug!("RustDesk connection from {} refused: too many connections not logged in yet", peer);
             continue;
@@ -205,7 +219,10 @@ pub(crate) async fn serve_listener(
         debug!("RustDesk direct access from {}", peer);
         let ctx = ctx.clone();
         connections.spawn(async move {
-            let reason = session::serve(stream, peer, slot, ctx).await;
+            let reason = tokio::select! {
+                reason = session::serve(stream, peer, slot, ctx) => reason.to_string(),
+                _ = remote_control_off() => "remote control was turned off at this computer".to_string(),
+            };
             // A session's start and end are logged in session.rs; this also
             // covers every port scan.
             debug!("RustDesk connection from {} closed: {}", peer, reason);

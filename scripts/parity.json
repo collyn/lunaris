@@ -276,6 +276,10 @@
   }
  },
  "messages": {
+  "SessionFeatures": {
+   "in": "app",
+   "todo": "Files and chat in a session by ID: the web page of those sessions is Lunadesk's (lunaris-space, /remote)"
+  },
   "GetAppList": {
    "in": "web",
    "only": "Old list of a Sunshine-like agent; /api/hosts/{id}/apps is used now"

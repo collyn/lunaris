@@ -103,6 +103,29 @@ Item {
             compare(home.calls[1], ["idShare", false]);
         }
 
+        // A server's computer: the switch is for its people too.
+        function test_the_switch_of_a_computer_of_a_server() {
+            home.putMachine({ running: true, joined: true, connected: true, server: "https://desk.example:8443/" });
+            home.putHere({ agent: "here", enabled: false, allOff: false });
+            tryVerify(function () { return part("idShare").checked; });
+            verify(part("idOffText").text.indexOf("desk.example:8443") > 0);
+            mouseClick(part("idAlso"));
+            compare(home.calls.pop(), ["idShare", true]);
+            mouseClick(part("idShare"));
+            tryVerify(function () { return part("idOffYes").visible; });
+            verify(part("idOffDialogText").text.indexOf("desk.example:8443") > 0);
+            compare(home.calls.length, 0, "said before it is done");
+            wait(200);
+            shot("off-server");
+            mouseClick(part("idOffYes"));
+            compare(home.calls.pop(), ["machineId", "remote-off", ""]);
+            home.putHere({ allOff: true });
+            tryVerify(function () { return !part("idShare").checked; });
+            wait(200);
+            mouseClick(part("idShare"));
+            compare(home.calls.pop(), ["machineId", "remote-on", ""]);
+        }
+
         function test_the_password_can_be_hidden_and_changed_and_copied() {
             home.putHere({ enabled: true, online: true });
             compare(part("idPassword").text, "••••••••", "hidden until it is asked for");
@@ -317,10 +340,15 @@ Item {
             linkOff();
             part("homeView").query = "492 616";
             compare(part("homeView").shownCount, 1);
+            compare(part("homeView").plain("Máy Mẹ, Đà Nẵng"), "may me, da nang");
             part("homeView").query = "";
             pressOn("more-", "730158492616");
             tryVerify(function () { return part("idForget").visible; });
             mouseClick(part("idForget"));
+            tryVerify(function () { return part("idForgetYes").visible; });
+            verify(!home.calls.some(function (c) { return c[0] === "idForget"; }), "asked first");
+            wait(200);
+            mouseClick(part("idForgetYes"));
             tryVerify(function () { return home.calls.some(function (c) { return c[0] === "idForget" && c[1] === "730158492616"; }); });
             part("homeGrid").positionViewAtEnd();
             wait(50);

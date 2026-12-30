@@ -47,6 +47,9 @@ pub enum SettingKey {
     ServerUpdate,
     /// People who may use this computer may restart it from the web: allow|deny
     ServerRestart,
+    /// Remote control of this computer, by ID, through a server and
+    /// directly: on|off (off ends the open sessions within seconds)
+    RemoteControl,
     /// The access password: `random`, or `-` to read it from stdin
     Password,
     /// This computer's name on the server
@@ -125,6 +128,10 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
             config.allow_server_restart = on_off(value)?;
             return Ok(());
         }
+        SettingKey::RemoteControl => {
+            config.remote_control_off = !on_off(value)?;
+            return Ok(());
+        }
         SettingKey::LegacyDirect => {
             config.allow_legacy_plain_direct = on_off(value)?;
             return Ok(());
@@ -187,7 +194,8 @@ pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
     }
     crate::pairing::save_config(&config, config_path)?;
     println!("Saved in {config_path}.");
-    if matches!(crate::status::read(config_path), Seen::Running(_)) {
+    // (Remote control is looked up at each session.)
+    if key != SettingKey::RemoteControl && matches!(crate::status::read(config_path), Seen::Running(_)) {
         println!("The agent running with it uses the change once it starts again: {}", restart_hint(config_path));
     }
     Ok(())
@@ -362,6 +370,10 @@ pub fn status_json(config_path: &str) -> Res<()> {
         // As the server's list calls it.
         "host_id": config.as_ref().map(|c| c.client_unique_id.clone()).filter(|id| !id.trim().is_empty()),
         "autostart": autostart_enabled(config_path),
+        // The person here turned all remote control off.
+        "remote_control_off": config.as_ref().is_some_and(|c| c.remote_control_off),
+        // Reached at its own address, without a server or the ID.
+        "direct": config.as_ref().is_some_and(|c| c.direct_enabled || c.rustdesk_port.is_some()),
         // macOS: what macOS lets the running agent do (null elsewhere).
         "permissions": permissions,
     });
@@ -469,6 +481,9 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
         "Server updates:  {}",
         if config.allow_server_update { "allowed (the server's administrators may update this agent to a signed release; `set server-update deny`)" } else { "not allowed (`set server-update allow`)" }
     );
+    if config.remote_control_off {
+        println!("Remote control:  OFF: nobody controls this computer by any way (`set remote-control on`)");
+    }
     println!(
         "Server restarts: {}",
         if config.allow_server_restart { "allowed (people who may use this computer may restart it from the web; `set server-restart deny`)" } else { "not allowed (`set server-restart allow`)" }
@@ -612,6 +627,11 @@ mod tests {
         assert!(c.allow_server_restart, "on by default");
         apply(&mut c, SettingKey::ServerRestart, "deny", no_stdin).unwrap();
         assert!(!c.allow_server_restart);
+        c.id_access_enabled = true;
+        apply(&mut c, SettingKey::RemoteControl, "off", no_stdin).unwrap();
+        assert!(c.remote_control_off && !c.by_id() && c.id_access_enabled, "the ID setting stays for when it is on again");
+        apply(&mut c, SettingKey::RemoteControl, "on", no_stdin).unwrap();
+        assert!(c.by_id());
     }
 
     #[test]

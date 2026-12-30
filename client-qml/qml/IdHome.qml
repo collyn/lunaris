@@ -377,7 +377,26 @@ Item {
         MenuItem { objectName: "idRowWeb"; text: I18n.t("Open in the browser"); onTriggered: view.browse(view.webLink(rowMenu.of.id)) }
         MenuItem { objectName: "idRowStream"; text: I18n.t("Stream settings…"); onTriggered: computers.streamSettings(rowMenu.of.id, view.nameOf(rowMenu.of.id)) }
         MenuItem { objectName: "idRename"; text: I18n.t("Name…"); onTriggered: { renameField.text = rowMenu.of.name || ""; renameDialog.of = rowMenu.of.id; renameDialog.open(); renameField.input.forceActiveFocus(); } }
-        MenuItem { objectName: "idForget"; text: I18n.t("Remove from the list"); onTriggered: view.home.idForget(rowMenu.of.id) }
+        MenuItem { objectName: "idForget"; text: I18n.t("Remove from the list"); onTriggered: { forgetDialog.of = rowMenu.of.id; forgetDialog.open(); } }
+    }
+
+    DialogFrame {
+        id: forgetDialog
+        objectName: "idForgetDialog"
+        property string of: ""
+        width: Math.min(420, view.width - 32)
+        onOpened: forgetNo.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { Layout.fillWidth: true; text: I18n.t("Remove %1 from the list?").arg(view.nameOf(forgetDialog.of)); textFormat: Text.PlainText; color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+            Text { Layout.fillWidth: true; text: I18n.t("Its name and the password kept here go too. You can connect again with its ID and password."); color: Theme.text; font.pixelSize: 14; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SecondaryButton { id: forgetNo; text: I18n.t("Cancel"); onClicked: forgetDialog.close() }
+                PrimaryButton { objectName: "idForgetYes"; text: I18n.t("Remove"); onClicked: { view.home.idForget(forgetDialog.of); forgetDialog.close(); } }
+            }
+        }
     }
 
     DialogFrame {

@@ -271,6 +271,7 @@ impl approval_channel::Answerer for HelperQuestions {
             id_access: true,
             cover: true,
             host_id: HOST_ID.lock().unwrap().clone(),
+            known: true,
         }
     }
     fn cover_attach(&self, sink: Box<dyn Fn(approval_channel::Cover) + Send + Sync>, hidden: bool) -> u64 {
@@ -296,6 +297,9 @@ impl approval_channel::Answerer for HelperQuestions {
     }
     fn disconnect(&self, id: &str) {
         crate::viewers::disconnect(id)
+    }
+    fn known(&self, id: &str) {
+        crate::viewers::known(id)
     }
     fn id_state(&self, password: bool) -> Option<approval_channel::IdState> {
         crate::id_access::helper_state(crate::pairing::config_path(), password)

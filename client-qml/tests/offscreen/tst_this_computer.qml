@@ -25,6 +25,23 @@ Item {
         property var page: null
         property var links: []
 
+        function test_files_by_id_and_all_control_off() {
+            verify(!findChild(page, "hereFiles").visible, "an agent without");
+            home.putHere({ files: true });
+            tryVerify(function () { return part("hereFiles").visible && part("hereFiles").checked; });
+            wait(50);
+            mouseClick(part("hereFiles"));
+            compare(home.calls.pop(), ["machineId", "files-off", ""]);
+            verify(!part("hereAllOff").visible);
+            home.putHere({ allOff: true, enabled: false });
+            tryVerify(function () { return part("hereAllOff").visible; });
+            verify(!part("hereShare").enabled);
+            wait(50);
+            shot("all-off");
+            mouseClick(part("hereAllOn"));
+            compare(home.calls.pop(), ["machineId", "remote-on", ""]);
+        }
+
         // macOS: what it does not allow yet is on top, each with its button;
         // gone once both are given, never there on the other systems.
         function test_whatMacosDoesNotAllowYet() {

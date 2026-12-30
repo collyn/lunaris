@@ -362,6 +362,7 @@ async fn serve(channel: Arc<dyn DataChannel>, mut rx: mpsc::Receiver<RTCDataChan
     info!("File session with {}", client);
 
     while let Some(msg) = rx.recv().await {
+        crate::id_access::note_files(&client);
         if !msg.is_string {
             // A chunk of the file being uploaded.
             let Some(up) = upload.as_mut() else { continue };

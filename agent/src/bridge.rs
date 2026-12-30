@@ -426,6 +426,20 @@ async fn main_display_id() -> Option<String> {
     displays.iter().find(|d| d.is_primary).or(displays.first()).map(|d| d.id.clone())
 }
 
+/// The largest even size within `asked` with the shape of `screen`: a screen
+/// that is not as wide as the size asked for (16:10 in 1920x1080) was drawn
+/// squeezed.
+fn in_shape(asked: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
+    let (aw, ah, sw, sh) = (asked.0 as u64, asked.1 as u64, screen.0 as u64, screen.1 as u64);
+    let (wide, tall) = (aw * sh, ah * sw);
+    // Nearly the same (1366x768): as asked.
+    if sw == 0 || sh == 0 || wide.abs_diff(tall) * 100 <= wide.max(tall) {
+        return asked;
+    }
+    let even = |v: u64| (v.clamp(64, 8192) as u32) & !1;
+    if wide > tall { (even((ah * sw + sh / 2) / sh), asked.1) } else { (asked.0, even((aw * sh + sw / 2) / sw)) }
+}
+
 /// The pixel size of display `id` (else the primary one), even, for a viewer
 /// that asks for this computer's own size.
 async fn native_display_size(id: Option<&str>) -> Option<(u32, u32)> {
@@ -550,13 +564,17 @@ pub async fn setup_bridge_session(
 
     // No size asked (the viewer's "Native"): the size of the display shown,
     // else 1080p as before.
-    let native = if width.is_none() || height.is_none() {
+    let of_a_screen = source.is_none() && !display_id.as_deref().is_some_and(|d| d.starts_with("window:"));
+    let native = if width.is_none() || height.is_none() || of_a_screen {
         native_display_size(display_id.as_deref()).await
     } else {
         None
     };
     let mut resolution_width = width.or(native.map(|n| n.0)).unwrap_or(1920);
     let mut resolution_height = height.or(native.map(|n| n.1)).unwrap_or(1080);
+    if let Some(screen) = native.filter(|_| of_a_screen) {
+        (resolution_width, resolution_height) = in_shape((resolution_width, resolution_height), screen);
+    }
     let mut stream_fps = fps.unwrap_or(60);
     let mut stream_bitrate = bitrate.unwrap_or(8000);
     let mut yuv444 = yuv444;
@@ -2957,6 +2975,7 @@ fn handle_inbound_packet(
             }
         }
         InboundPacket::MouseButton { action, button } => {
+            crate::viewers::note_press();
             let is_press = match action {
                 MouseButtonAction::Press => true,
                 MouseButtonAction::Release => false,
@@ -3321,6 +3340,17 @@ mod host_cursor_message_tests {
         assert_eq!(message["seq"], 42);
         assert_eq!(message["x"], 10);
         assert!(message.get("window_drag_watched").is_none(), "not said where not watched");
+    }
+
+    #[test]
+    fn the_stream_has_the_shape_of_the_screen() {
+        use super::in_shape;
+        assert_eq!(in_shape((1920, 1080), (1280, 800)), (1728, 1080));
+        assert_eq!(in_shape((1920, 1080), (3440, 1440)), (1920, 804));
+        assert_eq!(in_shape((1920, 1080), (1080, 1920)), (608, 1080));
+        assert_eq!(in_shape((1920, 1080), (2560, 1440)), (1920, 1080));
+        assert_eq!(in_shape((1920, 1080), (1366, 768)), (1920, 1080));
+        assert_eq!(in_shape((1920, 1080), (0, 0)), (1920, 1080));
     }
 
     #[test]

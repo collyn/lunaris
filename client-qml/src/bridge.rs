@@ -1049,7 +1049,12 @@ pub mod qobject {
         #[qinvokable]
         fn current_host_id(self: &StreamBridge) -> QString;
 
-        /// The computer was reached by its ID: no chat and no files.
+        /// What a session by ID may do besides showing the computer, once
+        /// that computer said it: 1 files, 2 chat, 3 both.
+        #[qinvokable]
+        fn session_offers(self: &StreamBridge) -> i32;
+
+        /// The computer was reached by its ID.
         #[qinvokable]
         fn session_by_id(self: &StreamBridge) -> bool;
 
@@ -1632,6 +1637,11 @@ impl qobject::StreamBridge {
         self.as_mut().start_stream();
     }
 
+    pub fn session_offers(&self) -> i32 {
+        let _session = enter(self.rust().session);
+        crate::id_app::offers()
+    }
+
     pub fn session_by_id(&self) -> bool {
         let _session = enter(self.rust().session);
         ACTIVE_CONFIG.lock().unwrap().as_ref().or_else(|| APP_ARGS.get()).is_some_and(crate::id_app::is_session)
@@ -2202,8 +2212,7 @@ impl qobject::StreamBridge {
         match args {
             // The files of what is being shown: the computer's own, or the
             // source's (a computer the app added for itself is one).
-            // One reached by ID has no file connection yet.
-            Some(a) if !a.server_url.is_empty() && !crate::id_app::is_session(&a) => {
+            Some(a) if !a.server_url.is_empty() => {
                 crate::files::open(a.server_url, a.token, a.host_id, a.host_name, a.source_id);
                 true
             }
@@ -4654,6 +4663,8 @@ async fn run_webrtc_client_task(
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
     // The chat of this computer goes out on this connection, until it ends.
     let _chat = crate::chat::attach(host_id.clone(), outbox_tx.clone());
+    let by_id = server_url == crate::id_app::SERVER;
+    let _id_session = by_id.then(|| crate::id_app::attach(outbox_tx.clone()));
 
     let mut peer_connection: Option<Arc<dyn PeerConnection>> = None;
     let mut pending_remote_ice: Vec<RTCIceCandidateInit> = Vec::new();
@@ -4979,6 +4990,8 @@ async fn run_webrtc_client_task(
         }))?;
     }
 
+    // The person knows why it is over, or will be told by what is set.
+    let mut told = false;
     // Read incoming WS messages
     while let Some(msg_res) = ws_read.next().await {
         let ws_msg = match msg_res {
@@ -4999,7 +5012,10 @@ async fn run_webrtc_client_task(
             };
 
             match server_msg {
+                // The file session's, beside this one (id_app.rs).
+                ServerToClientMessage::Signaling(sig) if by_id && crate::id_app::for_files(&sig) => {}
                 ServerToClientMessage::Signaling(sig) => match sig {
+                    SignalingMessage::SessionFeatures { files, chat, .. } => crate::id_app::set_offers(files, chat),
                     SignalingMessage::CapabilitiesResponse {
                         displays,
                         encoders,
@@ -5287,6 +5303,9 @@ async fn run_webrtc_client_task(
                     }
                     SignalingMessage::EndSession { .. } => {
                         println!("Stream session ended by remote host.");
+                        // The picture would stand still without a word.
+                        *PENDING_SOURCE_STATUS.lock().unwrap() = Some(("ended".into(), String::new()));
+                        told = true;
                         break;
                     }
                     SignalingMessage::SourceStatus { status, reason, .. } => {
@@ -5297,6 +5316,7 @@ async fn run_webrtc_client_task(
                         // three; `poll_stats` does the rest.
                         println!("Source status from the host: {}", status);
                         *PENDING_SOURCE_STATUS.lock().unwrap() = Some((status, reason.unwrap_or_default()));
+                        told = true;
                         break;
                     }
                     SignalingMessage::AccessRequest { status, .. } => {
@@ -5326,6 +5346,9 @@ async fn run_webrtc_client_task(
     connection_let_go();
     if let Some(pc) = peer_connection {
         let _ = pc.close().await;
+    }
+    if !told {
+        anyhow::bail!("The connection to the other computer was lost.");
     }
     Ok(())
 }

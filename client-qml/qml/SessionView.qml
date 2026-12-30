@@ -45,6 +45,7 @@ FocusScope {
     function begin() {
         view.appWindow = bridge.appWindowMode();
         view.byId = bridge.sessionById();
+        view.offers = 0;
         view.isStreamMode = true;
         // Opened for a game gone full screen (openFullRemote).
         if (!view.appWindow && bridge.startsFullScreen()) win.visibility = Window.FullScreen;
@@ -606,9 +607,14 @@ FocusScope {
         view.leaveStream("");
     }
 
-    // The stream shown was opened by an ID: no chat, no files.
+    // The stream shown was opened by an ID: chat and files are there when
+    // that computer says so (bridge `sessionOffers`: 1 files, 2 chat).
     property bool byId: false
-    readonly property bool filesAllowed: ViewPrefs.fileTransfer && !byId
+    property int offers: 0
+    readonly property bool filesOffered: !byId || (offers & 1) !== 0
+    readonly property bool chatOffered: !byId || (offers & 2) !== 0
+    readonly property bool filesAllowed: ViewPrefs.fileTransfer && filesOffered
+    onFilesOfferedChanged: if (!filesOffered && fileManager.visible) fileManager.close()
     function applySystemKeys() {
         if (systemKeysGrabbed === systemKeysWanted) return;
         systemKeysGrabbed = systemKeysWanted;
@@ -877,6 +883,7 @@ FocusScope {
         repeat: true
         onTriggered: {
             bridge.pollStats();
+            if (view.byId) view.offers = bridge.sessionOffers();
         }
     }
 
@@ -1561,7 +1568,8 @@ FocusScope {
         vsyncOffered: view.vsyncSwitchable
         vsyncOn: ViewPrefs.vsync
         chatOpen: chatPanel.opened
-        screenOnly: view.byId
+        chatOffered: view.chatOffered
+        filesOffered: view.filesOffered
         chatUnread: chatPanel.unread
         sessions: view.viewerSessions
         sessionsCanEnd: view.viewerSessionsCanEnd
@@ -1622,13 +1630,17 @@ FocusScope {
     // Files dropped on the stream go to the remote computer.
     DropArea {
         anchors.fill: parent
-        enabled: view.isStreamMode && !fileManager.visible && !view.byId
+        enabled: view.isStreamMode && !fileManager.visible
         keys: ["text/uri-list"]
-        onEntered: (drag) => { dropHint.visible = ViewPrefs.fileTransfer; }
+        onEntered: (drag) => { dropHint.visible = view.filesAllowed; }
         onExited: dropHint.visible = false
         onDropped: (drop) => {
             dropHint.visible = false;
             if (!drop.hasUrls) return;
+            if (!view.filesOffered) {
+                view.showToast(I18n.t("That computer does not take files from someone who connects by its ID."));
+                return;
+            }
             if (!ViewPrefs.fileTransfer) {
                 shareToast.text = I18n.t("File transfer is turned off in the session settings");
                 shareToast.opacity = 1;

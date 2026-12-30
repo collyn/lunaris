@@ -88,6 +88,7 @@ char *lunaris_helper_viewers();
 char *lunaris_helper_people();
 bool lunaris_helper_id_session();
 void lunaris_helper_disconnect(const char *id);
+bool lunaris_helper_known(const char *id);
 void lunaris_helper_id_ask(bool password);
 char *lunaris_helper_id_here();
 void lunaris_helper_disconnect_all();
@@ -182,13 +183,11 @@ void create_chat_window() {
     // A new line brings the window up without taking the keyboard from
     // what the person here is doing.
     g_chat->setAttribute(Qt::WA_ShowWithoutActivating);
-#ifdef Q_OS_MACOS
-    // The menu bar helper is never the active app, and macOS puts the window
-    // of an inactive app behind the active one's: a chat that comes in would
+    // The helper is never the active program, and the system puts the window
+    // of one that is not behind the active one's: a chat that comes in would
     // open unseen. It floats above the others instead (still not taking the
     // keyboard).
     g_chat->setWindowFlag(Qt::WindowStaysOnTopHint, true);
-#endif
 
     g_chat_lines = new QListWidget(g_chat);
     g_chat_lines->setWordWrap(true);
@@ -232,9 +231,7 @@ void show_chat_window(bool activate) {
     create_chat_window();
     if (!g_chat->isVisible())
         g_chat->show();
-#ifdef Q_OS_MACOS
     g_chat->raise();
-#endif
     if (activate) {
         g_chat->raise();
         g_chat->activateWindow();
@@ -290,9 +287,15 @@ void chat_poll() {
             if (!path.isEmpty() && is_local_path(path))
                 body += QLatin1Char('\n') + text("Double-click to open its folder", "Nhấp đúp để mở thư mục chứa file");
         }
+        // Nobody was there to get it (the agent says so): kept in sight.
+        const bool not_sent = line.value(QStringLiteral("not_sent")).toBool();
+        if (not_sent)
+            body += QLatin1Char('\n') + text("Not sent: nobody is connected", "Chưa gửi được: không có ai đang kết nối");
         auto *item = new QListWidgetItem(who + QStringLiteral("  ") + time + QLatin1Char('\n') + body, g_chat_lines);
         item->setData(Qt::UserRole, path);
         item->setTextAlignment(mine ? Qt::AlignRight : Qt::AlignLeft);
+        if (not_sent)
+            item->setForeground(QColor(0xdc, 0x26, 0x26));
         if (!mine) {
             from_others = true;
             last_from = who;
@@ -486,9 +489,9 @@ public:
         auto *warn = new QVBoxLayout(warn_);
         warn->setContentsMargins(16, 14, 16, 6);
         warn->setSpacing(6);
-        auto *ask = new QLabel(text("Do you know this person?", "Bạn có quen người này không?"), warn_);
-        ask->setObjectName(QStringLiteral("ask"));
-        warn->addWidget(ask);
+        ask_ = new QLabel(warn_);
+        ask_->setObjectName(QStringLiteral("ask"));
+        warn->addWidget(ask_);
         auto *why = new QLabel(text("They are here for the first time. A bank, the police or a phone company never asks to control your computer.",
                                     "Họ kết nối vào máy này lần đầu. Ngân hàng, công an hay nhà mạng không bao giờ yêu cầu điều khiển máy của bạn."),
                                warn_);
@@ -513,7 +516,20 @@ public:
         warn->addLayout(answers);
         warn_->hide();
         column->addWidget(warn_);
-        QObject::connect(known, &QPushButton::clicked, this, [this] { set_warned(false); });
+        QObject::connect(known, &QPushButton::clicked, this, [this] {
+            // The agent knows whose click it was: the one warned about sees
+            // this button too. It says when the warning goes (`set_person`).
+            if (!lunaris_helper_known(id_.toUtf8().constData())) {
+                set_warned(false);
+                return;
+            }
+            const QString asked = id_;
+            QTimer::singleShot(1200, this, [this, asked] {
+                if (id_ == asked && !warn_->isHidden())
+                    ask_->setText(text("Only someone sitting at this computer can answer. Click again there.",
+                                       "Chỉ người ngồi tại máy này mới trả lời được. Hãy bấm lại ngay trên máy này."));
+            });
+        });
         QObject::connect(block, &QPushButton::clicked, this, [this] {
             // Out at once; the list is the agent's own command (on Windows
             // an administrator's question), on a thread of its own.
@@ -585,7 +601,10 @@ public:
             id_ = id;
             viewer_ = viewer;
             end_->setEnabled(true);
+            ask_->setText(text("Do you know this person?", "Bạn có quen người này không?"));
             set_warned(first && !viewer.isEmpty());
+        } else if (!first && !warn_->isHidden()) {
+            set_warned(false);
         }
         name_ = name;
         since_ = since;
@@ -698,6 +717,7 @@ private:
     static constexpr double kFaint = 0.45;
     QWidget *card_ = nullptr;
     QWidget *warn_ = nullptr;
+    QLabel *ask_ = nullptr;
     QWidget *line_ = nullptr;
     QHBoxLayout *row_ = nullptr;
     QLabel *title_ = nullptr;

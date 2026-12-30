@@ -9,11 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use approval_channel::{ChatEntry, ChatEntryFile, ChatSend};
-use common::{AgentMessage, ChatFile, SignalingMessage};
+use common::{AgentMessage, ChatFile, ServerToClientMessage, SignalingMessage};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
 type Sink = Arc<dyn Fn(ChatEntry) + Send + Sync>;
+
+/// The viewers that came by this computer's ID (id_access.rs): no server
+/// passes their lines on, the agent does. Session id, the way to it.
+static BY_ID: Mutex<Vec<(String, UnboundedSender<ServerToClientMessage>)>> = Mutex::new(Vec::new());
 
 /// Lines kept for a helper that starts later.
 const RECENT: usize = 50;
@@ -66,6 +70,7 @@ pub fn entry_of(sig: &SignalingMessage) -> Option<ChatEntry> {
         from: from.clone().unwrap_or_default(),
         from_host: *from_host,
         sent_at: sent_at.unwrap_or(0),
+        not_sent: false,
     })
 }
 
@@ -78,6 +83,10 @@ pub fn received(entry: ChatEntry) {
         }
         recent.push_back(entry.clone());
     }
+    show(entry);
+}
+
+fn show(entry: ChatEntry) {
     // Not under the lock while the callback runs.
     let sink = lock(&SINK).as_ref().map(|(_, s)| s.clone());
     if let Some(sink) = sink {
@@ -127,18 +136,66 @@ pub fn message_of(send: &ChatSend) -> Option<SignalingMessage> {
     })
 }
 
-/// The person here wrote in the chat (it comes back from the server, like
-/// everyone's lines, and is shown then).
+pub(crate) fn viewer_joined(session: &str, to: UnboundedSender<ServerToClientMessage>) {
+    lock(&BY_ID).push((session.to_string(), to));
+}
+
+pub(crate) fn viewer_left(session: &str) {
+    lock(&BY_ID).retain(|v| v.0 != session);
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn to_viewers_by_id(line: &SignalingMessage) -> bool {
+    lock(&BY_ID).iter().filter(|(_, to)| to.send(ServerToClientMessage::Signaling(line.clone())).is_ok()).count() > 0
+}
+
+/// A viewer that came by the ID wrote: shown here, and passed on to those
+/// that came by it, the writer too. `name`: who it is (never what it says
+/// itself in the line).
+pub(crate) fn from_viewer(session: &str, name: &str, id: &str, text: &str, file: Option<&ChatFile>) {
+    let Some((text, file)) = common::chat_clean(id, text, file) else { return };
+    let line = SignalingMessage::ChatMessage {
+        host_id: String::new(),
+        id: id.to_string(),
+        text,
+        file,
+        from: Some(common::chat_name(name)),
+        from_host: false,
+        sender: Some(session.to_string()),
+        sent_at: Some(now_ms()),
+    };
+    to_viewers_by_id(&line);
+    if let Some(entry) = entry_of(&line) {
+        received(entry);
+    }
+}
+
+/// The person here wrote in the chat. Through a server it comes back like
+/// everyone's lines, and is shown then; to those who came by the ID it goes
+/// from here. With nobody to get it, it is shown as not sent.
 pub fn send(send: ChatSend) {
     let Some(message) = message_of(&send) else {
         debug!("Chat: nothing to send (empty, over a limit, or not a file)");
         return;
     };
-    match lock(&SERVER).as_ref() {
-        Some(server) => {
-            let _ = server.send(AgentMessage::Signaling(message));
+    let mut line = message.clone();
+    if let SignalingMessage::ChatMessage { sent_at, from, .. } = &mut line {
+        *sent_at = Some(now_ms());
+        if from.is_none() {
+            *from = hostname::get().ok().map(|h| common::chat_name(&h.to_string_lossy())).filter(|n| !n.is_empty());
         }
-        None => warn!("Chat: not connected to the server; the line was not sent"),
+    }
+    let by_id = to_viewers_by_id(&line);
+    let server = lock(&SERVER).as_ref().is_some_and(|server| server.send(AgentMessage::Signaling(message)).is_ok());
+    let Some(entry) = entry_of(&line).filter(|_| !server) else { return };
+    if by_id {
+        received(entry);
+    } else {
+        warn!("Chat: nobody is connected; the line was not sent");
+        show(ChatEntry { not_sent: true, ..entry });
     }
 }
 
@@ -206,7 +263,32 @@ mod tests {
         assert!(!id.is_empty() && id.len() <= common::CHAT_MAX_ID);
         assert_eq!(file, Some(ChatFile { name: "note.txt".into(), size: 5, path: Some(path.to_string_lossy().into()) }));
         set_server(None);
+        // Nobody is there: said so, and not shown to a helper that starts later.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let token = attach(Box::new(move |e: ChatEntry| s.lock().unwrap().push((e.text, e.not_sent))));
         send(ChatSend { text: "lost".into(), file_path: None });
+        assert_eq!(seen.lock().unwrap().pop(), Some(("lost".to_string(), true)));
+        assert!(lock(&RECENT_LINES).is_empty());
+
+        // One that came by the ID, without any server: both ways.
+        let (viewer, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        viewer_joined("id-1", viewer);
+        let mut heard = move || match hears.try_recv() {
+            Ok(ServerToClientMessage::Signaling(SignalingMessage::ChatMessage { text, from, from_host, .. })) => Some((text, from.unwrap_or_default(), from_host)),
+            _ => None,
+        };
+        send(ChatSend { text: "hello child".into(), file_path: None });
+        assert!(heard().is_some_and(|(text, from, host)| text == "hello child" && !from.is_empty() && host));
+        assert_eq!(seen.lock().unwrap().pop(), Some(("hello child".to_string(), false)));
+        from_viewer("id-1", "Lan (ID 1)", "q1", "hello mum", None);
+        assert_eq!(heard(), Some(("hello mum".into(), "Lan (ID 1)".into(), false)));
+        assert_eq!(seen.lock().unwrap().pop(), Some(("hello mum".to_string(), false)));
+        from_viewer("id-1", "Lan", "q2", "   ", None);
+        assert_eq!(heard(), None);
+        viewer_left("id-1");
+        detach(token);
+        lock(&RECENT_LINES).clear();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

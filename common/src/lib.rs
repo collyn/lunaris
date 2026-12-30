@@ -1111,6 +1111,18 @@ pub enum SignalingMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Agent -> client, when a session by ID starts (agent/src/id_access.rs):
+    /// what it may do beside the stream. `files`: a file session on this same
+    /// connection (`RequestFileSession`; everything about it is addressed to
+    /// [`FILES_TARGET`]). `chat`: chat lines. Agents from before it have
+    /// neither for such a session.
+    SessionFeatures {
+        target_id: String,
+        #[serde(default)]
+        files: bool,
+        #[serde(default)]
+        chat: bool,
+    },
     /// A line of the chat of a computer's sessions: the people watching it
     /// and the person at it write to each other, and name the files they
     /// sent (the files themselves go over a file-transfer connection,
@@ -1147,6 +1159,10 @@ pub enum SignalingMessage {
         message: String,
     },
 }
+
+/// The `target_id` of what belongs to the file session of a connection that
+/// carries a stream too (a session by ID).
+pub const FILES_TARGET: &str = "files";
 
 /// A file named in a chat line (`SignalingMessage::ChatMessage`): it is on
 /// the computer at `path` (sent there, or offered from there), and whoever

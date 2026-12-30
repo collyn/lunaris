@@ -9,6 +9,7 @@
 //!               "password": "k7m4 …", "chosen": bool, "guests": bool,
 //!               "accounts": number, "anyAccount": bool,
 //!               "accountList": [""], "clipboard": bool,
+//!               "files": bool|null (an agent without), "allOff": bool,
 //!               "blocked": [ { "id": "", "shown": "" } ] },
 //!     "recent": [ { "id": "730158492616", "shown": "730 158 492 616",
 //!                   "name": "", "lastUsed": seconds, "remembered": bool } ],
@@ -28,6 +29,9 @@ use approval_channel::IdState;
 use id_handshake::{hex, id};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use common::{ClientMessage, ServerToClientMessage, SignalingMessage};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 
 use crate::bridge::AppArgs;
 
@@ -49,6 +53,106 @@ pub const MSG_NOT_STARTED: &str = "Sharing was turned on, but the part of Lunari
 
 pub fn is_session(args: &AppArgs) -> bool {
     args.server_url == SERVER
+}
+
+// ---------------------------------------------- the files of a session by ID
+
+/// The way of the session shown, while it runs: its file session goes over
+/// it (`common::FILES_TARGET`), there is no server to open another at.
+#[derive(Default)]
+struct Shown {
+    out: Option<UnboundedSender<ClientMessage>>,
+    /// To the file session (files.rs), while there is one.
+    files: Option<UnboundedSender<Result<WsMessage, WsError>>>,
+    serial: u64,
+    /// What the computer said the session may do.
+    offers: (bool, bool),
+}
+
+static SHOWN: crate::per_session::PerSession<Mutex<Shown>> = crate::per_session::PerSession::new(|| Mutex::new(Shown::default()));
+
+fn shown() -> std::sync::MutexGuard<'static, Shown> {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The session's end takes its file session with it.
+pub struct Attached;
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        *shown() = Shown::default();
+    }
+}
+
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Changes with each session by ID: the file session is of one of them.
+pub fn serial() -> u64 {
+    shown().serial
+}
+
+pub fn attach(out: UnboundedSender<ClientMessage>) -> Attached {
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    *shown() = Shown { out: Some(out), serial, ..Default::default() };
+    Attached
+}
+
+pub fn set_offers(files: bool, chat: bool) {
+    shown().offers = (files, chat);
+}
+
+/// What the session by ID may do: 1 files, 2 chat (3 both).
+pub fn offers() -> i32 {
+    let (files, chat) = shown().offers;
+    i32::from(files) | i32::from(chat) << 1
+}
+
+/// Whether `sig` is the file session's, which is given it. An error that
+/// names nobody is given to both.
+pub fn for_files(sig: &SignalingMessage) -> bool {
+    use SignalingMessage::*;
+    let of_files = match sig {
+        Sdp { target_id, .. } | IceCandidate { target_id, .. } | EndSession { target_id } | AccessRequest { target_id, .. } => target_id == common::FILES_TARGET,
+        Error { .. } => false,
+        _ => return false,
+    };
+    if of_files || matches!(sig, Error { .. }) {
+        if let (Some(files), Ok(text)) = (shown().files.as_ref(), serde_json::to_string(&ServerToClientMessage::Signaling(sig.clone()))) {
+            let _ = files.send(Ok(WsMessage::Text(text.into())));
+        }
+    }
+    of_files
+}
+
+/// The file session's own WebSocket, as far as files.rs can tell.
+pub fn files_socket() -> Result<(crate::server_cert::WsTx, crate::server_cert::WsRx), String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut shown = shown();
+    let out = shown.out.clone().ok_or("The connection to the other computer was lost.")?;
+    if !shown.offers.0 {
+        return Err("That computer does not take files from someone who connects by its ID.".into());
+    }
+    shown.files = Some(tx);
+    let sink = futures_util::sink::unfold(out, |out, message: WsMessage| async move {
+        if let WsMessage::Text(text) = &message {
+            if let Ok(message) = serde_json::from_str::<ClientMessage>(text) {
+                out.send(message).map_err(|_| WsError::ConnectionClosed)?;
+            }
+        }
+        Ok(out)
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|m| (m, rx)) });
+    Ok((Box::pin(sink), Box::pin(stream)))
+}
+
+/// The file session was closed here: the computer is told, the stream goes on.
+pub fn files_closed() {
+    let mut shown = shown();
+    if shown.files.take().is_some() {
+        if let Some(out) = &shown.out {
+            let _ = out.send(ClientMessage::Signaling(SignalingMessage::EndSession { target_id: common::FILES_TARGET.into() }));
+        }
+    }
 }
 
 /// What the person reads for a computer that was not reached.
@@ -145,6 +249,8 @@ impl State {
                 "accountList": here.accounts,
                 "blocked": here.blocked.iter().map(|b| json!({ "id": b, "shown": id::display(b) })).collect::<Vec<_>>(),
                 "clipboard": here.clipboard,
+                "files": here.files,
+                "allOff": here.all_off,
             },
             "recent": recent.iter().map(|c| json!({
                 "id": c.id,
@@ -323,8 +429,11 @@ pub fn share(on: bool) {
     }
     // Someone who chose the accounts that may connect keeps that choice.
     let only_accounts = with(|s| s.here.as_ref().is_some_and(|h| !h.guests && (h.any_account || !h.accounts.is_empty())));
-    let command = if only_accounts { vec!["id", "on", "--start"] } else { vec!["id", "on", "--guests", "--start"] };
-    change_here(vec![command], |s| s.enabled, MSG_NOT_STARTED);
+    let mut commands = vec![if only_accounts { vec!["id", "on", "--start"] } else { vec!["id", "on", "--guests", "--start"] }];
+    if with(|s| s.here.as_ref().is_some_and(|h| h.all_off)) {
+        commands.insert(0, vec!["set", "remote-control", "on"]);
+    }
+    change_here(commands, |s| s.enabled, MSG_NOT_STARTED);
 }
 
 /// Anyone with the ID and the password, not only accounts.

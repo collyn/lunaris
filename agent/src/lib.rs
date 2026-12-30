@@ -2388,6 +2388,10 @@ pub(crate) fn clamp_bitrate_kbps(kbps: u32) -> u32 {
     kbps.clamp(500, 500_000)
 }
 
+/// Why a session is refused while `remote_control_off` (the clients
+/// translate it).
+const REMOTE_CONTROL_OFF: &str = "Remote control is turned off at that computer. Someone there has to turn it on in Lunaris";
+
 /// Ends client `client`'s stream session, if it has one.
 async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<BridgeSession>>, client: &str) -> bool {
     let Some(session) = sessions.remove(client) else { return false };
@@ -2426,9 +2430,29 @@ async fn run_session_logic(
         std::collections::HashMap::new();
     // Sessions the person here disconnects (the helper's window, viewers.rs).
     let mut disconnections = crate::viewers::disconnections();
+    // The person here may turn all remote control off (`remote_control_off`;
+    // not the bridge-only agent, which shows other computers only).
+    let mut off_look = tokio::time::interval(std::time::Duration::from_secs(2));
+    off_look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         let sig = tokio::select! {
+            _ = off_look.tick(), if !(sessions.is_empty() && file_sessions.is_empty()) && !bridge_agent::is_bridge_only() => {
+                if crate::pairing::remote_control_off() {
+                    let mut clients: std::collections::HashSet<String> = sessions.keys().cloned().collect();
+                    clients.extend(file_sessions.keys().cloned());
+                    clients.retain(|c| source_client.as_ref() != Some(c));
+                    for client in clients {
+                        info!("Remote control was turned off at this computer: the session of {} ends", client);
+                        close_stream(&mut sessions, &client).await;
+                        if let Some(pc) = file_sessions.remove(&client) {
+                            let _ = pc.close().await;
+                        }
+                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: client }));
+                    }
+                }
+                continue;
+            }
             sig = inbound.recv() => match sig {
                 Some(sig) => sig,
                 None => break,
@@ -2451,6 +2475,28 @@ async fn run_session_logic(
         };
         // Answers, candidates and ends of file sessions go to them.
         let sig = match sig {
+            // (Another computer shown through this one is not this one.)
+            SignalingMessage::IncomingSession { client_id, source_id, .. }
+                if source_id.as_deref().unwrap_or_default().is_empty() && !bridge_agent::is_bridge_only() && crate::pairing::remote_control_off() =>
+            {
+                info!("Session asked by {}: refused, remote control is off at this computer", client_id);
+                let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+                    target_id: client_id,
+                    status: "failed".into(),
+                    reason: Some(REMOTE_CONTROL_OFF.into()),
+                }));
+                continue;
+            }
+            SignalingMessage::IncomingFileSession { client_id, source_id, .. }
+                if source_id.as_deref().unwrap_or_default().is_empty() && !bridge_agent::is_bridge_only() && crate::pairing::remote_control_off() =>
+            {
+                info!("Files asked by {}: refused, remote control is off at this computer", client_id);
+                let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::AccessRequest {
+                    target_id: client_id,
+                    status: "denied".into(),
+                }));
+                continue;
+            }
             SignalingMessage::IncomingFileSession { client_id, ref source_id, .. }
                 if bridge_agent::is_bridge_only() && source_id.as_deref().unwrap_or("").is_empty() =>
             {

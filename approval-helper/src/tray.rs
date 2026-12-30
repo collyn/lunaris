@@ -191,6 +191,16 @@ pub unsafe extern "C" fn lunaris_helper_string_free(s: *mut std::os::raw::c_char
     }
 }
 
+/// The person here knows the one of connection `id`; false: this agent is
+/// not told, the warning goes by itself.
+///
+/// # Safety
+/// `id` must be null or a zero-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn lunaris_helper_known(id: *const std::os::raw::c_char) -> bool {
+    !id.is_null() && crate::pending::known(&std::ffi::CStr::from_ptr(id).to_string_lossy())
+}
+
 /// The person here wrote `text` in the chat, or offers the file at
 /// `file_path` (either may be null or empty).
 ///

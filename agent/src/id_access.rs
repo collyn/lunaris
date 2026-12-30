@@ -46,7 +46,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{debug, error, info, warn};
 
-use crate::hub::{from_direct_client, Hub};
+use crate::hub::{from_direct_client, target_of, with_target, Hub};
 use crate::pairing::AgentConfig;
 
 /// Lunadesk's hub, when the config names none.
@@ -498,6 +498,22 @@ fn last_input() -> &'static Mutex<HashMap<String, Instant>> {
     LAST.get_or_init(Default::default)
 }
 
+/// The client id of the file session of ID session `conn_id`, which shares
+/// its connection.
+fn files_client(conn_id: &str) -> String {
+    format!("{conn_id}{FILES_SUFFIX}")
+}
+
+const FILES_SUFFIX: &str = "-files";
+
+/// Files move for `client` (a file session's id): an ID session that sends
+/// or gets them is not idle.
+pub(crate) fn note_files(client: &str) {
+    if let Some(conn_id) = client.strip_suffix(FILES_SUFFIX) {
+        note_input(conn_id);
+    }
+}
+
 fn note_input(conn_id: &str) {
     if let Some(at) = last_input().lock().unwrap().get_mut(conn_id) {
         *at = Instant::now();
@@ -534,10 +550,22 @@ pub(crate) fn filter_input(conn_id: String, to: mpsc::UnboundedSender<InputItem>
 
 /// A viewer's message as the session logic takes it, or None when ID access
 /// does not allow it: only a stream of this computer's screen (no app,
-/// source, window or microphone) and what sets it up.
-pub(crate) fn from_viewer(sig: SignalingMessage, conn_id: &str, ice: &[String], requester: &str) -> Option<SignalingMessage> {
+/// source, window or microphone) and what sets it up; with `files`, a file
+/// session of this computer's own files too (addressed to
+/// `common::FILES_TARGET`). Chat lines are taken before this.
+pub(crate) fn from_viewer(sig: SignalingMessage, conn_id: &str, ice: &[String], requester: &str, files: bool) -> Option<SignalingMessage> {
     use SignalingMessage::*;
+    let of_files = crate::hub::target_of(&sig) == Some(common::FILES_TARGET);
     match sig {
+        RequestFileSession { source_id, .. } if files && source_id.as_deref().unwrap_or_default().is_empty() => Some(IncomingFileSession {
+            client_id: files_client(conn_id),
+            ice_servers: stun_servers(ice),
+            requester: Some(requester.to_string()),
+            source_id: None,
+        }),
+        sig @ (Sdp { .. } | IceCandidate { .. } | EndSession { .. }) if of_files => {
+            files.then(|| from_direct_client(sig, &files_client(conn_id))).flatten()
+        }
         RequestSession { ref app_id, ref source_id, ref display_id, .. }
             if app_id.unwrap_or(0) != 0
                 || source_id.as_deref().is_some_and(|s| !s.is_empty())
@@ -607,6 +635,8 @@ pub(crate) fn to_viewer(sig: SignalingMessage) -> Option<SignalingMessage> {
         | EncoderStatus { .. }
         | AccessRequest { .. }
         | SourceStatus { .. }
+        | SessionFeatures { .. }
+        | ChatMessage { .. }
         | Error { .. }) => Some(sig),
         _ => None,
     }
@@ -708,6 +738,11 @@ pub(crate) fn clipboard_allowed() -> bool {
     path.is_some_and(clipboard_in)
 }
 
+/// Whether an ID session may move files now: as the config file says now.
+fn files_allowed(path: &str) -> bool {
+    load(path).is_some_and(|c| c.id_access_files && c.allow_file_transfer)
+}
+
 fn clipboard_in(path: &str) -> bool {
     load(path).is_some_and(|c| c.id_access_clipboard)
 }
@@ -721,7 +756,7 @@ async fn run_with(path: &'static str, hub: Arc<Hub>, inbound_tx: mpsc::Unbounded
     loop {
         // Off: looked at again every few seconds, so `lunaris-agent id on`
         // (or the tray's switch) starts it without a restart.
-        let Some(config) = load(path).filter(|c| c.id_access_enabled) else {
+        let Some(config) = load(path).filter(|c| c.by_id()) else {
             if !said_off {
                 info!("ID access is off");
                 said_off = true;
@@ -808,7 +843,7 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
                 };
                 let msg: Value = serde_json::from_str(&text)?;
                 let Some(now) = load(path) else { continue };
-                if !now.id_access_enabled {
+                if !now.by_id() {
                     return Ok(Stop::Off);
                 }
                 match field(&msg, "t") {
@@ -875,7 +910,7 @@ async fn serve_hub(path: &'static str, config: &AgentConfig, key: ed25519_key::K
             _ = ping.tick() => ws.send(WsMessage::Ping(Default::default())).await?,
             _ = look.tick() => {
                 let Some(now) = load(path) else { continue };
-                if !now.id_access_enabled {
+                if !now.by_id() {
                     let _ = ws.close(None).await;
                     return Ok(Stop::Off);
                 }
@@ -1059,10 +1094,24 @@ struct SessionGone {
     hub: Arc<Hub>,
     inbound_tx: mpsc::UnboundedSender<SignalingMessage>,
     conn_id: String,
+    /// It had a file session.
+    files: bool,
+}
+
+impl SessionGone {
+    fn end_files(&mut self) {
+        if std::mem::take(&mut self.files) {
+            let files = files_client(&self.conn_id);
+            self.hub.remove_direct_client(&files);
+            let _ = self.inbound_tx.send(SignalingMessage::EndSession { target_id: files });
+        }
+    }
 }
 
 impl Drop for SessionGone {
     fn drop(&mut self) {
+        self.end_files();
+        crate::chat::viewer_left(&self.conn_id);
         last_input().lock().unwrap().remove(&self.conn_id);
         crate::viewers::forget_caller(&self.conn_id);
         self.hub.remove_direct_client(&self.conn_id);
@@ -1084,8 +1133,12 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
     last_input().lock().unwrap().insert(conn_id.clone(), Instant::now());
     crate::viewers::note_caller(&conn_id, ctx.caller.viewer.as_deref().unwrap_or_default(), first_time);
-    ctx.hub.add_direct_client(conn_id.clone(), tx);
-    let _gone = SessionGone { hub: ctx.hub.clone(), inbound_tx: ctx.inbound_tx.clone(), conn_id: conn_id.clone() };
+    let features = |files| ServerToClientMessage::Signaling(SignalingMessage::SessionFeatures { target_id: conn_id.clone(), files, chat: true });
+    let mut files_said = files_allowed(ctx.path);
+    let _ = tx.send(features(files_said));
+    crate::chat::viewer_joined(&conn_id, tx.clone());
+    ctx.hub.add_direct_client(conn_id.clone(), tx.clone());
+    let mut gone = SessionGone { hub: ctx.hub.clone(), inbound_tx: ctx.inbound_tx.clone(), conn_id: conn_id.clone(), files: false };
     let Channel { mut sealer, mut opener } = channel;
     let (mut write, mut read) = ws.split();
     let ends = tokio::time::sleep(SESSION_MOST);
@@ -1116,8 +1169,43 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                     debug!("ID access: a message that is not the client protocol, ignored");
                     continue;
                 };
-                match from_viewer(sig, &conn_id, ice, &requester) {
+                if let SignalingMessage::ChatMessage { id, text, file, .. } = sig {
+                    note_input(&conn_id);
+                    crate::chat::from_viewer(&conn_id, &requester, &id, &text, file.as_ref());
+                    continue;
+                }
+                let asks_files = matches!(sig, SignalingMessage::RequestFileSession { .. });
+                let files = files_allowed(ctx.path);
+                if asks_files && !files {
+                    let denied = SignalingMessage::AccessRequest { target_id: common::FILES_TARGET.into(), status: "denied".into() };
+                    let _ = tx.send(ServerToClientMessage::Signaling(denied));
+                    continue;
+                }
+                match from_viewer(sig, &conn_id, ice, &requester, files) {
                     Some(sig) => {
+                        let of_files = target_of(&sig).is_some_and(|t| t.ends_with(FILES_SUFFIX));
+                        if asks_files {
+                            gone.files = true;
+                            // The hub addresses what it gives a client in
+                            // its own way: said here whose it is.
+                            let (files_tx, mut files_rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
+                            let all = tx.clone();
+                            tokio::spawn(async move {
+                                while let Some(ServerToClientMessage::Signaling(sig)) = files_rx.recv().await {
+                                    // What is for everyone comes by the
+                                    // stream's own way already.
+                                    if target_of(&sig).is_some() {
+                                        let _ = all.send(ServerToClientMessage::Signaling(with_target(sig, common::FILES_TARGET)));
+                                    }
+                                }
+                            });
+                            ctx.hub.add_direct_client(files_client(&conn_id), files_tx);
+                        } else if of_files && matches!(sig, SignalingMessage::EndSession { .. }) {
+                            gone.end_files();
+                            continue;
+                        } else if of_files && !gone.files {
+                            continue;
+                        }
                         if ctx.inbound_tx.send(sig).is_err() {
                             break "the agent stopped";
                         }
@@ -1128,11 +1216,13 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
             out = rx.recv() => {
                 let Some(ServerToClientMessage::Signaling(sig)) = out else { break "the agent stopped" };
                 let Some(sig) = to_viewer(sig) else { continue };
+                // The file session's, on this same connection.
+                let of_files = target_of(&sig) == Some(common::FILES_TARGET);
                 // The computer ended the stream (the person here pressed
                 // Disconnect, or a server stopped every stream): an ID
                 // session is that one stream, so it ends too, after the
                 // viewer is told.
-                let ended = matches!(sig, SignalingMessage::EndSession { .. });
+                let ended = !of_files && matches!(sig, SignalingMessage::EndSession { .. });
                 let Ok(text) = serde_json::to_vec(&ServerToClientMessage::Signaling(sig)) else { continue };
                 if text.len() > MAX_PLAINTEXT {
                     warn!("ID access: a message of {} bytes is too large for a record, dropped", text.len());
@@ -1157,7 +1247,7 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                     break "30 minutes without input";
                 }
                 if let Some(now) = load(ctx.path) {
-                    if !now.id_access_enabled {
+                    if !now.by_id() {
                         break "ID access was turned off";
                     }
                     if now.id_access_password != password {
@@ -1166,11 +1256,26 @@ async fn serve_session(ws: HubSocket, channel: Channel, ctx: &SessionCtx, ice: &
                     if !allowed(&now, &ctx.caller) {
                         break "the viewer is no longer allowed";
                     }
+                    // Files turned on or off here during the session.
+                    let files = now.id_access_files && now.allow_file_transfer;
+                    if files != files_said {
+                        files_said = files;
+                        let _ = tx.send(features(files));
+                        if !files {
+                            gone.end_files();
+                        }
+                    }
                 }
             }
             _ = &mut ends => break "12 hours, the longest session",
         }
     };
+    // Ended here: the viewer is told, not left with a picture that stands
+    // still (nothing when it was told, or is gone).
+    let end = ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: conn_id.clone() });
+    if let Some(record) = serde_json::to_vec(&end).ok().and_then(|text| sealer.seal(&text).ok()) {
+        let _ = write.send(WsMessage::Binary(record.into())).await;
+    }
     let _ = write.close().await;
     warn!("ID access: {} disconnected ({}: {})", requester, conn_id, why);
 }
@@ -1220,6 +1325,8 @@ pub enum IdCommand {
     Unblock { id: String },
     /// Clipboard text in ID sessions: on|off
     Clipboard { value: String },
+    /// Files both ways in ID sessions: on|off
+    Files { value: String },
     /// A new ID (a new key): the old ID stops working
     NewId,
     /// The hub's address (testing only)
@@ -1390,6 +1497,14 @@ fn apply(config: &mut AgentConfig, action: &IdCommand, stdin: impl FnOnce(&str) 
             config.id_access_clipboard = on_off(value)?;
             format!("Clipboard in ID sessions: {} (from the next ID session).", if config.id_access_clipboard { "on" } else { "off" })
         }
+        IdCommand::Files { value } => {
+            config.id_access_files = on_off(value)?;
+            match (config.id_access_files, config.allow_file_transfer) {
+                (true, false) => "Files in ID sessions: on, but file transfer is off on this computer (`lunaris-agent set file-transfer on`).".into(),
+                (true, true) => "Files in ID sessions: on.".into(),
+                (false, _) => "Files in ID sessions: off.".into(),
+            }
+        }
         IdCommand::NewId => {
             config.id_access_key = hex::encode(&random::<32>());
             config.id_access_claim.clear();
@@ -1422,7 +1537,7 @@ fn shown_password(config: &AgentConfig) -> String {
 pub(crate) fn helper_state(path: &str, password: bool) -> Option<approval_channel::IdState> {
     let config = load(path)?;
     Some(approval_channel::IdState {
-        enabled: config.id_access_enabled,
+        enabled: config.by_id(),
         id: computer_id(&config).unwrap_or_default(),
         password_set: !config.id_access_password.is_empty(),
         password: (password && !config.id_access_password.is_empty()).then(|| shown_password(&config)),
@@ -1430,14 +1545,19 @@ pub(crate) fn helper_state(path: &str, password: bool) -> Option<approval_channe
         accounts: config.id_access_accounts.clone(),
         any_account: config.id_access_any_account,
         guests: config.id_access_guests,
-        online: config.id_access_enabled && ONLINE.load(Ordering::SeqCst),
+        online: config.by_id() && ONLINE.load(Ordering::SeqCst),
         blocked: config.id_access_blocked.clone(),
         clipboard: config.id_access_clipboard,
+        files: Some(config.id_access_files),
+        all_off: config.remote_control_off,
     })
 }
 
 /// One line for `lunaris-agent status`.
 pub(crate) fn status_line(config: &AgentConfig) -> String {
+    if config.id_access_enabled && config.remote_control_off {
+        return "off while remote control is off (`lunaris-agent set remote-control on`)".into();
+    }
     if !config.id_access_enabled {
         return "off (`lunaris-agent id on`)".into();
     }
@@ -1534,7 +1654,7 @@ mod tests {
     #[test]
     fn only_a_plain_screen_session_passes() {
         let stun = vec!["stun:stun.l.google.com:19302".to_string(), "turn:relay.example:3478".to_string()];
-        match from_viewer(request(None, None, None), "id-1", &stun, "who") {
+        match from_viewer(request(None, None, None), "id-1", &stun, "who", true) {
             Some(SignalingMessage::IncomingSession { client_id, microphone, ice_servers, requester, .. }) => {
                 assert_eq!(client_id, "id-1");
                 assert_eq!(microphone, None, "never the microphone");
@@ -1543,23 +1663,23 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(from_viewer(request(Some(3), None, None), "id-1", &stun, "w").is_none(), "no apps");
-        assert!(from_viewer(request(None, Some("vnc1"), None), "id-1", &stun, "w").is_none(), "no sources");
-        assert!(from_viewer(request(None, None, Some("window:42")), "id-1", &stun, "w").is_none(), "no windows");
-        assert!(from_viewer(request(Some(0), Some(""), Some("1")), "id-1", &stun, "w").is_some());
+        assert!(from_viewer(request(Some(3), None, None), "id-1", &stun, "w", true).is_none(), "no apps");
+        assert!(from_viewer(request(None, Some("vnc1"), None), "id-1", &stun, "w", true).is_none(), "no sources");
+        assert!(from_viewer(request(None, None, Some("window:42")), "id-1", &stun, "w", true).is_none(), "no windows");
+        assert!(from_viewer(request(Some(0), Some(""), Some("1")), "id-1", &stun, "w", true).is_some());
     }
 
     #[test]
     fn files_apps_and_stopping_others_are_dropped() {
         use SignalingMessage::*;
         for sig in [
-            RequestFileSession { host_id: "x".into(), source_id: None },
+            RequestFileSession { host_id: "x".into(), source_id: Some("nas".into()) },
             RequestProbe { host_id: "x".into() },
             GetAppList { target_id: "x".into() },
             StopActiveStream { target_id: "x".into() },
             ChatMessage { host_id: "x".into(), id: "1".into(), text: "hi".into(), file: None, from: None, from_host: false, sender: None, sent_at: None },
         ] {
-            assert!(from_viewer(sig, "id-1", &[], "w").is_none());
+            assert!(from_viewer(sig, "id-1", &[], "w", true).is_none());
         }
         let sdp = Sdp {
             target_id: "x".into(),
@@ -1569,12 +1689,26 @@ mod tests {
             webtransport_cert_hash: Some("h".into()),
             webtransport_token: Some("t".into()),
         };
-        match from_viewer(sdp, "id-1", &[], "w") {
+        match from_viewer(sdp, "id-1", &[], "w", true) {
             Some(Sdp { target_id, webtransport_port: None, webtransport_cert_hash: None, .. }) => assert_eq!(target_id, "id-1"),
             other => panic!("{other:?}"),
         }
         let ice = IceCandidate { target_id: "x".into(), candidate: RtcIceCandidate { candidate: "c".into(), sdp_mid: None, sdp_mline_index: None, username_fragment: None } };
-        assert!(matches!(from_viewer(ice, "id-1", &[], "w"), Some(IceCandidate { target_id, .. }) if target_id == "id-1"));
+        assert!(matches!(from_viewer(ice, "id-1", &[], "w", true), Some(IceCandidate { target_id, .. }) if target_id == "id-1"));
+    }
+
+    #[test]
+    fn files_go_beside_the_stream_under_an_id_of_their_own() {
+        use SignalingMessage::*;
+        let ask = || RequestFileSession { host_id: "x".into(), source_id: None };
+        assert!(from_viewer(ask(), "id-1", &[], "w", false).is_none(), "turned off here");
+        match from_viewer(ask(), "id-1", &[], "w", true) {
+            Some(IncomingFileSession { client_id, source_id: None, requester, .. }) => assert_eq!((client_id.as_str(), requester.as_deref()), ("id-1-files", Some("w"))),
+            other => panic!("{other:?}"),
+        }
+        let end = |target: &str| EndSession { target_id: target.into() };
+        assert!(matches!(from_viewer(end("files"), "id-1", &[], "w", true), Some(EndSession { target_id }) if target_id == "id-1-files"));
+        assert!(matches!(from_viewer(end("anything"), "id-1", &[], "w", true), Some(EndSession { target_id }) if target_id == "id-1"));
     }
 
     #[test]
@@ -1991,11 +2125,17 @@ mod through_a_hub {
         for record in [files, apps, caps, app, screen] {
             send_bin(&mut v.answer, record).await;
         }
+        // This computer's own files, as a session beside the stream.
+        let files_id = match next_inbound(&mut inbound).await {
+            SignalingMessage::IncomingFileSession { client_id, source_id: None, .. } => client_id,
+            other => panic!("{other:?}"),
+        };
         let conn_id = match next_inbound(&mut inbound).await {
             SignalingMessage::GetCapabilities { target_id } => target_id,
-            other => panic!("the file and app requests must not pass: {other:?}"),
+            other => panic!("the app requests must not pass: {other:?}"),
         };
         assert!(is_id_client(&conn_id), "{conn_id}");
+        assert_eq!(files_id, files_client(&conn_id));
         match next_inbound(&mut inbound).await {
             SignalingMessage::IncomingSession { client_id, app_id, microphone, ice_servers, requester, .. } => {
                 assert_eq!(client_id, conn_id);
@@ -2007,7 +2147,15 @@ mod through_a_hub {
             }
             other => panic!("{other:?}"),
         }
-        // The agent's answers reach the viewer sealed.
+        // The agent's answers reach the viewer sealed: first what the
+        // session may do, the file session's under a name of their own.
+        let record = binary(&mut v.answer).await.unwrap();
+        let said = String::from_utf8(ch.opener.open(&record).unwrap()).unwrap();
+        assert!(said.contains(r#""type":"SessionFeatures""#) && said.contains(r#""files":true"#) && said.contains(r#""chat":true"#), "{said}");
+        hub.route(common::AgentMessage::Signaling(SignalingMessage::EndSession { target_id: files_id.clone() }));
+        let record = binary(&mut v.answer).await.unwrap();
+        let said = String::from_utf8(ch.opener.open(&record).unwrap()).unwrap();
+        assert!(said.contains(r#""target_id":"files""#), "the stream goes on: {said}");
         hub.route(common::AgentMessage::Signaling(SignalingMessage::Error { message: "hello viewer".into() }));
         let record = binary(&mut v.answer).await.unwrap();
         let plain = ch.opener.open(&record).unwrap();
@@ -2016,7 +2164,14 @@ mod through_a_hub {
         let mut changed = ch.sealer.seal(br#"{"event":"Signaling","data":{"type":"GetCapabilities","payload":{"target_id":"x"}}}"#).unwrap();
         changed[20] ^= 1;
         send_bin(&mut v.answer, changed).await;
+        let record = binary(&mut v.answer).await.expect("told that it ends");
+        let said = String::from_utf8(ch.opener.open(&record).unwrap()).unwrap();
+        assert!(said.contains(r#""type":"EndSession""#), "{said}");
         assert!(binary(&mut v.answer).await.is_none(), "closed after a changed record");
+        match next_inbound(&mut inbound).await {
+            SignalingMessage::EndSession { target_id } => assert_eq!(target_id, files_id),
+            other => panic!("{other:?}"),
+        }
         match next_inbound(&mut inbound).await {
             SignalingMessage::EndSession { target_id } => assert_eq!(target_id, conn_id),
             other => panic!("{other:?}"),
@@ -2044,9 +2199,12 @@ mod through_a_hub {
         // The computer ends the stream (the person here pressed Disconnect):
         // the viewer is told, and the ID session ends with it.
         hub.route(common::AgentMessage::Signaling(SignalingMessage::EndSession { target_id: conn_id.clone() }));
+        let record = binary(&mut v.answer).await.expect("what the session may do");
+        assert!(String::from_utf8(ch.opener.open(&record).unwrap()).unwrap().contains("SessionFeatures"));
         let record = binary(&mut v.answer).await.expect("the end is told");
         assert!(String::from_utf8(ch.opener.open(&record).unwrap()).unwrap().contains("EndSession"));
-        assert!(binary(&mut v.answer).await.is_none(), "closed after the computer ended it");
+        // (Once more as the session closes: the viewer is at the first already.)
+        while binary(&mut v.answer).await.is_some() {}
         match next_inbound(&mut inbound).await {
             SignalingMessage::EndSession { target_id } => assert_eq!(target_id, conn_id),
             other => panic!("{other:?}"),
@@ -2179,6 +2337,8 @@ mod through_a_hub {
         // During a session the agent says it is busy.
         assert_eq!(connect_once(password.clone(), None, None, false).await.err().unwrap().0, "busy");
         hub.route(common::AgentMessage::Signaling(SignalingMessage::Error { message: "hello app".into() }));
+        let WsMessage::Text(said) = rx.next().await.unwrap().unwrap() else { panic!() };
+        assert!(said.contains("SessionFeatures"));
         let WsMessage::Text(said) = rx.next().await.unwrap().unwrap() else { panic!() };
         assert!(said.contains("hello app"));
         // The app goes: the session ends at the computer.

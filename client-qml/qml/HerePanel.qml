@@ -19,6 +19,22 @@ ColumnLayout {
     property var st: ({})
     readonly property var here: (st.id || ({})).here || ({})
     readonly property bool sharing: here.enabled === true
+    readonly property var machine: st.machine || ({})
+    /// Turned off for everyone, by the ID or not.
+    readonly property bool allOff: here.allOff === true
+    /// Reached in other ways than by its ID: a server's people, or its address.
+    readonly property bool throughServer: machine.joined === true || machine.connected === true
+    readonly property bool otherWays: here.agent === "here" && machine.running === true && (throughServer || machine.direct === true)
+    /// Someone can get in.
+    readonly property bool open: sharing || (otherWays && !allOff)
+    readonly property bool busy: here.busy === true || String(machine.busy || "") !== ""
+    readonly property string serverName: String(machine.server || "").replace(/^https?:\/\//, "").replace(/\/$/, "")
+    function turn() {
+        if (!open) {
+            if (allOff && otherWays) home.machineId("remote-on", ""); else home.idShare(true);
+        } else if (otherWays) offDialog.open();
+        else home.idShare(false);
+    }
     /// macOS does not let the agent show or control this Mac yet.
     readonly property bool barred: sharing && ((st.machine || {}).missing || []).length > 0
     // Shown with the eye only, and not for longer than it takes to read out.
@@ -45,7 +61,7 @@ ColumnLayout {
 
     onHomeChanged: reload()
     Component.onCompleted: reload()
-    onVisibleChanged: if (visible) reload(); else { passwordShown = false; chooser.close(); hereMenu.close(); }
+    onVisibleChanged: if (visible) reload(); else { passwordShown = false; chooser.close(); offDialog.close(); hereMenu.close(); }
     Connections {
         target: view.home
         ignoreUnknownSignals: true
@@ -103,33 +119,61 @@ ColumnLayout {
         }
     }
 
+    // This computer is a server's too: said before its people lose it.
+    DialogFrame {
+        id: offDialog
+        objectName: "idOffDialog"
+        width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 440) - 32)
+        onOpened: offNo.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text { Layout.fillWidth: true; text: I18n.t("Turn off all control of this computer?"); color: Theme.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+            Text {
+                objectName: "idOffDialogText"
+                Layout.fillWidth: true
+                text: (view.throughServer ? I18n.t("This computer belongs to the server %1. Its people, you from elsewhere too, can no longer connect until it is turned on again at this computer.").arg(view.serverName || I18n.t("A server"))
+                    : I18n.t("Nobody, you from elsewhere too, can connect until it is turned on again at this computer.")) + " " + I18n.t("Open sessions end.")
+                textFormat: Text.PlainText; color: Theme.text; font.pixelSize: 14; wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                SecondaryButton { id: offNo; text: I18n.t("Cancel"); onClicked: offDialog.close() }
+                PrimaryButton { objectName: "idOffYes"; text: I18n.t("Turn off"); onClicked: { offDialog.close(); view.home.machineId("remote-off", ""); } }
+            }
+        }
+    }
+
     spacing: 6
     RowLayout {
         Layout.fillWidth: true
         Text { Layout.fillWidth: true; objectName: "idPanelTitle"; text: view.beside ? I18n.t("Allow control") : I18n.t("This computer"); color: Theme.textStrong; font.pixelSize: view.beside ? 14 : 24; font.weight: Font.Bold; elide: Text.ElideRight }
         IconButton { id: moreButton; objectName: "idMore"; visible: view.sharing; iconName: "more"; tip: I18n.t("More"); onClicked: hereMenu.popup(this, 0, height) }
-        BusyIndicator { visible: view.here.busy === true; running: visible; implicitWidth: 24; implicitHeight: 24 }
+        BusyIndicator { visible: view.busy; running: visible; implicitWidth: 24; implicitHeight: 24 }
         Toggle {
             objectName: "idShare"
             Accessible.name: I18n.t("Let someone control this computer")
-            enabled: view.here.busy !== true && view.here.agent !== "asking"
+            enabled: !view.busy && view.here.agent !== "asking"
             // The switch shows what the computer does,
             // not what was pressed.
             checkable: false
-            checked: view.sharing
-            onClicked: view.home.idShare(!view.sharing)
+            checked: view.open
+            onClicked: view.turn()
         }
     }
     Text {
         objectName: "idOffText"
         visible: !view.sharing
         Layout.fillWidth: true
-        text: view.here.agent === "asking" ? "" : I18n.t("Off. Nobody can connect to this computer by ID. You can still control others.")
+        text: view.here.agent === "asking" ? "" : view.allOff ? I18n.t("Off. Nobody can connect to this computer. You can still control others.")
+            : view.open ? (view.throughServer ? I18n.t("People of the server %1 can connect. By ID: off.").arg(view.serverName || I18n.t("A server")) : I18n.t("Those who know its address can connect. By ID: off."))
+            : I18n.t("Off. Nobody can connect to this computer by ID. You can still control others.")
         color: Theme.textMuted
         font.pixelSize: 14
         lineHeight: 1.2
         wrapMode: Text.WordWrap
     }
+    LinkButton { objectName: "idAlso"; visible: view.open && !view.sharing; enabled: !view.busy; text: I18n.t("Also let people in by ID"); onClicked: view.home.idShare(true) }
     Text {
         visible: view.roomy && view.sharing && view.here.guests === true
         Layout.fillWidth: true

@@ -168,6 +168,12 @@ pub struct AgentConfig {
     /// computer, never from the server).
     #[serde(default = "default_true")]
     pub allow_server_restart: bool,
+    /// Nobody controls this computer or takes its files, by its ID, through
+    /// a server or directly (the app's "Allow control" switch,
+    /// `lunaris-agent set remote-control off`). Changed only on this
+    /// computer; the other settings stay as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_control_off: bool,
     /// ID access (id_access.rs): viewers signed in to Lunadesk reach this
     /// computer by its ID and `id_access_password`, through the Lunadesk
     /// hub, without a Lunaris server. Off by default; changed only on this
@@ -205,6 +211,10 @@ pub struct AgentConfig {
     /// Clipboard text both ways in ID sessions (also needs `allow_clipboard`).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub id_access_clipboard: bool,
+    /// Files both ways in ID sessions (also needs `allow_file_transfer`;
+    /// what they reach is `file_access`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub id_access_files: bool,
     /// The hub's address (`wss://host`); empty: Lunadesk's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id_access_hub: String,
@@ -213,6 +223,19 @@ pub struct AgentConfig {
     /// once by the running agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id_access_claim: String,
+}
+
+impl AgentConfig {
+    /// This computer is reached by its ID.
+    pub fn by_id(&self) -> bool {
+        self.id_access_enabled && !self.remote_control_off
+    }
+}
+
+/// Whether the person here turned all remote control off, as the config
+/// file says now.
+pub fn remote_control_off() -> bool {
+    load_config(config_path()).map(|c| c.remote_control_off).unwrap_or(false)
 }
 
 fn default_wayland_capture() -> String {

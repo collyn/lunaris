@@ -178,6 +178,7 @@ pub fn target_of(sig: &SignalingMessage) -> Option<&str> {
         | CapabilitiesResponse { target_id, .. }
         | EncoderStatus { target_id, .. }
         | SourceStatus { target_id, .. }
+        | SessionFeatures { target_id, .. }
         | AccessRequest { target_id, .. }
         | InstallGameMouse { target_id }
         | GameMouseInstalled { target_id, .. }
@@ -210,6 +211,7 @@ pub fn with_target(mut sig: SignalingMessage, target: &str) -> SignalingMessage 
         | CapabilitiesResponse { target_id, .. }
         | EncoderStatus { target_id, .. }
         | SourceStatus { target_id, .. }
+        | SessionFeatures { target_id, .. }
         | AccessRequest { target_id, .. }
         | InstallGameMouse { target_id }
         | GameMouseInstalled { target_id, .. }

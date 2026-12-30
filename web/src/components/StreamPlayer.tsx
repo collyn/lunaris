@@ -1948,7 +1948,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             addLog("Session ended by host.");
             cleanup();
             setStatus("Disconnected");
-            setErrorMsg(endedByAdminRef.current ? t(ENDED_BY_ADMIN) : "The remote host ended the streaming session.");
+            setErrorMsg(endedByAdminRef.current ? t(ENDED_BY_ADMIN) : t("The remote host ended the streaming session."));
             break;
 
           case "Viewers":

@@ -223,7 +223,7 @@ Item {
             verify(idHome.visible);
         }
 
-        function test_a_computer_opened_by_its_id_has_no_chat_and_no_files() {
+        function test_a_computer_opened_by_its_id_has_the_chat_and_files_it_offers() {
             bridge.byId = true;
             bridge.deeplinkReceived("lunaris://connect");
             verify(app.session.isStreamMode);
@@ -231,6 +231,15 @@ Item {
             verify(!findChild(app, "simpleChatButton").visible);
             verify(!findChild(app, "simpleFilesButton").visible);
             verify(!app.session.filesAllowed);
+            // An older one stays so; this one says what it takes.
+            bridge.offers = 2;
+            tryVerify(function () { return findChild(app, "simpleChatButton").visible; });
+            verify(!findChild(app, "simpleFilesButton").visible);
+            bridge.offers = 3;
+            tryVerify(function () { return findChild(app, "simpleFilesButton").visible && app.session.filesAllowed; });
+            ViewPrefs.fileTransfer = false;
+            verify(!app.session.filesAllowed, "turned off here");
+            ViewPrefs.fileTransfer = true;
             // Its end comes back to the IDs, with the reason.
             bridge.streamFailed("That computer did not answer.");
             verify(idHome.visible);

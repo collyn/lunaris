@@ -104,6 +104,7 @@ impl State {
             "connected": on("connected"),
             "leaving": on("leaving"),
             "joined": status["joined"].as_bool(),
+            "direct": on("direct"),
             "autostart": status["autostart"].as_bool(),
             "name": text("name"),
             "server": text("server"),
@@ -471,6 +472,11 @@ fn id_args(action: &str, value: &str) -> Option<Vec<String>> {
         "guests-off" => vec!["id", "guests", "off"],
         "clipboard-on" => vec!["id", "clipboard", "on"],
         "clipboard-off" => vec!["id", "clipboard", "off"],
+        "files-on" => vec!["id", "files", "on"],
+        "files-off" => vec!["id", "files", "off"],
+        // Not only by ID: every way to this computer.
+        "remote-on" => vec!["set", "remote-control", "on"],
+        "remote-off" => vec!["set", "remote-control", "off"],
         "unblock" if digits(value) => vec!["id", "unblock", value],
         "forget" if account(value) => vec!["id", "forget", value],
         "password" if !value.trim().is_empty() && !value.contains(['\n', '\r']) => vec!["id", "password", "-"],
@@ -555,6 +561,8 @@ mod tests {
     fn a_change_of_the_id_takes_only_its_own_kind_of_value() {
         assert_eq!(id_args("unblock", "482913067251").unwrap(), ["id", "unblock", "482913067251"]);
         assert_eq!(id_args("forget", "abcdefgh12345678").unwrap()[2], "abcdefgh12345678");
+        assert_eq!(id_args("files-off", "").unwrap(), ["id", "files", "off"]);
+        assert_eq!(id_args("remote-off", "").unwrap(), ["set", "remote-control", "off"]);
         // A password is never an argument.
         assert_eq!(id_args("password", "secret words here").unwrap(), ["id", "password", "-"]);
         for (action, value) in [("unblock", "--help"), ("unblock", "48291306725"), ("forget", "ABC"), ("password", " "), ("password", "a\nb"), ("off", ""), ("", "")] {

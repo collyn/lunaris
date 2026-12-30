@@ -190,6 +190,15 @@ pub fn disconnect(id: &str) {
     }
 }
 
+/// The person here knows the one of connection `id`. False for an agent
+/// that is not told: only the helper's own warning goes then.
+pub fn known(id: &str) -> bool {
+    if !INFO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|i| i.known) {
+        return false;
+    }
+    REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|remote| remote.send(HelperRequest::Known(id.to_string())).is_ok())
+}
+
 /// The names of who is connected now, one per session (an empty name: not
 /// known); None while nobody is.
 pub fn viewers() -> Option<Vec<String>> {
@@ -316,7 +325,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());
         // The tray: the agent's web page, and its Restart.
-        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false, host_id: None });
+        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false, host_id: None, known: false });
         assert_eq!(web_url().as_deref(), Some("https://srv:8090/"));
         // An agent from before the chat: nothing is said of it, nothing sent.
         assert!(!chat_available());
@@ -325,7 +334,7 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Restart));
         // An agent with the chat is told this helper shows it; its lines
         // wait for the window, and what the person writes goes back.
-        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None });
+        on_info(AgentInfo { web_url: None, chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None, known: false });
         assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
         // ... and that it shows who is connected.
         assert_eq!(rx.recv().await, Some(HelperRequest::ViewersReady));

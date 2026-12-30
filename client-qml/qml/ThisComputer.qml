@@ -72,7 +72,7 @@ HomePage {
     Component.onCompleted: reload()
     onVisibleChanged: {
         if (home) home.machineSeen(visible);
-        if (visible) reload(); else { serverForm = false; clearForm(); chosenField.text = ""; chooser.close(); question.close(); }
+        if (visible) { minute++; reload(); } else { serverForm = false; clearForm(); chosenField.text = ""; chooser.close(); question.close(); }
     }
     Connections {
         target: page.home
@@ -102,6 +102,16 @@ HomePage {
         title: I18n.t("Nobody can connect to this computer now")
         Note { text: page.here.error ? I18n.t(String(page.here.error)) : I18n.t("The part of Lunaris that shares this computer is not running. Turning on sharing starts it.") }
         PrimaryButton { objectName: "hereStart"; enabled: !page.busy; text: I18n.t("Turn on sharing"); onClicked: page.home.idShare(true) }
+    }
+
+    // ---- Turned off for everyone, a server's people too ----
+    Card {
+        objectName: "hereAllOff"
+        visible: page.here.allOff === true
+        border.color: Theme.warning
+        title: I18n.t("Control of this computer is off")
+        Note { text: I18n.t("Nobody can connect, by ID or through a server. The settings below stay as they are.") }
+        PrimaryButton { objectName: "hereAllOn"; enabled: !page.busy; text: I18n.t("Turn on"); onClicked: page.home.machineId("remote-on", "") }
     }
 
     // ---- macOS: what the person allows once, in System Settings ----
@@ -171,7 +181,7 @@ HomePage {
                 head: Toggle {
                     objectName: "hereShare"
                     Accessible.name: I18n.t("Let someone control this computer")
-                    enabled: !page.busy
+                    enabled: !page.busy && page.here.allOff !== true
                     checkable: false
                     checked: page.here.enabled === true
                     onClicked: page.home.idShare(!checked)
@@ -196,6 +206,12 @@ HomePage {
                         title: I18n.t("Clipboard text")
                         hint: I18n.t("Copy and paste text between the two computers (from the next session).")
                         Toggle { objectName: "hereClipboard"; enabled: !page.busy; checkable: false; checked: page.here.clipboard === true; Accessible.name: I18n.t("Clipboard text"); onClicked: page.home.machineId(checked ? "clipboard-off" : "clipboard-on", "") }
+                    }
+                    SettingLine {
+                        visible: typeof page.here.files === "boolean"
+                        title: I18n.t("Send and get files")
+                        hint: I18n.t("Someone who controls this computer can send files to it and take files from it.")
+                        Toggle { objectName: "hereFiles"; enabled: !page.busy; checkable: false; checked: page.here.files === true; Accessible.name: I18n.t("Send and get files"); onClicked: page.home.machineId(checked ? "files-off" : "files-on", "") }
                     }
                     SettingLine {
                         title: I18n.t("Lunadesk accounts")

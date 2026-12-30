@@ -579,8 +579,7 @@ DialogFrame {
                         }
                         Block {
                             title: I18n.t("Files")
-                            Note { visible: dialog.byId; text: I18n.t("Files cannot be sent to a computer called by its ID yet.") }
-                            Switched { visible: !dialog.byId; key: "fileTransfer"; title: I18n.t("File transfer"); hint: I18n.t("The Files button of the computer and of the session bar, and files dropped on the stream (they go to its Downloads/Lunaris).") }
+                            Switched { key: "fileTransfer"; title: I18n.t("File transfer"); hint: I18n.t("The Files button of the computer and of the session bar, and files dropped on the stream (they go to its Downloads/Lunaris).") }
                         }
                     }
 

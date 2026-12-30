@@ -68,8 +68,9 @@ Item {
     property bool vsyncOn: false
     // The chat panel (ChatPanel.qml): shown, and the lines not read yet.
     property bool chatOpen: false
-    // Reached by its ID: there is no chat and no file connection.
-    property bool screenOnly: false
+    // Reached by its ID: only what that computer said it takes.
+    property bool chatOffered: true
+    property bool filesOffered: true
     property int chatUnread: 0
 
     signal chatToggled()
@@ -302,7 +303,19 @@ Item {
             // Not while it is in use.
             if (bar.menu !== "" || pillHover.hovered) { restart(); return; }
             bar.shown = false;
+            justHidden.restart();
         }
+    }
+    // The bar went just as the pointer came for it: that click opens it
+    // again, and is not a click on the remote computer.
+    Timer { id: justHidden; interval: 1200 }
+    MouseArea {
+        objectName: "barJustHidden"
+        x: pill.restX; y: pill.restY; width: pill.width; height: pill.height
+        enabled: justHidden.running && !bar.shown
+        visible: enabled
+        acceptedButtons: Qt.AllButtons
+        onPressed: bar.open()
     }
 
     // A click elsewhere closes the open menu (and the list).
@@ -1099,7 +1112,7 @@ Item {
 
             BarButton {
                 objectName: "simpleChatButton"
-                visible: !bar.screenOnly
+                visible: bar.chatOffered
                 glyph: "M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z"
                 label: I18n.t("Chat")
                 active: bar.chatOpen
@@ -1109,7 +1122,7 @@ Item {
 
             BarButton {
                 objectName: "simpleFilesButton"
-                visible: !bar.screenOnly
+                visible: bar.filesOffered
                 glyph: "M12 16V4 M7 9l5-5 5 5 M4 16v4h16v-4"
                 label: I18n.t("Send files")
                 onClicked: { bar.closeMenus(); bar.filesRequested(); }

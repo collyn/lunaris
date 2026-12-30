@@ -67,6 +67,17 @@ Item {
             wait(250);
         }
 
+        // The click meant for the bar that has just gone brings it back.
+        function test_a_click_where_the_bar_just_was_is_the_bar_s() {
+            ViewPrefs.barPinned = false;
+            var place = findChild(app, "barJustHidden");
+            tryVerify(function () { return !bar.shown; }, 9000);
+            verify(place.visible);
+            mouseClick(place);
+            tryCompare(bar, "shown", true);
+            verify(!place.visible);
+        }
+
         // The area that closes a menu covers the whole picture: it is in
         // the scene only while a menu is open, or the pointer over the
         // stream would be its arrow and not the host's.

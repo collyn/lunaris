@@ -145,6 +145,7 @@ const vi: Record<string, string> = {
   'You can end the other sessions; the person is told the manager or an administrator ended it.': 'Bạn có thể kết thúc các phiên khác; người đó sẽ được báo là chủ máy hoặc quản trị viên đã kết thúc phiên.',
   'Web browser': 'Trình duyệt web',
   'Lunaris app': 'Ứng dụng Lunaris',
+  "The remote host ended the streaming session.": 'Máy kia đã đóng phiên.',
   "The computer's manager or an administrator ended this session.": 'Chủ máy hoặc quản trị viên đã kết thúc phiên này.',
   'Close this window to end your own session.': 'Đóng cửa sổ này để kết thúc phiên của chính bạn.',
   'That session has ended.': 'Phiên đó đã kết thúc.',

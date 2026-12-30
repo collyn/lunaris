@@ -179,6 +179,10 @@ pub struct AgentInfo {
     /// it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
+    /// The agent is told who the person here knows
+    /// ([`HelperRequest::Known`]). Older agents leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 /// This computer's screens covered while a viewer works on it (the people
@@ -262,6 +266,12 @@ pub struct IdState {
     pub blocked: Vec<String>,
     #[serde(default)]
     pub clipboard: bool,
+    /// Files both ways in ID sessions; None from an agent that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<bool>,
+    /// The person here turned all remote control off, by ID or not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_off: bool,
 }
 
 const ID_ASK_LINE: &str = "@lunaris-id-ask";
@@ -340,10 +350,27 @@ pub fn disconnect_line(id: &str) -> String {
     format!("{DISCONNECT_PREFIX}{id}")
 }
 
+const KNOWN_PREFIX: &str = "@lunaris-viewer-known ";
+
+/// The person here knows the one of connection `id`, who is here for the
+/// first time ([`Viewer::first_time`]), helper to agent.
+pub fn known_line(id: &str) -> String {
+    format!("{KNOWN_PREFIX}{id}")
+}
+
+/// The connection id of a line of [`known_line`]; None for anything else.
+pub fn parse_known_line(line: &str) -> Option<String> {
+    connection_in(line, KNOWN_PREFIX)
+}
+
 /// The connection id of a line of [`disconnect_line`]; None for anything
 /// else, or an id no connection has (blank, too long, spaces or controls).
 pub fn parse_disconnect_line(line: &str) -> Option<String> {
-    let id = line.trim_end_matches(['\r', '\n']).strip_prefix(DISCONNECT_PREFIX)?;
+    connection_in(line, DISCONNECT_PREFIX)
+}
+
+fn connection_in(line: &str, prefix: &str) -> Option<String> {
+    let id = line.trim_end_matches(['\r', '\n']).strip_prefix(prefix)?;
     let fine = !id.is_empty() && id.len() <= MAX_VIEWER_ID && !id.chars().any(|c| c.is_whitespace() || c.is_control());
     fine.then(|| id.to_string())
 }
@@ -389,6 +416,9 @@ pub struct ChatEntry {
     /// Milliseconds since 1970.
     #[serde(default)]
     pub sent_at: i64,
+    /// Written here, and nobody was there to get it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_sent: bool,
 }
 
 /// What the person here writes in the chat: a text, or a file of this
@@ -459,6 +489,9 @@ pub enum HelperRequest {
     /// The person here disconnects the session of this connection id; only
     /// to an agent whose [`Viewers::people`] came.
     Disconnect(String),
+    /// The person here knows the one of this connection id; only to an agent
+    /// whose [`AgentInfo::known`] is set.
+    Known(String),
     /// Asks for the ID state ([`IdState`]), with the password or not; only
     /// to an agent whose [`AgentInfo::id_access`] is set.
     IdAsk { password: bool },
@@ -509,6 +542,8 @@ pub trait Answerer: Send + Sync + 'static {
     fn cover_detach(&self, _token: u64) {}
     /// The person here disconnects the session of connection `id`.
     fn disconnect(&self, _id: &str) {}
+    /// The person here knows the one of connection `id`.
+    fn known(&self, _id: &str) {}
     /// The ID access state, with the password when `password`; None when
     /// it cannot be told.
     fn id_state(&self, _password: bool) -> Option<IdState> {
@@ -636,6 +671,10 @@ where
             }
             if let Some(send) = parse_chat_send_line(&line) {
                 answerer.chat_send(send);
+                continue;
+            }
+            if let Some(id) = parse_known_line(&line) {
+                answerer.known(&id);
                 continue;
             }
             if let Some(id) = parse_disconnect_line(&line) {
@@ -787,6 +826,7 @@ where
                 HelperRequest::Chat(send) => chat_send_line(&send),
                 HelperRequest::ViewersReady => VIEWERS_READY_LINE.to_string(),
                 HelperRequest::Disconnect(id) => disconnect_line(&id),
+                HelperRequest::Known(id) => known_line(&id),
                 HelperRequest::IdAsk { password } => id_ask_line(password).to_string(),
                 HelperRequest::CoverReady { hidden: false } => COVER_READY_LINE.to_string(),
                 HelperRequest::CoverReady { hidden: true } => COVER_READY_HIDDEN_LINE.to_string(),
@@ -1660,7 +1700,7 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None, known: false }
         }
         fn viewers_attach(&self, sink: Box<dyn Fn(Viewers) + Send + Sync>) -> u64 {
             // Who is connected now, at once.
@@ -1708,7 +1748,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false, host_id: None };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false, viewers: false, joined: None, id_access: false, cover: false, host_id: None, known: false };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-agent-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1804,7 +1844,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true, viewers: true, joined: None, id_access: false, cover: false, host_id: None, known: false }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.
@@ -1828,6 +1868,7 @@ mod tests {
             from: "alice".into(),
             from_host: false,
             sent_at: 5,
+            not_sent: false,
         };
         (questions.chat_sink.lock().unwrap().as_ref().unwrap())(entry.clone());
         while chats.lock().unwrap().is_empty() {
@@ -1884,7 +1925,7 @@ mod tests {
     /// chat says nothing of it.
     #[test]
     fn chat_lines_round_trip() {
-        let entry = ChatEntry { id: "1".into(), text: "a\nb".into(), file: None, from: "x".into(), from_host: true, sent_at: 9 };
+        let entry = ChatEntry { id: "1".into(), text: "a\nb".into(), file: None, from: "x".into(), from_host: true, sent_at: 9, not_sent: false };
         let line = chat_line(&entry);
         assert!(!line.contains('\n'));
         assert_eq!(parse_chat_line(&line), Some(entry));
@@ -1923,6 +1964,8 @@ mod tests {
         assert_eq!(parse_disconnect_line("@lunaris-viewer-disconnect a b"), None);
         assert_eq!(parse_disconnect_line(&disconnect_line(&"x".repeat(201))), None);
         assert_eq!(parse_disconnect_line(RESTART_LINE), None);
+        assert_eq!(parse_known_line(&known_line("c-7f3a")), Some("c-7f3a".to_string()));
+        assert_eq!(parse_known_line(&disconnect_line("c-7f3a")), None);
         assert_eq!(parse_viewers_line(&viewers_line(&viewers)), Some(viewers));
         assert_eq!(parse_viewers_line("@lunaris-viewers {}"), Some(Viewers::default()));
 
