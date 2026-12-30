@@ -1325,9 +1325,11 @@ pub struct AgentBuild {
     /// `lunadesk_proof`; the server believes it only with that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lunadesk_id: Option<String>,
-    /// Agent -> server only: the ID's public key and its signature for this
-    /// computer on the server (`id_handshake::id::sign_host`), in hex with
-    /// a dot between.
+    /// The ID's public key and its signature for this computer on the server
+    /// (`id_handshake::id::sign_host`), in hex with a dot between. The server
+    /// passes it on to the apps: an ID is short enough for someone to make
+    /// another key with the same one, so an app that was at the computer by
+    /// its ID compares the key with the one it saw there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lunadesk_proof: Option<String>,
     /// It takes guests' sessions as asked (`IncomingSession` `view_only`,

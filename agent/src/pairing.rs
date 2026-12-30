@@ -239,7 +239,23 @@ impl AgentConfig {
 /// Whether the person here turned all remote control off, as the config
 /// file says now.
 pub fn remote_control_off() -> bool {
-    load_config(config_path()).map(|c| c.remote_control_off).unwrap_or(false)
+    remote_control_off_in(config_path())
+}
+
+/// A file that is there and cannot be read counts as off: whoever turned
+/// control off is not overruled by a damaged file. Read again first: on
+/// Windows it can be held for a moment while it is written. No file: nobody
+/// turned anything off.
+fn remote_control_off_in(path: &str) -> bool {
+    for wait_ms in [20, 100, 0] {
+        match load_config(path) {
+            Ok(config) => return config.remote_control_off,
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return false,
+            Err(e) if wait_ms == 0 => tracing::warn!("The config cannot be read ({e}): remote control counts as turned off"),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(wait_ms)),
+        }
+    }
+    true
 }
 
 fn default_wayland_capture() -> String {
@@ -724,6 +740,23 @@ pub fn macos_login_start_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_damaged_config_does_not_turn_remote_control_on() {
+        let dir = std::env::temp_dir().join(format!("lunaris-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent_config.json");
+        let off = || super::remote_control_off_in(path.to_str().unwrap());
+        assert!(!off(), "no file yet");
+        for on in [true, false] {
+            let config = super::AgentConfig { remote_control_off: on, ..Default::default() };
+            super::save_config(&config, path.to_str().unwrap()).unwrap();
+            assert_eq!(off(), on);
+        }
+        std::fs::write(&path, b"{ \"remote_control_off\": tr").unwrap();
+        assert!(off());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn macos_the_helper_is_an_app_inside_the_agents() {
         let of = |exe: &str| super::macos_helper_of(std::path::Path::new(exe)).to_string_lossy().into_owned();

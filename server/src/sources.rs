@@ -219,7 +219,7 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
         warn!("{} said an agent version that is not one: not kept", agent_id);
         return;
     };
-    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ?, agent_remote_restart = ?, agent_guests = ?, agent_lunadesk_id = ? WHERE id = ?")
+    if let Err(e) = sqlx::query("UPDATE hosts SET agent_version = ?, agent_os = ?, agent_install = ?, agent_game_mouse = ?, agent_remote_update = ?, agent_remote_restart = ?, agent_guests = ?, agent_lunadesk_id = ?, agent_lunadesk_proof = ? WHERE id = ?")
         .bind(&build.version)
         .bind(&build.os)
         .bind(&build.install)
@@ -228,6 +228,7 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
         .bind(build.remote_restart)
         .bind(build.guests)
         .bind(&build.lunadesk_id)
+        .bind(&build.lunadesk_proof)
         .bind(agent_id)
         .execute(&state.db)
         .await
@@ -240,12 +241,7 @@ pub(crate) async fn build_announced(state: &Arc<SignalingState>, agent_id: &str,
 /// computer of this server would else be opened in place of the one meant.
 fn proven_id(agent_id: &str, build: &common::AgentBuild) -> Option<String> {
     let id = build.lunadesk_id.as_deref()?;
-    let proven = build.lunadesk_proof.as_deref().and_then(|p| p.split_once('.')).is_some_and(|(key, sig)| {
-        match (id_handshake::hex::decode::<32>(key), id_handshake::hex::decode::<64>(sig)) {
-            (Some(key), Some(sig)) => id_handshake::id::verify_host(id, &key, agent_id, &sig).is_ok(),
-            _ => false,
-        }
-    });
+    let proven = build.lunadesk_proof.as_deref().is_some_and(|proof| id_handshake::id::proven_key(id, agent_id, proof).is_some());
     if !proven {
         warn!("{} said a Lunadesk ID without a proof that it is its own: not kept", agent_id);
     }
@@ -265,8 +261,8 @@ fn checked_build(agent_id: &str, build: common::AgentBuild) -> Option<common::Ag
         .game_mouse
         .filter(|g| [common::GAME_MOUSE_USBIP, common::GAME_MOUSE_NONE, common::GAME_MOUSE_INSTALLABLE].contains(&g.as_str()));
     (version_ok && os_ok).then(|| common::AgentBuild {
+        lunadesk_proof: build.lunadesk_proof.filter(|_| lunadesk_id.is_some()),
         lunadesk_id,
-        lunadesk_proof: None,
         install: if install_ok { build.install } else { common::INSTALL_MANUAL.to_string() },
         game_mouse,
         ..build
@@ -749,7 +745,7 @@ mod tests {
                 lunadesk_proof: proof,
             };
             let kept = super::checked_build(agent, build).expect("the rest is kept all the same");
-            assert_eq!(kept.lunadesk_proof, None);
+            assert_eq!(kept.lunadesk_proof.is_some(), kept.lunadesk_id.is_some(), "the apps get the proof with the ID");
             kept.lunadesk_id
         };
         let proof = Some(format!("{}.{}", hex::encode(&id::public_key(&key)), hex::encode(&id::sign_host(&key, "h1"))));

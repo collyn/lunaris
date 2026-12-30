@@ -886,7 +886,10 @@ fn refresh_hosts(shown: bool) {
     }
     spawn(async move {
         let lists = hosts::load_lists(&hosts::lists_path(), &hosts::account_key(&account.username, &account.base_url));
-        let answer = hosts::fetch_hosts(&account, &lists).await;
+        let mut answer = hosts::fetch_hosts(&account, &lists).await;
+        for host in answer.iter_mut().flatten() {
+            host.keep_known_id(crate::id_app::known_key);
+        }
         REFRESH.lock().unwrap_or_else(|e| e.into_inner()).done(&account.token);
         let signed_out = with(|h| {
             // Of the account that is signed in now only.
@@ -1941,7 +1944,7 @@ mod tests {
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
             can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
-            lunadesk_id: String::new(),
+            lunadesk_id: String::new(), lunadesk_key: None,
         }
     }
 

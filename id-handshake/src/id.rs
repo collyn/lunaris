@@ -82,6 +82,17 @@ pub fn verify_host(id: &str, public_key: &[u8; 32], host: &str, signature: &[u8;
     verify(public_key, &[SERVER_LABEL, host.as_bytes()].concat(), signature)
 }
 
+/// The key in `proof` (hex of the public key, a dot, hex of `sign_host`'s
+/// signature) when it proves that `host` has the ID `id`. That says that the
+/// host has *a* key with this ID; whether it is the key of the computer
+/// known by the ID is for the one who knows it to compare.
+pub fn proven_key(id: &str, host: &str, proof: &str) -> Option<[u8; 32]> {
+    let (key, signature) = proof.split_once('.')?;
+    let key = crate::hex::decode::<32>(key)?;
+    verify_host(id, &key, host, &crate::hex::decode::<64>(signature)?).ok()?;
+    Some(key)
+}
+
 /// The viewer's signature in `connect` (§4.3): its key asks for the
 /// computer `computer` now (the hub's nonce).
 pub fn sign_connect(key: &SigningKey, nonce: &Nonce, computer: &str) -> [u8; 64] {

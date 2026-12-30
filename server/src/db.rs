@@ -329,6 +329,8 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         ("agent_guests", "ALTER TABLE hosts ADD COLUMN agent_guests INTEGER;"),
         // The ID it is called by through Lunadesk, proven (sources.rs), or NULL.
         ("agent_lunadesk_id", "ALTER TABLE hosts ADD COLUMN agent_lunadesk_id TEXT;"),
+        // That proof, for the apps to compare the ID's key; NULL without an ID.
+        ("agent_lunadesk_proof", "ALTER TABLE hosts ADD COLUMN agent_lunadesk_proof TEXT;"),
     ] {
         if !columns.iter().any(|c| c == column) {
             sqlx::query(add).execute(&pool).await?;

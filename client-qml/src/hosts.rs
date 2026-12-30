@@ -254,6 +254,9 @@ pub struct Host {
     /// The ID it is called by through Lunadesk, "" when the server does not
     /// know one: a computer called by that ID is this one.
     pub lunadesk_id: String,
+    /// The key it proved that ID with (`keep_known_id`).
+    #[serde(skip)]
+    pub lunadesk_key: Option<[u8; 32]>,
 }
 
 /// The list's id of a source: its computer's, then its own.
@@ -294,11 +297,15 @@ impl Host {
             address: String::new(),
             agent_name: String::new(),
             lunadesk_id: String::new(),
+            lunadesk_key: None,
         }
     }
 
     /// As the server lists it, nothing local yet.
     pub fn of(info: &HostInfo) -> Host {
+        let said = info.agent.as_ref().and_then(|a| Some((a.lunadesk_id.as_deref()?, a.lunadesk_proof.as_deref()?)));
+        let proven = said.and_then(|(id, proof)| Some((id.to_string(), id_handshake::id::proven_key(id, &info.id, proof)?)));
+        let (lunadesk_id, lunadesk_key) = proven.unzip();
         let status = match info.status {
             HostStatus::Online => "Online",
             HostStatus::Offline => "Offline",
@@ -325,7 +332,18 @@ impl Host {
             can_game_mouse: info.agent.as_ref().is_some_and(|a| a.game_mouse.as_deref() == Some(common::GAME_MOUSE_INSTALLABLE)),
             address: info.address.clone().unwrap_or_default(),
             agent_name: info.agent_name.clone().unwrap_or_default(),
-            lunadesk_id: info.agent.as_ref().and_then(|a| a.lunadesk_id.clone()).unwrap_or_default(),
+            lunadesk_id: lunadesk_id.unwrap_or_default(),
+            lunadesk_key,
+        }
+    }
+
+    /// Its ID stays only when this app was at that ID before and saw the same
+    /// key there (`seen`). An ID is short enough for someone on the same
+    /// server to make another key with it, whose computer would else open in
+    /// place of the one meant. Until then the ID leads to the computer itself.
+    pub fn keep_known_id(&mut self, seen: impl Fn(&str) -> Option<[u8; 32]>) {
+        if self.lunadesk_key.is_none() || seen(&self.lunadesk_id) != self.lunadesk_key {
+            (self.lunadesk_id, self.lunadesk_key) = (String::new(), None);
         }
     }
 
@@ -744,8 +762,32 @@ mod tests {
             can_wake: false,
             needs_approval: false, kind: String::new(), connector: String::new(), via: String::new(), can_files: true,
             can_restart: false, can_update: false, can_game_mouse: false, address: String::new(), agent_name: String::new(),
-            lunadesk_id: String::new(),
+            lunadesk_id: String::new(), lunadesk_key: None,
         }
+    }
+
+    #[test]
+    fn an_id_is_the_servers_computer_only_with_the_key_seen_there() {
+        use id_handshake::{hex, id};
+        let key = id::signing_key(&[9u8; 32]);
+        let public = id::public_key(&key);
+        let own = id::id_of(&public);
+        let of = |host: &str, said: &str| {
+            let proof = format!("{}.{}", hex::encode(&public), hex::encode(&id::sign_host(&key, "h1")));
+            let info = json!({ "id": host, "name": "A", "status": "Online", "ip_address": null, "server_codec_mode_support": null, "agent_connected": true, "needs_approval": false,
+                "agent": { "version": "0.12.3", "os": "linux", "install": "deb", "lunadesk_id": said, "lunadesk_proof": proof } });
+            Host::of(&serde_json::from_value(info).unwrap())
+        };
+        let kept = |mut host: Host, seen: Option<[u8; 32]>| {
+            host.keep_known_id(|asked| seen.filter(|_| asked == own));
+            host.lunadesk_id
+        };
+        assert_eq!(kept(of("h1", &own), Some(public)), own);
+        assert_eq!(kept(of("h1", &own), Some([7; 32])), "", "another key with the same ID");
+        assert_eq!(kept(of("h1", &own), None), "", "never used from here");
+        // The server is not believed either.
+        assert_eq!(of("h2", &own).lunadesk_id, "");
+        assert_eq!(of("h1", "123456789012").lunadesk_id, "");
     }
 
     #[test]

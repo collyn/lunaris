@@ -342,6 +342,11 @@ pub fn version() -> u64 {
     with(|s| s.version)
 }
 
+/// The key the computer `id` showed when it let this app in, None before.
+pub fn known_key(id: &str) -> Option<[u8; 32]> {
+    with(|s| s.computer(id).and_then(|c| hex::decode::<32>(&c.key)))
+}
+
 pub fn state(signed_in: bool) -> Value {
     with(|s| s.json(signed_in))
 }
