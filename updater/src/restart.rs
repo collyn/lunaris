@@ -34,6 +34,9 @@ pub struct Launch {
 }
 
 static LAUNCH: OnceLock<Launch> = OnceLock::new();
+/// The program file as it was when this process started ([`remember_launch`]).
+#[cfg(target_os = "linux")]
+static LAUNCH_FILE: OnceLock<Option<FileId>> = OnceLock::new();
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 static RELAUNCH_ARGS_FILTER: OnceLock<fn(&[OsString]) -> Vec<OsString>> = OnceLock::new();
 static EXTRA_ENV: std::sync::Mutex<Vec<(OsString, OsString)>> = std::sync::Mutex::new(Vec::new());
@@ -64,6 +67,8 @@ pub fn remember_launch() {
         env: std::env::vars_os().filter(|(k, _)| k != WAIT_PID_ENV).collect(),
         cwd: std::env::current_dir().ok(),
     });
+    #[cfg(target_os = "linux")]
+    let _ = LAUNCH_FILE.set(file_id(&relaunch_target()));
 }
 
 fn launch() -> Launch {
@@ -291,12 +296,21 @@ pub fn watch_step(start: &FileId, last: Option<&FileId>, now: Option<&FileId>) -
     }
 }
 
+/// Whether the program file is another one than this process was started
+/// from (Linux).
+#[cfg(target_os = "linux")]
+pub fn executable_replaced() -> bool {
+    let start = LAUNCH_FILE.get().cloned().flatten();
+    matches!((start, file_id(&relaunch_target())), (Some(start), Some(now)) if start != now)
+}
+
 /// Linux, headless agent: re-executes this program when its file is
-/// replaced (a package upgrade, a new AppImage). Looks every `interval`.
+/// replaced (a package upgrade, a new AppImage) after [`remember_launch`],
+/// also when that was before this call. Looks every `interval`.
 #[cfg(target_os = "linux")]
 pub fn watch_executable(interval: std::time::Duration) {
     let target = relaunch_target();
-    let Some(start) = file_id(&target) else { return };
+    let Some(start) = LAUNCH_FILE.get().cloned().flatten().or_else(|| file_id(&target)) else { return };
     std::thread::Builder::new()
         .name("exe-watch".into())
         .spawn(move || {

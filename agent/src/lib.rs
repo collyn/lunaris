@@ -592,7 +592,26 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     }
     // One agent per config (single.rs); a login entry that started a
     // second one beside the systemd service is fixed for the next login.
-    crate::single::hold(&config_path).await;
+    // A package upgrade or a new AppImage does not restart this headless
+    // agent: it starts the new program itself once its file was replaced,
+    // also while it waits for another agent below. Not with approval on
+    // stdio: whoever runs it restarts it.
+    #[cfg(target_os = "linux")]
+    if !args.approval_stdio {
+        updater::restart::watch_executable(std::time::Duration::from_secs(30));
+    }
+    let waited = crate::single::hold(&config_path).await;
+    // The other agent may have let go because an upgrade made it start
+    // again. This process is then the old program, which the capture
+    // service refuses (a black picture, 2026-12-31): the new one instead.
+    #[cfg(target_os = "linux")]
+    if waited && !args.approval_stdio && updater::restart::executable_replaced() {
+        info!("The program was replaced while this agent waited: starting the new version");
+        let e = updater::restart::restart_now();
+        warn!("Cannot start the new version: {}", e);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = waited;
     #[cfg(target_os = "linux")]
     if !args.system && !args.bridge_only {
         autostart::repair_login_entry();
@@ -686,14 +705,6 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if !args.approval_stdio {
         let joined = cli::joined(&config);
         approval::spawn_helper_listener(&config.server_url, joined, &config.client_unique_id);
-    }
-
-    // A package upgrade or a new AppImage does not restart this headless
-    // agent: it starts the new program itself once its file was replaced.
-    // Not with approval on stdio: whoever runs it restarts it.
-    #[cfg(target_os = "linux")]
-    if !args.approval_stdio {
-        updater::restart::watch_executable(std::time::Duration::from_secs(30));
     }
 
     // For `lunaris-agent status`: whether this agent runs and is connected.

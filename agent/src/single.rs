@@ -6,9 +6,10 @@
 
 /// Holds `<config>.lock` for the life of the process (unix: flock, released
 /// by the kernel when the process ends; not inherited across exec, the
-/// descriptor is close-on-exec). Waits while another agent holds it.
+/// descriptor is close-on-exec). Waits while another agent holds it; true
+/// when it had to.
 #[cfg(unix)]
-pub async fn hold(config_path: &str) {
+pub async fn hold(config_path: &str) -> bool {
     use std::os::unix::io::AsRawFd;
     let path = format!("{config_path}.lock");
     if let Some(dir) = std::path::Path::new(&path).parent() {
@@ -18,7 +19,7 @@ pub async fn hold(config_path: &str) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!("Cannot open {}: {} (a second agent with this config is not kept out)", path, e);
-            return;
+            return false;
         }
     };
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -33,17 +34,20 @@ pub async fn hold(config_path: &str) {
         .await
         {
             Ok((file, true)) => file,
-            _ => return,
+            _ => return true,
         };
         tracing::info!("The other agent stopped: starting");
         std::mem::forget(file);
-        return;
+        return true;
     }
     std::mem::forget(file);
+    false
 }
 
 #[cfg(not(unix))]
-pub async fn hold(_config_path: &str) {}
+pub async fn hold(_config_path: &str) -> bool {
+    false
+}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -63,7 +67,8 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(!second.is_finished(), "the second must wait");
         drop(first);
-        tokio::time::timeout(std::time::Duration::from_secs(5), second).await.expect("starts once the first stops").unwrap();
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(5), second).await.expect("starts once the first stops").unwrap();
+        assert!(waited);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
