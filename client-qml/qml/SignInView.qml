@@ -3,7 +3,9 @@ import QtQuick.Layouts
 
 // The home window's sign-in screen: the server's address, then a user name
 // and password (with the two-factor code when the account asks for one), or
-// a code approved on a device that is already signed in. Same steps and
+// a code approved in this computer's browser (opened at the page that asks,
+// with nothing to type when the browser is signed in) or on another device
+// that is signed in. Same steps and
 // wording as the web's sign-in page (web/src/App.tsx, DeviceLogin.tsx).
 // A server with a certificate of its own (self-signed) is asked about first:
 // its fingerprint is shown, and nothing is sent before the person agrees.
@@ -36,6 +38,13 @@ Item {
     readonly property bool codeExpired: step === "device" && String(signIn.code || "") !== "" && secondsLeft <= 0
 
     readonly property bool compact: height < 600
+    // The code is to be approved in this computer's browser: its page is
+    // opened once for each code (openedLink), and again by the button.
+    property bool browserWanted: false
+    property string openedLink: ""
+    property var openLink: function (link) { if (/^https?:\/\//.test(link)) Qt.openUrlExternally(link); }
+    // A server that gives no link leaves the code for another device.
+    readonly property bool inBrowser: browserWanted && (String(signIn.code || "") === "" || String(signIn.link || "") !== "")
     // A question that comes before anything is sent to the server.
     readonly property bool question: step === "certificate" || step === "unencrypted"
 
@@ -63,6 +72,11 @@ Item {
             secondsLeft = 0;
         }
         if (s.step !== "mfa") mfaField.text = "";
+        var link = s.step === "device" ? String(s.link || "") : "";
+        if (browserWanted && link !== "" && link !== openedLink) {
+            openedLink = link;
+            openLink(link);
+        }
     }
 
     /// The certificate's SHA-256 as people compare it: upper case, in groups
@@ -133,9 +147,11 @@ Item {
         home.signInMfa(code);
     }
 
-    function startDevice() {
+    /// A code to approve: in this computer's browser, or on another device.
+    function startDevice(browser) {
         if (busy || !home) return;
         if (!useServer()) return;
+        browserWanted = browser === true;
         passwordField.text = "";
         home.signInDevice();
     }
@@ -144,6 +160,7 @@ Item {
         if (!home) return;
         passwordField.text = "";
         mfaField.text = "";
+        browserWanted = false;
         home.cancelSignIn();
     }
 
@@ -231,7 +248,7 @@ Item {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: view.step === "mfa" ? I18n.t("Two-factor sign-in")
-                        : view.step === "device" ? I18n.t("Sign in with a code")
+                        : view.step === "device" ? (view.inBrowser ? I18n.t("Sign in with the browser") : I18n.t("Sign in with a code"))
                         : view.step === "certificate" ? I18n.t("Is this your server?")
                         : view.step === "unencrypted" ? I18n.t("This connection is not encrypted")
                         : I18n.t("Sign in to Lunaris")
@@ -327,12 +344,27 @@ Item {
                         enabled: !view.busy
                         onClicked: view.submitPassword()
                     }
-                    SecondaryButton {
-                        objectName: "signInWithCode"
+                    // Without the password: in the browser, which may be
+                    // signed in already, or with another device.
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: I18n.t("Sign in with a code")
-                        enabled: !view.busy
-                        onClicked: view.startDevice()
+                        spacing: 8
+                        SecondaryButton {
+                            objectName: "signInWithBrowser"
+                            Layout.fillWidth: true
+                            text: I18n.t("Use the browser")
+                            enabled: !view.busy
+                            Accessible.name: I18n.t("Sign in with the browser")
+                            onClicked: view.startDevice(true)
+                        }
+                        SecondaryButton {
+                            objectName: "signInWithCode"
+                            Layout.fillWidth: true
+                            text: I18n.t("Use a code")
+                            enabled: !view.busy
+                            Accessible.name: I18n.t("Sign in with a code")
+                            onClicked: view.startDevice(false)
+                        }
                     }
                 }
 
@@ -394,7 +426,7 @@ Item {
                         readonly property int side: view.compact ? 132 : 188
                         Layout.preferredWidth: side
                         Layout.preferredHeight: side
-                        visible: String(view.signIn.qr || "") !== "" && !view.codeExpired
+                        visible: String(view.signIn.qr || "") !== "" && !view.codeExpired && !view.inBrowser
                         radius: Theme.radiusSm
                         color: "#ffffff"
                         Image {
@@ -429,7 +461,8 @@ Item {
                         Layout.fillWidth: true
                         visible: !view.codeExpired
                         horizontalAlignment: Text.AlignHCenter
-                        text: I18n.t("Open Lunaris on a device where you are signed in, choose \"Sign in another device\" and approve this code, or scan the QR code with it.")
+                        text: view.inBrowser ? I18n.t("Your browser opens the server's page. Check that it shows this code, then choose Approve there.")
+                            : I18n.t("Open Lunaris on a device where you are signed in, choose \"Sign in another device\" and approve this code, or scan the QR code with it.")
                         color: Theme.text
                         font.pixelSize: 13
                         wrapMode: Text.WordWrap
@@ -460,6 +493,14 @@ Item {
                         color: view.codeExpired ? Theme.text : Theme.textMuted
                         font.pixelSize: view.codeExpired ? 13 : 12
                         wrapMode: Text.WordWrap
+                    }
+                    SecondaryButton {
+                        objectName: "signInOpenBrowser"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        visible: view.inBrowser && String(view.signIn.link || "") !== "" && !view.codeExpired
+                        text: I18n.t("Open the browser again")
+                        onClicked: view.openLink(String(view.signIn.link || ""))
                     }
                     PrimaryButton {
                         objectName: "signInNewCode"

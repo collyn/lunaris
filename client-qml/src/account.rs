@@ -789,7 +789,9 @@ pub async fn device_start(base_url: &str) -> Result<DeviceCode, AccountError> {
     let (Some(code), Some(poll_token)) = (text(&answer, "code"), text(&answer, "poll_token")) else {
         return Err(AccountError::unexpected());
     };
-    let link = text(&answer, "link").filter(|l| l.starts_with("https://") || l.starts_with("http://"));
+    // The app may open it in the browser (SignInView.qml): this server's own
+    // page, or none.
+    let link = text(&answer, "link").filter(|l| base_url_of(l).as_deref() == Some(base.as_str()));
     Ok(DeviceCode {
         qr: qr_png_data_url(link.as_deref().unwrap_or(&code)).unwrap_or_default(),
         link: link.unwrap_or_default(),
@@ -1257,6 +1259,16 @@ mod tests {
         assert_eq!(signed_in, SignedIn { base_url: server.base.clone(), token: "tok-secret-3".into(), username: "huy".into(), role: "admin".into() });
         // A token the server does not know has run out.
         assert_eq!(device_poll(&server.base, "ldl_other").await.unwrap(), DevicePoll::Expired);
+    }
+
+    #[tokio::test]
+    async fn device_code_link_of_another_site_is_not_used() {
+        for link in ["https://other.example/?login_code=BCDF-GHJK", "file:///etc/passwd", "javascript:alert(1)", ""] {
+            let server = serve(move |_| (200, json!({ "code": "BCDF-GHJK", "poll_token": "ldl_secret", "link": link }))).await;
+            let code = device_start(&server.base).await.unwrap();
+            assert_eq!((code.code.as_str(), code.link.as_str()), ("BCDF-GHJK", ""), "{link}");
+            assert_eq!(Some(code.qr), qr_png_data_url("BCDF-GHJK"), "the code itself: {link}");
+        }
     }
 
     #[tokio::test]

@@ -237,6 +237,57 @@ Item {
             verify(!item("signInDeviceForm").visible);
         }
 
+        // The page that asks is opened in this computer's browser, once for
+        // each code: a browser that is signed in needs one click.
+        function test_sign_in_with_the_browser() {
+            make(360, 480);
+            var opened = [];
+            view.openLink = function (link) { opened.push(link); };
+            type("signInServer", "192.168.1.10:8090");
+            mouseClick(item("signInWithBrowser"));
+            compare(home.calls, [["setServer", "192.168.1.10:8090"], ["signInDevice"]]);
+            // A question about the server first: nothing is opened for it.
+            home.put({ server: "http://192.168.1.10:8090", signIn: signIn({ step: "unencrypted" }) });
+            home.put({ busy: true, signIn: signIn({ step: "device" }) });
+            compare(opened, []);
+            home.put({ busy: false, signIn: device() });
+            compare(opened, ["https://lunaris.example:8090/?login_code=BCDF-GHJK"]);
+            compare(item("signInTitle").text, "Sign in with the browser");
+            compare(item("signInCode").text, "BCDF-GHJK");
+            verify(!item("signInQrFrame").visible);
+            checkFits();
+            shot("browser-360x480");
+            // The bridge's own count is no new code.
+            var next = device();
+            next.expiresIn = 1;
+            home.put({ signIn: next });
+            compare(opened.length, 1);
+            mouseClick(item("signInOpenBrowser"));
+            compare(opened.length, 2);
+            // A new code after this one ran out: its page.
+            tryVerify(function () { return item("signInNewCode").visible; }, 3000);
+            verify(!item("signInOpenBrowser").visible);
+            mouseClick(item("signInNewCode"));
+            var fresh = device();
+            fresh.code = "JKLM-NPQR";
+            fresh.link = "https://lunaris.example:8090/?login_code=JKLM-NPQR";
+            home.put({ signIn: fresh });
+            compare(opened[2], fresh.link);
+            // Cancelled, then with a code for another device: no browser.
+            mouseClick(item("signInCancel"));
+            home.put({ signIn: signIn({}) });
+            mouseClick(item("signInWithCode"));
+            home.put({ signIn: device() });
+            compare(opened.length, 3);
+            verify(item("signInQrFrame").visible);
+            verify(!item("signInOpenBrowser").visible);
+            I18n.lang = "vi";
+            view.browserWanted = true;
+            home.put({ signIn: device() });
+            checkFits();
+            shot("browser-vi-360x480");
+        }
+
         function test_expired_code_offers_a_new_one() {
             make(360, 480, { server: "https://lunaris.example:8090" });
             var d = device();
@@ -431,6 +482,9 @@ Item {
             make(360, 480, { server: "https://lunaris.example:8090", signIn: device() });
             checkFits();
             shot("device-vi-360x480");
+            home.put({ signIn: signIn({}) });
+            checkFits();
+            shot("idle-vi-360x480");
         }
     }
 }

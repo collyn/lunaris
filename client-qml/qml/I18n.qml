@@ -1037,6 +1037,11 @@ QtObject {
         // The app's home: signing in to a server (SignInView.qml, account.rs, home_bridge.rs)
         "Sign in to Lunaris": "Đăng nhập Lunaris",
         "Sign in with a code": "Đăng nhập bằng mã",
+        "Sign in with the browser": "Đăng nhập bằng trình duyệt",
+        "Use the browser": "Dùng trình duyệt",
+        "Use a code": "Dùng mã",
+        "Your browser opens the server's page. Check that it shows this code, then choose Approve there.": "Trình duyệt sẽ mở trang của máy chủ. Kiểm tra trang đó hiện đúng mã này rồi bấm Đồng ý.",
+        "Open the browser again": "Mở lại trình duyệt",
         "The address of your Lunaris web page, for example 192.168.1.10:8090.": "Địa chỉ trang web Lunaris của bạn, ví dụ 192.168.1.10:8090.",
         "Enter the 6-digit code from your authenticator app, or one of your recovery codes.": "Nhập mã 6 chữ số từ ứng dụng xác thực, hoặc một mã khôi phục của bạn.",
         "Open Lunaris on a device where you are signed in, choose \"Sign in another device\" and approve this code, or scan the QR code with it.": "Mở Lunaris trên một thiết bị bạn đã đăng nhập, chọn \"Đăng nhập thiết bị khác\" rồi đồng ý với mã này, hoặc dùng thiết bị đó quét mã QR.",
