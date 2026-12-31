@@ -590,6 +590,15 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if args.approval_stdio {
         approval::attach_stdio();
     }
+    // The login entry beside the systemd service (Cinnamon): the service's.
+    #[cfg(target_os = "linux")]
+    if !args.system && !args.bridge_only && !args.approval_stdio {
+        let config = config_path.clone();
+        if tokio::task::spawn_blocking(move || autostart::service_runs_instead(&config)).await.unwrap_or(false) {
+            info!("The systemd user service lunaris-agent runs this computer's agent: this second one ends (systemctl --user stop lunaris-agent, to run it by hand)");
+            return Ok(());
+        }
+    }
     // One agent per config (single.rs); a login entry that started a
     // second one beside the systemd service is fixed for the next login.
     // A package upgrade or a new AppImage does not restart this headless

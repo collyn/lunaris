@@ -1337,6 +1337,7 @@ QtObject {
         "Two-step code": "Mã xác thực hai bước",
         "Unblock": "Bỏ chặn",
         "Up to date": "Mới nhất",
+        "Version %1 is installed, but sharing still runs the old one. Restart it to change over; open sessions end.": "Đã cài phiên bản %1, nhưng phần chia sẻ vẫn chạy bản cũ. Hãy khởi động lại để chuyển sang; các phiên đang mở sẽ kết thúc.",
         "Update now": "Cập nhật ngay",
         "Updating…": "Đang cập nhật…",
         "Use another server": "Dùng máy chủ khác",

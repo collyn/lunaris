@@ -262,6 +262,38 @@ fn autostart_entry(exe: &str, config: &str, hidden_under_systemd: bool) -> Strin
     )
 }
 
+/// Whether the systemd user service runs this computer's agent, and this
+/// process (not the service) is a second one for the same config, which then
+/// has nothing to do. Cinnamon starts the login entry whatever the entry says
+/// of systemd: the two then took turns at every restart, and the one that
+/// waited was an old program after an upgrade. The service may start a moment
+/// later than the entry: waits for it, when it is enabled. Blocking.
+pub fn service_runs_instead(config: &str) -> bool {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if !systemd_runs() || in_user_service(&cgroup) {
+        return false;
+    }
+    let Ok(config_home) = config_home() else { return false };
+    let default = config_home.join("lunaris-agent").join("agent_config.json");
+    let enabled = config_home.join("systemd").join("user").join("graphical-session.target.wants").join(USER_UNIT);
+    if canonical(config) != canonical(&default.to_string_lossy()) || !enabled.exists() {
+        return false;
+    }
+    for _ in 0..10 {
+        if user_systemctl(&["is-active", "--quiet", USER_UNIT]) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    // A desktop without graphical-session.target: the entry is its start.
+    false
+}
+
+/// Whether /proc/self/cgroup is the user service's.
+fn in_user_service(cgroup: &str) -> bool {
+    cgroup.lines().any(|l| l.split('/').any(|part| part == USER_UNIT))
+}
+
 /// The login entry an earlier `--enroll` wrote for a systemd desktop lacks
 /// `X-systemd-skip=true`: added (only that line), so the next login runs
 /// the service alone. Nothing else in the file is changed.
@@ -451,6 +483,14 @@ mod tests {
         assert_eq!(apprun_of(Path::new("/usr/bin/lunaris-agent")), None);
         assert_eq!(apprun_of(&dir.join("lunaris-agent")), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_service_is_told_from_the_login_entry() {
+        let of = |unit: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n");
+        assert!(in_user_service(&of("lunaris-agent.service")));
+        assert!(!in_user_service(&of("app-cinnamon-lunaris-agent-78813.scope")));
+        assert!(!in_user_service(""));
     }
 
     #[test]

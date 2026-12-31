@@ -53,6 +53,8 @@ HomePage {
     property var openSettings: function (permission) {
         Qt.openUrlExternally("x-apple.systempreferences:com.apple.preference.security?" + (permission === "screen_recording" ? "Privacy_ScreenCapture" : "Privacy_Accessibility"));
     }
+    // A new version is there, and the agent that runs is not it yet.
+    readonly property bool updated: String(m.waiting || "") !== "" && !(m.update && m.update.newer === true)
     function clearForm() { passwordField.text = ""; codeField.text = ""; joinField.text = ""; }
     function since(at, minute) {
         var min = Math.floor(Math.max(0, Date.now() / 1000 - at) / 60);
@@ -408,7 +410,7 @@ HomePage {
                     PrimaryButton { objectName: "hereServerSetup"; visible: page.own.setup === true; text: I18n.t("Create the administrator account"); onClicked: page.openLink(String(page.own.page)) }
                     SecondaryButton { objectName: "hereServerPage"; visible: page.own.answers === true && page.own.setup !== true; text: I18n.t("Open web page"); onClicked: page.openLink(String(page.own.page)) }
                     SecondaryButton { objectName: "hereServerMake"; visible: page.own.installed !== true && page.own.canSetUp === true; enabled: !page.busy; text: I18n.t("Set up a server here"); onClicked: page.home.machineServerSetUp() }
-                    SecondaryButton { objectName: "hereServerGet"; visible: page.own.installed !== true && page.own.canSetUp !== true; text: I18n.t("Get the server"); onClicked: page.openLink("https://lunadesk.net/lunaris/download") }
+                    SecondaryButton { objectName: "hereServerGet"; visible: page.own.installed !== true && page.own.canSetUp !== true; text: I18n.t("Get the server"); onClicked: page.openLink("https://lunadesk.net/#install") }
                 }
                 Said { objectName: "hereOwnServerSaid"; about: "ownServer" }
             },
@@ -421,6 +423,7 @@ HomePage {
                     title: page.m.update && page.m.update.newer === true ? I18n.t("Version %1 is available").arg(page.m.update.latest) : I18n.t("Version %1").arg(page.m.version || "")
                     hint: page.m.busy === "update" ? I18n.t("Downloading and checking the release, then installing it. You may be asked for an administrator's password.")
                         : page.m.update && page.m.update.newer === true ? I18n.t("This computer runs %1.").arg(page.m.version || "")
+                        : page.updated ? I18n.t("Version %1 is installed, but sharing still runs the old one. Restart it to change over; open sessions end.").arg(page.m.waiting)
                         : page.m.checking === true ? I18n.t("Checking…") : page.m.update ? I18n.t("Up to date") : ""
                     PrimaryButton {
                         objectName: "hereUpdate"
@@ -429,7 +432,8 @@ HomePage {
                         text: page.m.busy === "update" ? I18n.t("Updating…") : page.m.update && page.m.update.how === "page" ? I18n.t("Open the releases page") : I18n.t("Update now")
                         onClicked: if (page.m.update.how === "page") page.openLink(String(page.m.update.page)); else page.home.machineUpdate()
                     }
-                    SecondaryButton { objectName: "hereCheck"; visible: !(page.m.update && page.m.update.newer === true); enabled: page.m.checking !== true; text: I18n.t("Check for updates"); onClicked: page.home.machineCheckUpdate() }
+                    PrimaryButton { objectName: "hereChangeOver"; visible: page.updated; enabled: !page.busy; text: I18n.t("Restart"); onClicked: page.home.machineRestart() }
+                    SecondaryButton { objectName: "hereCheck"; visible: !page.updated && !(page.m.update && page.m.update.newer === true); enabled: page.m.checking !== true; text: I18n.t("Check for updates"); onClicked: page.home.machineCheckUpdate() }
                 }
                 SettingLine {
                     visible: typeof page.m.autostart === "boolean"

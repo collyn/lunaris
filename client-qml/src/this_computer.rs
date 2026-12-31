@@ -5,7 +5,8 @@
 //!
 //!   { "known": bool, "running": bool, "connected": bool, "leaving": bool,
 //!     "joined": bool|null, "autostart": bool|null, "name": "", "server": "",
-//!     "version": "", "throughLunadesk": bool,
+//!     "version": "", "waiting": "<a version that is installed, while the
+//!       agent that runs is still another one>" | "", "throughLunadesk": bool,
 //!     "missing": [ "screen_recording" | "accessibility" ] (macOS: what it
 //!       does not allow the agent yet),
 //!     "people": null | [ { "id", "name", "since", "viewerId" } ],
@@ -110,6 +111,11 @@ impl State {
             "name": text("name"),
             "server": text("server"),
             "version": status["running_version"].as_str().or(status["version"].as_str()).unwrap_or(""),
+            // Another one than runs: installed, and not started yet.
+            "waiting": match (status["running_version"].as_str(), status["version"].as_str()) {
+                (Some(runs), Some(installed)) if runs != installed => installed,
+                _ => "",
+            },
             "throughLunadesk": on("through_lunadesk"),
             "missing": missing(&status),
             "people": self.people.as_ref().map(|all| all.iter().map(|p| json!({

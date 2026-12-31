@@ -154,13 +154,25 @@ Item {
             verify(!part("herePeople").visible);
         }
 
+        function test_an_installed_version_that_does_not_run_yet() {
+            verify(!part("hereChangeOver").visible && part("hereCheck").visible);
+            home.putMachine({ version: "0.13.0", waiting: "0.13.1", update: { latest: "0.13.1", newer: false, how: "deb", page: "" } });
+            verify(part("hereChangeOver").visible && !part("hereCheck").visible);
+            shot("change-over");
+            press("hereChangeOver");
+            compare(home.calls, [["machineRestart"]]);
+            // A newer one yet: that first.
+            home.putMachine({ update: { latest: "0.13.2", newer: true, how: "deb", page: "" } });
+            verify(!part("hereChangeOver").visible && part("hereUpdate").visible);
+        }
+
         function test_the_server_on_this_computer() {
             // Not looked yet: nothing is said about it.
             verify(!part("hereOwnServer").visible);
             home.putMachine({ ownServer: { installed: false, is: "", page: "", answers: false, setup: false } });
             verify(part("hereOwnServer").visible && !part("hereServerSwitch").visible);
             press("hereServerGet");
-            compare(links, ["https://lunadesk.net/lunaris/download"]);
+            compare(links, ["https://lunadesk.net/#install"]);
             // The full package brought one along.
             verify(!part("hereServerMake").visible);
             home.putMachine({ ownServer: { installed: false, canSetUp: true, is: "", page: "", answers: false, setup: false } });
