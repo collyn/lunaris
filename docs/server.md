@@ -1,6 +1,6 @@
 # Lunaris server: install and run
 
-Every way to install the server, its settings, backups and updates. The short version is in the [README](../README.md#install).
+Every way to install the server, its settings, backups and updates. The short version is in the [README](../README.md#your-own-server-optional).
 
 [← Back to the README](../README.md)
 

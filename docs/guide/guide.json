@@ -1,0 +1,43 @@
+{
+  "sections": [
+    { "title": { "en": "Start here", "vi": "Bắt đầu" }, "pages": [
+      { "slug": "quick-start", "en": "Quick start", "vi": "Bắt đầu nhanh" },
+      { "slug": "install", "en": "Install, update, remove", "vi": "Cài đặt, cập nhật, gỡ bỏ" },
+      { "slug": "connect-by-id", "en": "Connect by ID", "vi": "Kết nối bằng ID" },
+      { "slug": "this-computer", "en": "This computer: who may connect", "vi": "Máy này: ai được kết nối" }
+    ] },
+    { "title": { "en": "The Lunaris app", "vi": "Ứng dụng Lunaris" }, "pages": [
+      { "slug": "computers", "en": "Your computers", "vi": "Danh sách máy tính" },
+      { "slug": "sign-in", "en": "Sign in to a server", "vi": "Đăng nhập vào server" },
+      { "slug": "tabs-and-windows", "en": "Tabs and windows", "vi": "Tab và cửa sổ" },
+      { "slug": "app-settings", "en": "App settings", "vi": "Cài đặt của ứng dụng" }
+    ] },
+    { "title": { "en": "In a session", "vi": "Trong phiên điều khiển" }, "pages": [
+      { "slug": "session", "en": "Controlling a computer", "vi": "Điều khiển máy tính" },
+      { "slug": "stream-settings", "en": "Picture, sound and stream settings", "vi": "Cài đặt hình, tiếng và stream" },
+      { "slug": "keyboard-and-mouse", "en": "Keyboard, mouse and gamepad", "vi": "Bàn phím, chuột và tay cầm" },
+      { "slug": "phone-and-tablet", "en": "On a phone or tablet", "vi": "Trên điện thoại, máy tính bảng" },
+      { "slug": "files", "en": "Files and clipboard", "vi": "File và bộ nhớ tạm" },
+      { "slug": "chat", "en": "Chat", "vi": "Trò chuyện" },
+      { "slug": "application-windows", "en": "One application in its own window", "vi": "Mở riêng một ứng dụng" }
+    ] },
+    { "title": { "en": "Your own server", "vi": "Server của riêng bạn" }, "pages": [
+      { "slug": "server-setup", "en": "Set up a server", "vi": "Dựng server" },
+      { "slug": "add-computers", "en": "Add computers", "vi": "Thêm máy tính" },
+      { "slug": "other-computers", "en": "RustDesk, Sunshine, RDP and VNC", "vi": "RustDesk, Sunshine, RDP và VNC" },
+      { "slug": "remote-access", "en": "Reach it from outside", "vi": "Truy cập từ bên ngoài" },
+      { "slug": "server-settings", "en": "Server settings and updates", "vi": "Cài đặt và cập nhật server" }
+    ] },
+    { "title": { "en": "People and administration", "vi": "Người dùng và quản trị" }, "pages": [
+      { "slug": "users-and-groups", "en": "Users, groups and rights", "vi": "Người dùng, nhóm và quyền" },
+      { "slug": "account-security", "en": "Your account and two-step sign-in", "vi": "Tài khoản và xác thực hai bước" },
+      { "slug": "invites", "en": "Invite someone with a link", "vi": "Mời người khác bằng liên kết" },
+      { "slug": "manage-computers", "en": "Look after computers from afar", "vi": "Quản lý máy từ xa" },
+      { "slug": "sessions-and-log", "en": "Open sessions and the log", "vi": "Phiên đang mở và nhật ký" }
+    ] },
+    { "title": { "en": "Help", "vi": "Trợ giúp" }, "pages": [
+      { "slug": "troubleshooting", "en": "When something does not work", "vi": "Khi gặp sự cố" },
+      { "slug": "command-line", "en": "Command line", "vi": "Dòng lệnh" }
+    ] }
+  ]
+}

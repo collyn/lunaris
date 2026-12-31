@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Sample screens of remote computers for the pictures (make.sh): drawn
+     here, nobody's real screen. #work, #design, #server -->
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0}body{width:1600px;height:900px;overflow:hidden;font:15px/1.5 "Noto Sans",sans-serif;color:#1c2430;position:relative}
+.win{position:absolute;background:#fff;border-radius:10px;box-shadow:0 24px 70px #0007;overflow:hidden}
+.bar{height:38px;background:#eef1f5;display:flex;align-items:center;padding:0 14px;gap:8px;font-weight:600;font-size:13px}
+.bar i{width:12px;height:12px;border-radius:50%;background:#c5ccd6}.bar span{margin-left:10px}
+.dock{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:12px;padding:10px 14px;border-radius:18px;background:#ffffff40}
+.dock b{width:46px;height:46px;border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #e3e7ec;padding:7px 12px;text-align:left}th{background:#f6f8fa}td.n{text-align:right}
+pre{font:15px/1.6 "Noto Sans Mono",monospace;padding:20px;color:#d6deeb}
+</style>
+<body></body>
+<script>
+const dock='<div class="dock">'+['#2f80ed','#27ae60','#f2994a','#eb5757','#9b51e0','#56ccf2'].map(c=>`<b style="background:${c}"></b>`).join('')+'</div>'
+const win=(x,y,w,h,t,inner,dark)=>`<div class="win" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;${dark?'background:#0f1b2d':''}"><div class="bar" ${dark?'style="background:#1a2a41;color:#cbd6e6"':''}><i></i><i></i><i></i><span>${t}</span></div>${inner}</div>`
+const rows=[['January','412','38,400'],['February','388','36,150'],['March','455','42,900'],['April','470','44,310'],['May','502','47,820'],['June','531','50,240'],['July','498','47,010'],['August','476','45,300'],['September','540','51,730']]
+const sheet=`<table><tr><th>Month</th><th>Orders</th><th>Income</th></tr>${rows.map(r=>`<tr><td>${r[0]}</td><td class="n">${r[1]}</td><td class="n">${r[2]}</td></tr>`).join('')}</table>`
+const bars=`<svg viewBox="0 0 600 330" width="600" height="330">${rows.map((r,i)=>`<rect x="${36+i*60}" y="${300-(r[1]-300)*1.1}" width="36" height="${(r[1]-300)*1.1}" rx="5" fill="#2f80ed"/>`).join('')}<path d="M24 300H580" stroke="#c5ccd6"/></svg>`
+const shape=`<svg viewBox="0 0 900 560" width="900" height="560"><rect width="900" height="560" fill="#fbf7f0"/><circle cx="640" cy="180" r="90" fill="#f2b84b"/><path d="M0 420 220 190 380 350 520 220 900 470V560H0Z" fill="#2d6a6a"/><path d="M0 500 300 330 560 470 760 380 900 450V560H0Z" fill="#17494d"/></svg>`
+const code=`<pre>$ systemctl status web
+<span style="color:#7fdb8a">●</span> web.service - Company website
+     Active: <span style="color:#7fdb8a">active (running)</span>
+$ df -h /srv
+Size  Used Avail Use% Mounted on
+916G  312G  558G  36% /srv
+$ tail -f build.log
+[ 71%] Building report module
+[ 84%] Building search module
+[100%] <span style="color:#7fdb8a">Built target site</span>
+$ <span style="background:#d6deeb">&nbsp;</span></pre>`
+const kinds={
+ work:['linear-gradient(135deg,#1e3c72,#2a69ac 55%,#68b0e0)',win(90,110,700,440,'Sales 2026',sheet)+win(840,190,640,400,'Orders by month',`<div style="padding:12px 18px">${bars}</div>`)+dock],
+ design:['linear-gradient(135deg,#c86b5a,#7a3d78 60%,#2b2350)',win(260,120,1080,610,'Poster',`<div style="display:flex"><div style="width:180px;height:572px;background:#f6f8fa;padding:18px;line-height:2.1">Layers<br>Sun<br>Hills<br>Lake<br>Paper</div>${shape}</div>`)+dock],
+ server:['linear-gradient(135deg,#20252d,#3a4654)',win(180,100,1040,560,'Terminal',code,true)+dock],
+}
+const [bg,html]=kinds[location.hash.slice(1)]||kinds.work
+document.body.style.background=bg;document.body.innerHTML=html
+</script>
