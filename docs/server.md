@@ -35,6 +35,18 @@ sent, and the page removes it), so nobody has to copy it. Closed that page?
 Run the installer again, or type the code from
 `%ProgramData%\Lunaris\Server\setup_code.txt`.
 
+**Linux and Mac, from the app** (the full package): install
+`Lunaris-<version>-…-Full` (`.deb`, `.rpm`, `.pkg.tar.zst`, or the Mac's
+`.zip`), open Lunaris → **This computer** → **Set up a server here** and
+confirm as an administrator. The server is installed and started as below
+and its page opens to create the administrator; the setup code goes along in
+the address, as on Windows. Without a desktop:
+`sudo /usr/lib/lunaris/lunaris-server install`. The package itself sets up
+no server, and leaves one that is there alone: from then on the server has
+its own updates (**Administration → Server**; on a Mac install a newer one by
+hand). An update of the app installs the package without the server's
+program, which a server that was set up does not need any more.
+
 **Linux** (static binary, any distro, x86_64 or ARM64):
 
 ```bash

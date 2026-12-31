@@ -20,6 +20,7 @@
 //!       "name": "", "phase": "connected"|"connecting"|"reconnecting"|…,
 //!       "error": "", "twoStep": bool, "qr": "<picture of the address>" },
 //!     "ownServer": null (not looked yet) | { "installed": bool,
+//!       "canSetUp": bool (none is, and this package brought one along),
 //!       "is": "on"|"starting"|"off"|"failed"|"", "page": "", "answers": bool,
 //!       "setup": bool (it has no administrator yet) } }
 //!
@@ -257,7 +258,7 @@ async fn server_page(port: u16) -> Option<bool> {
 async fn ask_own_server() {
     let found = tokio::task::spawn_blocking(own_server::look).await.ok().flatten();
     let shown = match found {
-        None => json!({ "installed": false, "is": "", "page": "", "answers": false, "setup": false }),
+        None => json!({ "installed": false, "canSetUp": own_server::bundled().is_some(), "is": "", "page": "", "answers": false, "setup": false }),
         Some(server) => {
             let is = match server.is {
                 own_server::Is::On => "on",
@@ -266,7 +267,7 @@ async fn ask_own_server() {
                 own_server::Is::Failed => "failed",
             };
             let page = if server.is == own_server::Is::On { server_page(server.port).await } else { None };
-            json!({ "installed": true, "is": is, "page": format!("http://localhost:{}/", server.port), "answers": page.is_some(), "setup": page == Some(true) })
+            json!({ "installed": true, "canSetUp": false, "is": is, "page": format!("http://localhost:{}/", server.port), "answers": page.is_some(), "setup": page == Some(true) })
         }
     };
     with(|s| {
@@ -283,6 +284,21 @@ pub fn own_server(on: bool) {
         let done = own_server::switch(on);
         with(|s| s.own_server_at = None);
         done
+    });
+}
+
+/// The server this package brought along becomes this computer's; its page
+/// opens to make its administrator.
+pub fn own_server_set_up() {
+    change("ownServer", "serverSetUp", "", || {
+        let page = own_server::set_up();
+        with(|s| s.own_server_at = None);
+        let page = page?;
+        with(|s| {
+            s.link = page;
+            s.version += 1;
+        });
+        Ok(())
     });
 }
 

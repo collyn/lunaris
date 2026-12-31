@@ -3,9 +3,14 @@
 //! service (systemd on Linux, a Windows service on Windows, a launchd
 //! LaunchDaemon on macOS).
 
-const USAGE_INSTALL: &str = "lunaris-server install [--port <port>]";
+const USAGE_INSTALL: &str = "lunaris-server install [--port <port>] [--show-setup-code]";
 
-/// Parses `--port <n>` (the only install option).
+/// What `--show-setup-code` puts before the code (agent/src/own_server.rs
+/// reads it).
+#[cfg_attr(windows, allow(dead_code))]
+const SETUP_CODE_LINE: &str = "setup-code: ";
+
+/// Parses `--port <n>`. (`--show-setup-code` is `show_setup_code`'s.)
 fn parse_port(args: &[String]) -> Result<Option<u16>, String> {
     let mut port = None;
     let mut it = args.iter();
@@ -15,10 +20,26 @@ fn parse_port(args: &[String]) -> Result<Option<u16>, String> {
                 let v = it.next().ok_or("--port needs a value")?;
                 port = Some(v.parse::<u16>().map_err(|_| format!("invalid port: {v}"))?);
             }
+            SHOW_CODE => {}
             other => return Err(format!("unknown option: {other}\nusage: {USAGE_INSTALL}")),
         }
     }
     Ok(port)
+}
+
+const SHOW_CODE: &str = "--show-setup-code";
+
+/// For the app, which sets the server up for the person at the computer
+/// (agent/src/own_server.rs) and opens its page with the code in the
+/// address: the code as the last line, when there is one. Never printed
+/// without the option.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn show_setup_code(args: &[String], data_dir: &std::path::Path) {
+    if args.iter().any(|a| a == SHOW_CODE) {
+        if let Ok(code) = std::fs::read_to_string(data_dir.join(crate::setup::CODE_FILE)) {
+            println!("{SETUP_CODE_LINE}{}", code.trim());
+        }
+    }
 }
 
 fn default_env_file(port: u16) -> String {
@@ -227,6 +248,7 @@ mod imp {
         print_summary(Path::new(DATA_DIR), ENV_FILE, env_port().unwrap_or(8090), existing_db);
         println!();
         println!("Manage it with: systemctl status|restart|stop {SERVICE}   (logs: journalctl -u {SERVICE})");
+        show_setup_code(args, Path::new(DATA_DIR));
         Ok(())
     }
 
@@ -661,6 +683,9 @@ mod imp {
             std::fs::create_dir_all("/usr/local/bin").map_err(|e| format!("/usr/local/bin: {e}"))?;
             let tmp = format!("{BIN_PATH}.new");
             std::fs::copy(&exe, &tmp).map_err(|e| format!("copy to {tmp}: {e}"))?;
+            // The copy keeps the mark of a download, with which launchd may
+            // not start it. (Without the mark this fails: nothing to do.)
+            let _ = Command::new("/usr/bin/xattr").args(["-d", "com.apple.quarantine", &tmp]).output();
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             std::fs::rename(&tmp, BIN_PATH).map_err(|e| format!("install {BIN_PATH}: {e}"))?;
         }
@@ -691,6 +716,7 @@ mod imp {
         println!();
         println!("Manage it with: sudo launchctl kickstart -k system/{LABEL} (restart), sudo lunaris-server status");
         println!("Log: {LOG_FILE}");
+        show_setup_code(args, Path::new(DATA_DIR));
         Ok(())
     }
 
@@ -751,6 +777,7 @@ mod tests {
     fn parses_port_option() {
         assert_eq!(super::parse_port(&["--port".into(), "9000".into()]), Ok(Some(9000)));
         assert_eq!(super::parse_port(&[]), Ok(None));
+        assert_eq!(super::parse_port(&["--show-setup-code".into(), "--port".into(), "9000".into()]), Ok(Some(9000)));
         assert!(super::parse_port(&["--bogus".into()]).is_err());
     }
 }

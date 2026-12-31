@@ -392,7 +392,8 @@ HomePage {
                 }
                 Note {
                     objectName: "hereServerState"
-                    text: page.own.installed !== true ? I18n.t("There is none. It is only needed to manage several computers and accounts yourself, and this computer would have to stay on.")
+                    text: page.m.busy === "serverSetUp" ? I18n.t("Setting the server up… Its page opens when it is ready.")
+                        : page.own.installed !== true ? I18n.t("There is none. It is only needed to manage several computers and accounts yourself, and this computer would have to stay on.")
                         : page.m.busy === "serverOn" ? I18n.t("Turning the server on…") : page.m.busy === "serverOff" ? I18n.t("Turning the server off…")
                         : page.own.is === "failed" ? I18n.t("The server stopped because of an error. Turn it on to try again.")
                         : page.own.is === "off" ? I18n.t("Off. Nobody can sign in to it, and it does not start with the computer.")
@@ -406,7 +407,8 @@ HomePage {
                     visible: page.own.installed !== true || page.own.answers === true
                     PrimaryButton { objectName: "hereServerSetup"; visible: page.own.setup === true; text: I18n.t("Create the administrator account"); onClicked: page.openLink(String(page.own.page)) }
                     SecondaryButton { objectName: "hereServerPage"; visible: page.own.answers === true && page.own.setup !== true; text: I18n.t("Open web page"); onClicked: page.openLink(String(page.own.page)) }
-                    SecondaryButton { objectName: "hereServerGet"; visible: page.own.installed !== true; text: I18n.t("Get the server"); onClicked: page.openLink("https://lunadesk.net/lunaris/download") }
+                    SecondaryButton { objectName: "hereServerMake"; visible: page.own.installed !== true && page.own.canSetUp === true; enabled: !page.busy; text: I18n.t("Set up a server here"); onClicked: page.home.machineServerSetUp() }
+                    SecondaryButton { objectName: "hereServerGet"; visible: page.own.installed !== true && page.own.canSetUp !== true; text: I18n.t("Get the server"); onClicked: page.openLink("https://lunadesk.net/lunaris/download") }
                 }
                 Said { objectName: "hereOwnServerSaid"; about: "ownServer" }
             },

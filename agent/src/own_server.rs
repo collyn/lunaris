@@ -5,9 +5,15 @@
 //! `dev.lunaris.server`. Reading asks nobody; a change is made by the
 //! system's own tool, after its question for an administrator.
 //!
+//! The full packages of the app (Linux, macOS) carry the server's program
+//! too, not installed: [`set_up`] runs its own `install`. From then on it is
+//! a server like any other, with its own updates; a later update of the app
+//! may leave the program out again.
+//!
 //! Off is stopped, and not started with the computer either; its data and
 //! settings stay.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +39,10 @@ const CHANGE_WAIT: Duration = Duration::from_secs(30);
 pub const MSG_NOT_THERE: &str = "There is no Lunaris server on this computer.";
 pub const MSG_NOT_STARTED: &str = "The server did not start.";
 pub const MSG_NOT_STOPPED: &str = "The server did not stop.";
+pub const MSG_NOT_SET_UP: &str = "The server could not be set up.";
+/// The server's line with its one-time setup code (server/src/service.rs).
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+const SETUP_CODE_LINE: &str = "setup-code: ";
 
 /// None: no server is installed here.
 pub fn look() -> Option<OwnServer> {
@@ -56,6 +66,51 @@ pub fn switch(on: bool) -> Result<(), String> {
             _ => std::thread::sleep(Duration::from_millis(400)),
         }
     }
+}
+
+/// The server's program in this app's package (the full one), for a
+/// computer without a server.
+pub fn bundled() -> Option<PathBuf> {
+    imp::bundled().filter(|p| p.is_file())
+}
+
+/// Installs the bundled server as this computer's and starts it, after one
+/// question for an administrator. Blocks until it answers. The address of
+/// its page; while it has no administrator yet, with its setup code (the
+/// part after the `#` is not sent, and the page removes it).
+pub fn set_up() -> Result<String, String> {
+    if imp::is().is_some() {
+        // Set up in the meantime: nothing is installed over it.
+        return look().map(|s| page_address(s.port, None)).ok_or_else(|| MSG_NOT_THERE.into());
+    }
+    let printed = imp::install(&bundled().ok_or(MSG_NOT_THERE)?)?;
+    let port = imp::port().unwrap_or(DEFAULT_PORT);
+    let until = Instant::now() + CHANGE_WAIT;
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    while std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err() {
+        if Instant::now() > until {
+            return Err(MSG_NOT_STARTED.into());
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    Ok(page_address(port, setup_code(&printed)))
+}
+
+fn page_address(port: u16, code: Option<&str>) -> String {
+    format!("http://localhost:{port}/{}", code.map(|c| format!("#setup-{c}")).unwrap_or_default())
+}
+
+/// (osascript ends its lines with a carriage return.)
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn setup_code(printed: &str) -> Option<&str> {
+    let code = printed.split(['\n', '\r']).find_map(|l| l.strip_prefix(SETUP_CODE_LINE))?.trim();
+    let ok = (8..=128).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    ok.then_some(code)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", test)))]
+fn setup_code(_: &str) -> Option<&str> {
+    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -85,6 +140,28 @@ mod imp {
     use std::process::{Command, Stdio};
 
     const UNIT: &str = "lunaris-server.service";
+    /// Of the full packages (scripts/packaging/linux/make-full.sh).
+    const BUNDLED: &str = "/usr/lib/lunaris/lunaris-server";
+
+    pub fn bundled() -> Option<PathBuf> {
+        // Its `install` makes a systemd service.
+        std::path::Path::new("/run/systemd/system").exists().then(|| BUNDLED.into())
+    }
+
+    pub fn install(program: &std::path::Path) -> Result<String, String> {
+        let out = Command::new("pkexec").arg(program).args(["install", "--show-setup-code"]).stdin(Stdio::null()).output().map_err(|e| {
+            eprintln!("pkexec: {e}");
+            MSG_NOT_SET_UP.to_string()
+        })?;
+        match out.status.code() {
+            Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            Some(126 | 127) => Err(MSG_NOT_ADMIN.into()),
+            _ => {
+                eprintln!("lunaris-server install: {}", String::from_utf8_lossy(&out.stderr).trim());
+                Err(MSG_NOT_SET_UP.into())
+            }
+        }
+    }
 
     pub fn is() -> Option<Is> {
         let out = Command::new("systemctl").args(["show", UNIT, "-p", "LoadState", "-p", "ActiveState"]).stdin(Stdio::null()).output().ok()?;
@@ -125,6 +202,33 @@ mod imp {
 
     const LABEL: &str = "dev.lunaris.server";
     const PLIST: &str = "/Library/LaunchDaemons/dev.lunaris.server.plist";
+
+    /// Lunaris.app/Contents/Helpers/lunaris-server (make-app.sh).
+    pub fn bundled() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.parent()?.parent()?.join("Helpers").join("lunaris-server"))
+    }
+
+    pub fn install(program: &std::path::Path) -> Result<String, String> {
+        // The path as an argument: nothing in it is read as script.
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv"])
+            .args(["-e", "do shell script (quoted form of item 1 of argv) & \" install --show-setup-code\" with administrator privileges"])
+            .args(["-e", "end run"])
+            .arg(program)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| MSG_NOT_SET_UP)?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let why = String::from_utf8_lossy(&out.stderr);
+        if why.contains("-128") {
+            return Err(MSG_NOT_ADMIN.into());
+        }
+        eprintln!("lunaris-server install: {}", why.trim());
+        Err(MSG_NOT_SET_UP.into())
+    }
 
     pub fn is() -> Option<Is> {
         if !std::path::Path::new(PLIST).exists() {
@@ -172,11 +276,18 @@ mod imp {
 mod imp {
     use super::*;
     use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
     use windows_service::service::{ServiceAccess, ServiceExitCode, ServiceState};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
     const SERVICE: &str = "LunarisServer";
+
+    /// The installer sets the server up there (agent-installer.nsi).
+    pub fn bundled() -> Option<PathBuf> {
+        None
+    }
+    pub fn install(_: &std::path::Path) -> Result<String, String> {
+        Err(MSG_NOT_SET_UP.into())
+    }
 
     fn system32(program: &str) -> PathBuf {
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(program)
@@ -223,6 +334,12 @@ mod imp {
     pub fn is() -> Option<Is> {
         None
     }
+    pub fn bundled() -> Option<PathBuf> {
+        None
+    }
+    pub fn install(_: &std::path::Path) -> Result<String, String> {
+        Err(MSG_NOT_SET_UP.into())
+    }
     pub fn port() -> Option<u16> {
         None
     }
@@ -234,6 +351,17 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_setup_code_goes_into_the_address() {
+        let printed = "Installed\n  Data: /var/lib/lunaris\nsetup-code: 0123456789abcdef\n";
+        assert_eq!(setup_code(printed), Some("0123456789abcdef"));
+        assert_eq!(setup_code(&printed.replace('\n', "\r")), Some("0123456789abcdef"));
+        assert_eq!(setup_code("Existing database kept"), None);
+        assert_eq!(setup_code("setup-code: a b\"&c12345"), None);
+        assert_eq!(page_address(9000, Some("0123456789abcdef")), "http://localhost:9000/#setup-0123456789abcdef");
+        assert_eq!(page_address(8090, None), "http://localhost:8090/");
+    }
 
     #[test]
     fn what_systemd_says_of_the_service() {

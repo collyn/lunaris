@@ -28,92 +28,69 @@ cell() {
   printf '%s' "$out"
 }
 
-# first <glob>: the name of the first file matching it, or nothing.
-first() {
-  local f
-  for f in "$dir"/$1; do
-    [ -f "$f" ] && { basename "$f"; return 0; }
-  done
-  return 0
-}
-
 row() { printf '| %s |' "$1"; shift; local c; for c in "$@"; do printf ' %s |' "$c"; done; printf '\n'; }
-
-# app_table <package> <windows installer> <windows zip> <AppImage> <macOS zip prefix>:
-# the agent's or the app's table. Fedora and Arch get a column only when
-# their package was built.
-app_table() {
-  local pkg="$1" exe="$2" zip="$3" appimage="$4" mac="$5"
-  local rpm arch
-  rpm="$(first "$pkg-[0-9]*.x86_64.rpm")"
-  arch="$(first "$pkg-[0-9]*-x86_64.pkg.tar.zst")"
-  local head="| | Windows | Ubuntu / Debian |" line="|---|---|---|"
-  [ -n "$rpm" ] && { head="$head Fedora |"; line="$line---|"; }
-  [ -n "$arch" ] && { head="$head Arch Linux |"; line="$line---|"; }
-  printf '%s Linux (any) | macOS |\n%s---|---|\n' "$head" "$line"
-  local x86=("$(cell "$(link Installer "$exe")" "$(link ZIP "$zip")")" "$(link .deb "${pkg}_${version}_amd64.deb")")
-  local arm=("" "")
-  [ -n "$rpm" ] && { x86+=("$(link .rpm "$rpm")"); arm+=(""); }
-  [ -n "$arch" ] && { x86+=("$(link package "$arch")"); arm+=(""); }
-  x86+=("$(link AppImage "$appimage")" "$(link Intel "$mac-${version}-macos-x86_64.zip")")
-  arm+=("" "$(link "Apple silicon" "$mac-${version}-macos-arm64.zip")")
-  row "x86-64 (64-bit)" "${x86[@]}"
-  row "ARM64" "${arm[@]}"
-}
 
 cat <<EOF
 ## Download
 
-**New here?** Install the **server** on one computer that stays on, open its
-page in a browser, then press **Add computer** there: it gives each computer
-the right agent, so you do not need the agent files below.
+**Everything in one file**: the app (connect to computers), the agent (share
+this computer) and a server of your own, which is set up only if you ask for it.
 
-### Server
-
-| | Windows | Ubuntu / Debian | Linux (any) | macOS |
-|---|---|---|---|---|
+| Your computer | Download |
+|---|---|
 EOF
-row "x86-64 (64-bit)" \
-  "$(cell "$(link Installer lunaris-server-installer-windows.exe)" "$(link ZIP lunaris-server-windows-x86_64.zip)")" \
-  "$(link .deb "lunaris-server_${version}_amd64.deb")" \
-  "$(link tar.gz lunaris-server-linux-x86_64.tar.gz)" \
-  "$(link Intel lunaris-server-macos-x86_64.tar.gz)"
-row "ARM64" "" \
-  "$(link .deb "lunaris-server_${version}_arm64.deb")" \
-  "$(link tar.gz lunaris-server-linux-aarch64.tar.gz)" \
-  "$(link "Apple silicon" lunaris-server-macos-arm64.tar.gz)"
+row "Windows 10, 11" "$(link "Lunaris-$version-Windows-Full-Setup.exe" "Lunaris-$version-Windows-Full-Setup.exe")"
+row "Mac with Apple silicon (M1 and newer)" "$(link "Lunaris-$version-Mac-AppleSilicon-Full.zip" "Lunaris-$version-Mac-AppleSilicon-Full.zip")"
+row "Mac with an Intel processor" "$(link "Lunaris-$version-Mac-Intel-Full.zip" "Lunaris-$version-Mac-Intel-Full.zip")"
+row "Ubuntu 24.04+, Debian 13+" "$(link "Lunaris-$version-Ubuntu-Debian-Full.deb" "Lunaris-$version-Ubuntu-Debian-Full.deb")"
+row "Fedora" "$(link "Lunaris-$version-Fedora-Full.rpm" "Lunaris-$version-Fedora-Full.rpm")"
+row "Arch Linux" "$(link "Lunaris-$version-Arch-Full.pkg.tar.zst" "Lunaris-$version-Arch-Full.pkg.tar.zst")"
 
 cat <<EOF
 
-Ubuntu or Debian, in a terminal:
+A server is only needed to manage several computers and accounts yourself.
+Windows asks for it while installing; on Linux and the Mac open Lunaris →
+**This computer** → **Set up a server here**.
 
-\`\`\`bash
-wget -O /tmp/lunaris-server.deb "$base/lunaris-server_${version}_\$(dpkg --print-architecture).deb"
-sudo apt install -y /tmp/lunaris-server.deb
-sudo cat /var/lib/lunaris/setup_code.txt
-\`\`\`
+### Without the server
 
-Synology NAS (DSM 7): $(link "the package" "lunaris-server-${version}-synology.spk") for Package Center, or the package source \`https://lunadesk.net/synology/index.json\`: [Synology](https://github.com/$repo/blob/main/docs/synology.md).
-Docker (amd64, arm64): \`docker pull ghcr.io/$owner/lunaris-server:${version}\`.
+The app and the agent alone, for a computer that only connects or is shared.
+
+| | |
+|---|---|
+EOF
+row "Windows, no installer" "$(link "Lunaris-$version-Windows.zip" "Lunaris-$version-Windows.zip")"
+row "Mac" "$(cell "$(link "Apple silicon" "Lunaris-$version-Mac-AppleSilicon.zip")" "$(link Intel "Lunaris-$version-Mac-Intel.zip")")"
+row "Linux" "$(cell "$(link "Ubuntu / Debian" "Lunaris-$version-Ubuntu-Debian.deb")" "$(link Fedora "Lunaris-$version-Fedora.rpm")" "$(link "Arch Linux" "Lunaris-$version-Arch.pkg.tar.zst")" "$(link "any other (AppImage)" "Lunaris-$version-Linux.AppImage")")"
+
+cat <<EOF
+
+### The server alone
+
+For a computer that stays on. Open its page in a browser, then press **Add
+computer** there: it gives each computer the right file.
+
+| | |
+|---|---|
+EOF
+row "Windows" "$(cell "$(link Installer "Lunaris-Server-$version-Windows-Setup.exe")" "$(link ZIP lunaris-server-windows-x86_64.zip)")"
+row "Ubuntu / Debian" "$(cell "$(link x86-64 "Lunaris-Server-$version-Ubuntu-Debian.deb")" "$(link ARM64 "Lunaris-Server-$version-Ubuntu-Debian-ARM64.deb")")"
+row "Any other Linux" "$(cell "$(link x86-64 lunaris-server-linux-x86_64.tar.gz)" "$(link ARM64 lunaris-server-linux-aarch64.tar.gz)")"
+row "Mac" "$(cell "$(link "Apple silicon" lunaris-server-macos-arm64.tar.gz)" "$(link Intel lunaris-server-macos-x86_64.tar.gz)")"
+row "Synology NAS (DSM 7)" "$(cell "$(link "Package" "Lunaris-Server-$version-Synology.spk")" "or the package source \`https://lunadesk.net/synology/index.json\` ([how](https://github.com/$repo/blob/main/docs/synology.md))")"
+row "Docker (amd64, arm64)" "\`docker pull ghcr.io/$owner/lunaris-server:${version}\`"
+
+cat <<EOF
+
+On Ubuntu or Debian its page asks for a one-time code: \`sudo cat /var/lib/lunaris/setup_code.txt\`.
 Other ways: [Installing the server](https://github.com/$repo/blob/main/docs/server.md).
 Already on 0.9.9 or newer: **Administration → Server → Update now** on the Lunaris page.
 
-### Lunaris app (the viewer, and the agent of a computer you control)
-
-One download for both. The web page is all you need to connect: the viewer
-is optional (**Open in the Lunaris app** on a computer's card, lowest delay,
-for games). The agent shares a computer once it is added to a server (**Add
-computer** on the server's page); on a computer that only views others
-nothing of it runs.
-
-EOF
-app_table lunaris-agent lunaris-agent-installer-windows.exe lunaris-agent-windows.zip lunaris-agent-linux-x86_64.AppImage Lunaris
-
-cat <<EOF
-
 ### Checking a download
 
-\`SHA256SUMS\` lists every file's checksum and \`SHA256SUMS.sig\` signs it; the
-server and the agents check both before they install an update. Which commit
-built a file: \`gh attestation verify <file> --repo $repo\`.
+Files named \`lunaris-…\` in the list below are the same ones under the names
+that updates use. \`SHA256SUMS\` lists every file's checksum and
+\`SHA256SUMS.sig\` signs it; the server and the agents check both before they
+install an update. Which commit built a file:
+\`gh attestation verify <file> --repo $repo\`.
 EOF

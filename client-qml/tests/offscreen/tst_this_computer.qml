@@ -161,7 +161,18 @@ Item {
             verify(part("hereOwnServer").visible && !part("hereServerSwitch").visible);
             press("hereServerGet");
             compare(links, ["https://lunadesk.net/lunaris/download"]);
-            home.putMachine({ ownServer: { installed: true, is: "off", page: "http://localhost:8090/", answers: false, setup: false } });
+            // The full package brought one along.
+            verify(!part("hereServerMake").visible);
+            home.putMachine({ ownServer: { installed: false, canSetUp: true, is: "", page: "", answers: false, setup: false } });
+            verify(part("hereServerMake").visible && !part("hereServerGet").visible);
+            shot("server-make");
+            press("hereServerMake");
+            compare(home.calls, [["machineServerSetUp"]]);
+            home.putMachine({ busy: "serverSetUp" });
+            verify(!part("hereServerMake").enabled);
+            compare(part("hereServerState").text, "Setting the server up… Its page opens when it is ready.");
+            home.calls = [];
+            home.putMachine({ busy: "", ownServer: { installed: true, is: "off", page: "http://localhost:8090/", answers: false, setup: false } });
             verify(!part("hereServerSwitch").checked && !part("hereServerPage").visible && !part("hereServerGet").visible);
             press("hereServerSwitch");
             compare(home.calls, [["machineServer", true]]);
@@ -186,7 +197,7 @@ Item {
             home.putMachine({ about: "ownServer", bad: true, said: "This needs an administrator, and the question was not accepted." });
             verify(part("hereOwnServerSaid").visible);
             I18n.lang = "vi";
-            var said = [part("hereServerState").text, "Server on this computer", "Turn off the server?", "The server did not start.", "The server did not stop.", "Get the server"];
+            var said = [part("hereServerState").text, "Server on this computer", "Turn off the server?", "The server did not start.", "The server did not stop.", "Get the server", "Set up a server here", "Setting the server up… Its page opens when it is ready.", "The server could not be set up."];
             for (var i = 1; i < said.length; i++) verify(I18n.t(said[i]) !== said[i], said[i]);
             verify(said[0].indexOf("On") !== 0);
         }

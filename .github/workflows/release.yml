@@ -214,6 +214,73 @@ jobs:
           name: linux-packages-${{ matrix.format }}
           path: dist/*
 
+  # The full packages: the ones above with the server's program beside the
+  # app, for "Set up a server here" (scripts/packaging/linux/make-full.sh).
+  build-full-packages:
+    name: Full Linux packages (with the server)
+    needs: [build-linux-packages, build-server-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the package tools
+        run: sudo apt-get -o Acquire::Retries=5 update && sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio libarchive-tools zstd file
+
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: linux-packages-*
+          merge-multiple: true
+          path: packages
+
+      - name: Download the server
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-linux
+          path: server
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          tar -C server -xzf server/lunaris-server-linux-x86_64.tar.gz
+          for f in packages/lunaris-agent_*_amd64.deb packages/lunaris-agent-*.x86_64.rpm packages/lunaris-agent-*.pkg.tar.zst; do
+            scripts/packaging/linux/make-full.sh "$f" server/lunaris-server-linux-x86_64/lunaris-server full
+          done
+          ls -la full
+
+      # (Its name: the release takes linux-packages-*.)
+      - name: Upload packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-packages-full
+          path: full/*
+
+  # Each full package over the one without the server, as a person who has
+  # the app already installs it, in a bare container of its system.
+  test-full-packages:
+    name: Install the full package on ${{ matrix.image }}
+    needs: [build-full-packages]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:13', 'fedora:44', 'archlinux:latest']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: linux-packages-*
+          merge-multiple: true
+          path: dist
+
+      - name: Install and check
+        run: bash scripts/packaging/linux/smoke-full.sh dist
+
   # The .deb is built on Ubuntu 24.04 and has to install and start on the later
   # releases too, where packages are named differently (libqt6gui6t64 there is
   # libqt6gui6 on Ubuntu 26.04 and Debian 13) and Qt is newer. Each release
@@ -761,7 +828,7 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           out="target/${{ matrix.target }}/release"
           mkdir -p dist
-          scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist "$out/client-desktop"
+          scripts/packaging/macos/make-app.sh "$out/lunaris-agent" "$out/lunaris-approval-helper" "$QT_ROOT_DIR" "$version" dist "$out/client-desktop" "$out/server"
           cp "$out/server" dist/lunaris-server
           codesign --force --sign "${LUNARIS_MAC_SIGN_IDENTITY:--}" --identifier dev.lunaris.server dist/lunaris-server
           tar -C dist -czf "dist/lunaris-server-macos-${{ matrix.arch }}.tar.gz" lunaris-server
@@ -773,11 +840,12 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: |
             dist/Lunaris-*-macos-*.zip
+            dist/Lunaris-*-Mac-*-Full.zip
             dist/lunaris-server-macos-*.tar.gz
 
   release:
     name: Create Release
-    needs: [build-server-linux, build-server-docker, build-linux-packages, test-linux-packages, test-linux-other-packages, build-agent-appimage, build-windows, build-macos]
+    needs: [build-server-linux, build-server-docker, build-linux-packages, build-full-packages, test-full-packages, test-linux-packages, test-linux-other-packages, build-agent-appimage, build-windows, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     # Signs and publishes: runs in the "release" environment, so the signing
@@ -890,8 +958,11 @@ jobs:
           mv ./artifacts/windows-agent-installer/lunaris-agent-installer.exe ./release-files/lunaris-agent-installer-windows.exe
 
           # macOS
-          mv ./artifacts/macos/Lunaris-*-macos-*.zip ./release-files/
+          mv ./artifacts/macos/Lunaris-*-macos-*.zip ./artifacts/macos/Lunaris-*-Mac-*-Full.zip ./release-files/
           mv ./artifacts/macos/lunaris-server-macos-*.tar.gz ./release-files/
+
+          # The names people download by; updates use the ones above.
+          scripts/packaging/easy-names.sh "${GITHUB_REF_NAME#v}" release-files
 
       # SHA256SUMS over every release file, and SHA256SUMS.sig: an Ed25519
       # signature over its exact bytes. The app and the agent install an
@@ -960,23 +1031,7 @@ jobs:
           tag_name: ${{ github.ref }}
           draft: false
           prerelease: false
-          files: |
-            release-files/lunaris-server-linux-x86_64.tar.gz
-            release-files/lunaris-server-linux-aarch64.tar.gz
-            release-files/lunaris-agent-linux-x86_64.AppImage
-            release-files/*.deb
-            release-files/*.rpm
-            release-files/*.pkg.tar.zst
-            release-files/*.spk
-            release-files/synology-catalog.json
-            release-files/lunaris-server-windows-x86_64.zip
-            release-files/lunaris-server-installer-windows.exe
-            release-files/lunaris-agent-windows.zip
-            release-files/lunaris-agent-installer-windows.exe
-            release-files/Lunaris-*-macos-*.zip
-            release-files/lunaris-server-macos-*.tar.gz
-            release-files/SHA256SUMS
-            release-files/SHA256SUMS.sig
+          files: release-files/*
 
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

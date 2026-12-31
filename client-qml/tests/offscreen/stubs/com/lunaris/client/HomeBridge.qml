@@ -115,6 +115,7 @@ QtObject {
     function machineJoin(code) { note(["machineJoin", code]); }
     function machineSignIn(url, user, password, code) { note(["machineSignIn", url, user, password, code]); }
     function machineLeave() { note(["machineLeave"]); }
+    function machineServerSetUp() { note(["machineServerSetUp"]); }
     function machineServer(on) { note(["machineServer", on]); }
     function machineRestart() { note(["machineRestart"]); }
     function machineAutostart(on) { note(["machineAutostart", on]); }

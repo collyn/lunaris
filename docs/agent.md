@@ -171,6 +171,12 @@ choose).
 | Windows | `lunaris-agent-installer-windows.exe` |
 | macOS | `Lunaris-<ver>-macos-<arm64/x86_64>.zip` |
 
+The release page also has each of these under a plainer name
+(`Lunaris-<ver>-Ubuntu-Debian.deb`, `Lunaris-<ver>-Mac-AppleSilicon.zip`, …;
+`scripts/packaging/easy-names.sh`), and `…-Full` packages that bring a server
+along to set up from the app ([server.md](server.md#install-the-server)).
+Updates use the names above.
+
 The distro packages use the system's Qt and PipeWire and carry their own small
 static FFmpeg (hardware encoders/decoders, x264, SVT-AV1), so they work the same
 on every distro. Qt is recommended, not required: a server installs the agent

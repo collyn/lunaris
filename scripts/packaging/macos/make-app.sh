@@ -1,11 +1,15 @@
 #!/bin/bash
 # Builds Lunaris.app (the app, the agent and its menu bar icon) and its zip.
 #
-#   scripts/packaging/macos/make-app.sh <agent> <helper> <qt-dir> <version> <out-dir> <client>
+#   scripts/packaging/macos/make-app.sh <agent> <helper> <qt-dir> <version> <out-dir> <client> [<server>]
 #
 # <agent>, <helper>, <client>: lunaris-agent, lunaris-approval-helper and
 #   client-desktop built for macOS (FFMPEG_DIR = build-ffmpeg-macos.sh's
 #   static FFmpeg).
+# <server>: with it a second zip, Lunaris-<version>-Mac-<…>-Full.zip: the same
+#   app with the server's program in Contents/Helpers/lunaris-server. It is
+#   not installed: "Set up a server here" in the app (This computer) runs its
+#   `install` (agent/src/own_server.rs), which makes a server of its own.
 # <qt-dir>: the Qt they were built with (its bin/macdeployqt, qml/).
 #
 # One app for everything: a click on Lunaris opens its window
@@ -34,6 +38,7 @@ QT="${3:?Qt dir}"
 VERSION="${4:?version}"
 OUT="${5:?out dir}"
 CLIENT="${6:?client binary}"
+SERVER="${7:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 
@@ -104,3 +109,17 @@ ZIP="$OUT/Lunaris-$VERSION-macos-$ARCHS.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "Built $APP and $ZIP"
+
+if [ -n "$SERVER" ]; then
+  cp "$SERVER" "$APP/Contents/Helpers/lunaris-server"
+  chmod 755 "$APP/Contents/Helpers/lunaris-server"
+  # The program, then the bundle again: what is in it already stays signed.
+  codesign --force --sign "$SIGN" --timestamp=none --identifier dev.lunaris.server "$APP/Contents/Helpers/lunaris-server"
+  codesign --force --sign "$SIGN" --timestamp=none "$APP"
+  codesign --verify --deep --strict "$APP"
+  case "$ARCHS" in arm64) MAC=AppleSilicon ;; x86_64) MAC=Intel ;; *) MAC=Universal ;; esac
+  FULL="$OUT/Lunaris-$VERSION-Mac-$MAC-Full.zip"
+  rm -f "$FULL"
+  ditto -c -k --keepParent "$APP" "$FULL"
+  echo "Built $FULL"
+fi

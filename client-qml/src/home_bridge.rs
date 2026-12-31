@@ -1255,6 +1255,8 @@ pub mod home_qobject {
         #[qinvokable]
         fn machine_server(self: Pin<&mut HomeBridge>, on: bool);
         #[qinvokable]
+        fn machine_server_set_up(self: Pin<&mut HomeBridge>);
+        #[qinvokable]
         fn machine_autostart(self: Pin<&mut HomeBridge>, on: bool);
         /// Ends one viewer's session.
         #[qinvokable]
@@ -1495,6 +1497,10 @@ impl home_qobject::HomeBridge {
 
     pub fn machine_leave(self: Pin<&mut Self>) {
         crate::this_computer::leave();
+    }
+
+    pub fn machine_server_set_up(self: Pin<&mut Self>) {
+        crate::this_computer::own_server_set_up();
     }
 
     pub fn machine_server(self: Pin<&mut Self>, on: bool) {

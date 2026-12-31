@@ -23,11 +23,13 @@ web browser.
 Pick one computer that is usually on: it keeps your list of computers and
 your accounts. Get the server for its system from the
 **[download page](https://github.com/collyn/lunaris/releases/latest)**: the
-table at the top has Windows, Ubuntu/Debian, other Linux and macOS, and the
-commands to paste.
+first table has one file with everything for each system.
 
-On Windows, run the Lunaris installer and choose **Set up a Lunaris server of
-your own**. Its last page opens the page where you make your account.
+- **Windows:** run it and choose **Set up a Lunaris server of your own**.
+- **Mac or Linux:** install it, open Lunaris → **This computer** and press
+  **Set up a server here**.
+
+The page where you make your account then opens by itself.
 
 ### 2. Create your account
 
@@ -37,7 +39,7 @@ computer at home, use the server's address instead, for example
 
 Choose your name and password. That's your administrator account.
 
-The page asks for a **setup code** when the Windows installer did not open
+The page asks for a **setup code** when the installer or the app did not open
 it, so that nobody else on your network can be first. On Linux,
 `sudo cat /var/lib/lunaris/setup_code.txt` prints it.
 
