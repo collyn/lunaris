@@ -350,7 +350,7 @@ export function AdminTurnServers({ token, getBackendHost, getBackendProtocol }: 
               ))}
             </tbody>
           </table>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: '0.6rem 0 0' }}>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: 0, padding: '0.6rem 1rem 0.75rem' }}>
             {t('Free public services: turn on one or both. They only tell addresses; they never carry the stream.')}
           </p>
         </div>

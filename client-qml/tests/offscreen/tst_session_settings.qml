@@ -123,6 +123,21 @@ Item {
             compare(child("decoderCombo").value, "software");
         }
 
+        // Another window saved the volume meanwhile: it stays, and so does
+        // what a newer version keeps there.
+        function test_a_choice_here_leaves_those_of_other_windows() {
+            openPanel();
+            child("displayModeCombo").picked("fill");
+            var other = saved();
+            other.volume = 35;
+            other.newer = "kept";
+            bridge.saveStore("view_prefs", JSON.stringify(other));
+            child("displayModeCombo").picked("stretch");
+            compare(saved().displayMode, "stretch");
+            compare(saved().volume, 35);
+            compare(saved().newer, "kept");
+        }
+
         function test_no_system_shortcuts_where_none_can_be_taken() {
             app.session.isStreamMode = false;
             bridge.systemKeys = "window";

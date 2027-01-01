@@ -4,7 +4,7 @@ Bảo vệ tài khoản của bạn trên server: thêm một mã từ điện t
 
 ## Bật xác thực hai bước
 
-Sau khi bật, người lấy được mật khẩu vẫn không vào được. Bạn cần một ứng dụng xác thực trên điện thoại, ví dụ Google Authenticator, Microsoft Authenticator hoặc Aegis. Trên màn hình, mục này có tên **Xác thực hai lớp**.
+Sau khi bật, người lấy được mật khẩu vẫn không vào được. Bạn cần một ứng dụng xác thực trên điện thoại, ví dụ Google Authenticator, Microsoft Authenticator hoặc Aegis. Trên màn hình, mục này có tên **Xác thực hai bước**.
 
 1. Trên trang web, bấm hình chiếc khiên ở góc trên bên phải (2).
 
@@ -12,7 +12,7 @@ Sau khi bật, người lấy được mật khẩu vẫn không vào được. 
 
 2. Nhập mật khẩu của bạn và bấm **Bật**.
 
-   ![Bảo mật tài khoản, xác thực hai lớp đang tắt](../images/account-security-off-vi.webp)
+   ![Bảo mật tài khoản, xác thực hai bước đang tắt](../images/account-security-off-vi.webp)
 
 3. Trong ứng dụng xác thực, thêm một tài khoản và quét mã QR (1). Nếu không quét được, nhập khoá (2) vào ứng dụng.
 4. Nhập mã 6 chữ số ứng dụng đang hiện (3) và bấm **Bật**.

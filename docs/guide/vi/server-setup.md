@@ -13,12 +13,12 @@ Nên có server khi bạn muốn:
 - đổi cài đặt, cập nhật, khởi động lại các máy từ một chỗ;
 - có cả máy RustDesk, Sunshine, RDP hoặc VNC trong cùng danh sách.
 
-Hãy chọn một máy luôn bật: máy bàn ở nhà, máy chủ ở công ty, NAS hoặc máy chủ thuê. Máy đó tắt thì không ai dùng được server. Nếu đã có người dựng server cho bạn, đừng dựng thêm: hãy [đăng nhập vào server đó](sign-in.md).
+Hãy chọn một máy luôn bật: máy bàn ở nhà, máy ở công ty, NAS hoặc VPS. Máy đó tắt thì không ai dùng được server. Nếu đã có người dựng server cho bạn, đừng dựng thêm: hãy [đăng nhập vào server đó](sign-in.md).
 
 ## Trên Windows
 
 1. Tải file cho Windows ở [trang tải về](https://github.com/collyn/lunaris/releases/latest) rồi chạy.
-2. Ở câu hỏi **Bạn dùng Lunaris trên máy này để làm gì?**, chọn **Lập máy chủ Lunaris riêng**. Để nguyên **Dùng cả máy này để điều khiển và được điều khiển** nếu bạn cũng dùng Lunaris trên máy này.
+2. Ở câu hỏi **Bạn dùng Lunaris trên máy này để làm gì?**, chọn **Lập server Lunaris riêng**. Để nguyên **Dùng cả máy này để điều khiển và được điều khiển** nếu bạn cũng dùng Lunaris trên máy này.
 3. Ở trang cuối, để nguyên **Tạo tài khoản quản trị ngay** rồi hoàn tất.
 4. Trình duyệt mở trang của server. Làm tiếp phần [Tạo tài khoản đầu tiên](#tạo-tài-khoản-đầu-tiên).
 
@@ -28,15 +28,15 @@ Server chạy cùng Windows, kể cả khi chưa ai đăng nhập vào máy. Má
 
 1. Ở [trang tải về](https://github.com/collyn/lunaris/releases/latest), lấy file có chữ **Full** trong tên: file này có kèm server. Có bản cho Mac, Ubuntu và Debian, Fedora, và Arch.
 2. Cài xong, mở Lunaris → **Máy này**.
-3. Ở mục **Server trên máy này**, bấm **Cài máy chủ trên máy này** rồi xác nhận bằng quyền quản trị của máy.
+3. Ở mục **Server trên máy này**, bấm **Cài server trên máy này** rồi xác nhận bằng quyền quản trị của máy.
 
-   ![Mục Server trên máy này với nút Cài máy chủ trên máy này](../images/server-setup-app-set-up-vi.webp)
+   ![Mục Server trên máy này với nút Cài server trên máy này](../images/server-setup-app-set-up-vi.webp)
 
 4. Lát sau, trang của server mở trong trình duyệt. Nếu lỡ đóng, bấm **Tạo tài khoản quản trị**.
 
    ![Server đang chạy và chưa có quản trị viên](../images/server-setup-app-create-account-vi.webp)
 
-> **Lưu ý:** nếu nút ghi là **Tải máy chủ** thì bạn đã cài bản không kèm server. Hãy lấy bản **Full**.
+> **Lưu ý:** nếu nút ghi là **Tải server** thì bạn đã cài bản không kèm server. Hãy lấy bản **Full**.
 
 ## Tạo tài khoản đầu tiên
 
@@ -97,7 +97,7 @@ Mọi thứ server lưu giữ đều gói được vào một file.
 
 > **Cảnh báo:** file này chứa khoá của server và mật khẩu đã mã hoá. Hãy cất ở nơi an toàn.
 
-Nếu server mới có địa chỉ khác, cần báo cho các máy: trên từng máy, mở **Máy này → Dùng máy chủ khác**. Xem thêm [Sao lưu và khôi phục](server-settings.md#sao-lưu-và-khôi-phục).
+Nếu server mới có địa chỉ khác, cần báo cho các máy: trên từng máy, mở **Máy này → Dùng server khác**. Xem thêm [Sao lưu và khôi phục](server-settings.md#sao-lưu-và-khôi-phục).
 
 ## Nếu chưa được
 

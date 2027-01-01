@@ -70,8 +70,8 @@ Các loại máy khác nằm ở bên trái: [RustDesk, Sunshine, RDP và VNC](o
 
 Dành cho máy đã có Lunaris.
 
-1. Trên trang web: **Thêm máy → Cách khác: thêm nhiều máy, lệnh cài đặt, mã tham gia**. Sao chép mã ở mục **Máy đó đã có Lunaris agent?** Mã bắt đầu bằng `LJ1.`
-2. Trên máy kia, mở Lunaris → **Máy này** rồi bấm **Thêm vào máy chủ**.
+1. Trên trang web: **Thêm máy → Cách khác: thêm nhiều máy, lệnh cài đặt, mã tham gia**. Sao chép mã ở mục **Máy đó đã có Lunaris?** Mã bắt đầu bằng `LJ1.`
+2. Trên máy kia, mở Lunaris → **Máy này** rồi bấm **Thêm vào server**.
 3. Bấm **Dùng mã tham gia**, dán mã rồi bấm **Kết nối**.
 
    ![Dán mã tham gia ở trang Máy này](../images/add-computers-app-join-code-vi.webp)
@@ -116,7 +116,7 @@ Muốn đổi địa chỉ sau này: menu **⋯** của máy → **Sửa địa 
 Máy trên server cho mọi người có quyền dùng vào ngay, không hỏi. Nếu có người ngồi ở máy và bạn muốn hỏi họ trước:
 
 1. Trên trang web, mở menu **⋯** của máy → **Cài đặt máy tính**.
-2. Đặt **Phiên qua máy chủ này** thành **Hỏi trên máy tính**.
+2. Đặt **Phiên qua server này** thành **Hỏi trên máy tính**.
 
 Ai được dùng máy nào thì đặt bằng nhóm: [Người dùng, nhóm và quyền](users-and-groups.md).
 
@@ -126,7 +126,7 @@ Ai được dùng máy nào thì đặt bằng nhóm: [Người dùng, nhóm và
 
 - **Trên trang web:** menu **⋯** của máy → **Xoá** → **Xoá**.
 - **Trong ứng dụng:** menu của máy → **Xoá khỏi server…**
-- **Ngay trên máy đó:** Lunaris → **Máy này → Rời máy chủ**.
+- **Ngay trên máy đó:** Lunaris → **Máy này → Rời server**.
 
 Các phiên đang mở với máy đó kết thúc. Lunaris vẫn còn cài trên máy; muốn gỡ luôn, xem [Cài đặt, cập nhật, gỡ bỏ](install.md).
 

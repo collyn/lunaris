@@ -90,13 +90,13 @@ export const describeAudit = (e: AuditEvent): string => {
   switch (e.kind) {
     case 'login': {
       const how = str(d.method);
-      if (how === 'two_factor') return t('Signed in (with two-factor code)');
+      if (how === 'two_factor') return t('Signed in (with two-step code)');
       if (how === 'recovery_code') return t('Signed in with a recovery code');
       return t('Signed in');
     }
     case 'login_failed':
       if (str(d.reason) === 'two_factor_required') return t('Sign-in refused at the public address: no two-step sign-in');
-      return str(d.reason) === 'two_factor' ? t('Sign-in failed: wrong two-factor code') : t('Sign-in failed: wrong username or password');
+      return str(d.reason) === 'two_factor' ? t('Sign-in failed: wrong two-step code') : t('Sign-in failed: wrong username or password');
     case 'link_opened': return t('Opened the computer in the desktop app');
     case 'session_start': return d.took_over === true ? t('Session started (took the computer over)') : t('Session started');
     case 'session_access': {
@@ -126,9 +126,9 @@ export const describeAudit = (e: AuditEvent): string => {
     }
     case 'user_deleted': return t('Deleted user %1', str(d.target) || str(d.target_id));
     case 'signed_out_everywhere': return t('Signed out everywhere');
-    case 'mfa_enabled': return t('Turned on two-factor sign-in');
-    case 'mfa_disabled': return t('Turned off two-factor sign-in');
-    case 'mfa_reset': return t('Reset two-factor sign-in of %1', str(d.target));
+    case 'mfa_enabled': return t('Turned on two-step sign-in');
+    case 'mfa_disabled': return t('Turned off two-step sign-in');
+    case 'mfa_reset': return t('Reset two-step sign-in of %1', str(d.target));
     case 'group_created': return t('Created group %1', str(d.group));
     case 'group_changed': return t('Changed group %1', str(d.group));
     case 'group_deleted': return t('Deleted group %1', str(d.group));

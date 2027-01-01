@@ -26,10 +26,10 @@ Trên trang web, các cài đặt này trông như sau. Ở đó còn có phần
 | Cài đặt | Tác dụng |
 |---|---|
 | **Mật khẩu** | Mật khẩu truy cập cho kết nối trực tiếp và RustDesk. Bấm **Hiện** để xem (trong ứng dụng: hình con mắt). Đây không phải mật khẩu đi kèm ID |
-| **Mật khẩu ngẫu nhiên mới** (trong ứng dụng: **Tạo mật khẩu ngẫu nhiên**) | **Tạo** sẽ tạo mật khẩu mới. Ai đang dùng mật khẩu cũ đều cần mật khẩu mới |
+| **Tạo mật khẩu ngẫu nhiên** | **Tạo** sẽ tạo mật khẩu mới. Ai đang dùng mật khẩu cũ đều cần mật khẩu mới |
 | **Đặt mật khẩu** | Mật khẩu do bạn chọn, từ 12 đến 128 ký tự |
 | **Kết nối trực tiếp** | Người kết nối thẳng tới máy vào bằng cách nào: bằng mật khẩu, bằng sự đồng ý ở máy, hoặc một trong hai |
-| **Phiên qua máy chủ này** | **Tin cậy**: người có quyền vào được ngay. **Hỏi trên máy tính**: lần nào cũng phải có người ở máy chấp nhận |
+| **Phiên qua server này** | **Tin cậy**: người có quyền vào được ngay. **Hỏi trên máy tính**: lần nào cũng phải có người ở máy chấp nhận |
 | **Hỏi khi có người lạ vào** | Hỏi ở máy khi có người kết nối bằng ID lần đầu |
 | **Cho phép bảng nhớ tạm** | Sao chép ở máy này, dán ở máy kia |
 | **Cho phép truyền tệp** | Gửi và nhận file |

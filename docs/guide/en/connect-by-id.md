@@ -40,7 +40,7 @@ While the switch is off, nobody can connect by ID. You can still control others.
 
 The computer opens in a tab. See [Controlling a computer](session.md) for everything you can do there.
 
-The globe (3) opens Lunadesk's page in your browser instead. Type the ID there.
+The globe (3) opens Lunadesk's page in your browser instead, with the ID filled in.
 
 ## Connect from a browser
 

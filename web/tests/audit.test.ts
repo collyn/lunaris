@@ -23,7 +23,7 @@ test('lengths read well', () => {
 });
 
 test('rows say what happened', () => {
-  assert.equal(describeAudit(ev('login', { method: 'two_factor' })), 'Signed in (with two-factor code)');
+  assert.equal(describeAudit(ev('login', { method: 'two_factor' })), 'Signed in (with two-step code)');
   assert.equal(describeAudit(ev('session_end', { seconds: 200, reason: 'host_ended' })), 'Session ended after 3 min 20 s (ended by the computer)');
   assert.equal(describeAudit(ev('chat_file', { name: 'a.txt', size: 2048, from_host: true })), 'The computer sent a.txt (2.0 KB) in the chat');
   assert.equal(

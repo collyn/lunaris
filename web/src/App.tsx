@@ -355,7 +355,7 @@ function App() {
   const [showServerField, setShowServerField] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
-  // Two-factor sign-in: the password was right, the code from the app is next.
+  // Two-step sign-in: the password was right, the code from the app is next.
   const [mfaStep, setMfaStep] = useState<{ token: string; username: string } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaUseRecovery, setMfaUseRecovery] = useState(false);
@@ -1729,7 +1729,11 @@ function App() {
       display: prefs.display,
       input_protocol: localStorage.getItem('lunaris_input_protocol') || 'webrtc',
     });
-    if (sourceId) params.set('source_id', sourceId);
+    if (sourceId) {
+      params.set('source_id', sourceId);
+      const source = sources.find(s => s.host_id === hostId && s.id === sourceId);
+      if (source && !sourceHasFiles(source)) params.set('source_files', '0');
+    }
     if (app) {
       // The application's own windows, at their own size (up to 4K): not a
       // screen of the computer.
@@ -1936,9 +1940,9 @@ function App() {
                 <img className="auth-logo" src="/favicon.svg" alt="Lunaris" width={48} height={48} />
                 {mfaStep ? (
                   <>
-                    <h2>{t('Two-factor sign-in')}</h2>
+                    <h2>{t('Two-step sign-in')}</h2>
                     <p>{mfaUseRecovery
-                      ? t('Enter one of the recovery codes you saved when you turned on two-factor sign-in.')
+                      ? t('Enter one of the recovery codes you saved when you turned on two-step sign-in.')
                       : t('Enter the 6-digit code from your authenticator app for %1.', mfaStep.username)}</p>
                   </>
                 ) : (
@@ -2561,8 +2565,9 @@ function App() {
                                       // Its state, what it is and one address; the others in the tool tip.
                                       const all = host ? hostAddressText(host).split(', ').filter(Boolean) : lone?.address ? [lone.address] : [];
                                       const kind = lone ? t(lone.connector_name || lone.connector) : '';
-                                      // "RustDesk (by IP address)" says "RustDesk" here, the rest in the tool tip.
-                                      const os = host ? osLabel(host) : kind.replace(/\s*\(.*\)\s*$/, '');
+                                      // "RustDesk (by IP address)" says "RustDesk" here, the rest in the tool tip; "Sunshine / GameStream" says "Sunshine",
+                                      // "Remote Desktop (RDP)" says "RDP".
+                                      const os = host ? osLabel(host) : /\(([A-Z]{2,5})\)$/.exec(kind)?.[1] ?? kind.replace(/\s*(\(.*\)|\/.*)\s*$/, '');
                                       return (
                                         <div className="host-card-sub">
                                           <span className={`host-card-status ${status.toLowerCase()}`}>
@@ -2800,8 +2805,8 @@ function App() {
                                         <span className="method-option-text"><span className="method-option-name">{t('Reset its key')}</span></span>
                                       </button>
                                     )}
-                                    {(host || (source && userRole === 'admin')) && <div className="card-menu-sep" role="separator" />}
-                                    {(host || (source && userRole === 'admin')) && (
+                                    {(host || source) && userRole === 'admin' && <div className="card-menu-sep" role="separator" />}
+                                    {(host || source) && userRole === 'admin' && (
                                       <button type="button" role="menuitem" className="method-option simple-card-danger" disabled={!!host && deleteHostLoading === host.id}
                                         onClick={() => { setMenuCard(null); if (host) setPendingDeleteHost(host); else if (source) { setDeleteSourceError(''); setPendingDeleteSource(source); } }}>
                                         <span className="card-menu-icon">{ICON_TRASH}</span>
@@ -3136,7 +3141,7 @@ function App() {
                   {/* RustDesk, Sunshine, RDP, VNC… are reached through a Lunaris
                       agent that is online and offers them: none now. */}
                   {!editSource && !addTo && connectorTypes.length === 0 && !simpleAdd && (
-                    <p className="type-note add-types-missing" role="note">
+                    <div className="type-note add-types-missing" role="note">
                       <span>{t('To add a RustDesk, Sunshine, RDP or VNC computer, a Lunaris computer must be online to reach it through: install lunaris-agent on a computer in that network (a VPS works too).')}</span>
                       {userRole === 'admin' && (
                         <span>{t('Or let this server reach them itself: its gateway runs when lunaris-agent is installed on the server too (see the Server page).')}</span>
@@ -3147,7 +3152,7 @@ function App() {
                       {userRole === 'admin' && (
                         <button type="button" className="btn-secondary" onClick={() => { closeAddHost(); setActiveTab('server'); }}>{t('Server gateway')}</button>
                       )}
-                    </p>
+                    </div>
                   )}
                   {installWay && (
                     <AdminInstallAgents token={token!} getBackendHost={getBackendHost} getBackendProtocol={getBackendProtocol} embedded view="create" onManageTokens={() => { closeAddHost(); setActiveTab('install_tokens'); }} onRemoteAccess={() => setRemoteGuide('open')} />

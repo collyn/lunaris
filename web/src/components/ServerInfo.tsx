@@ -648,7 +648,7 @@ const BackupSection = ({ token, apiBase }: { token: string; apiBase: () => strin
         <div className="server-backup-row">
           <div>
             <strong>{t('Restore a backup')}</strong>
-            <p className="form-hint">{t('Replaces accounts, computers and keys with those of the backup. What is here now is kept beside it in the data folder (*.before-import-*), nothing is deleted. The server restarts.')}</p>
+            <p className="form-hint">{t('Replaces accounts, computers and keys with those of the backup. What is here now is kept beside it in the data folder (*.before-import-*), nothing is deleted. As a service on Linux or in Docker the server then restarts by itself; elsewhere restart it yourself.')}</p>
           </div>
           <input ref={fileInput} type="file" accept=".gz,.tgz,application/gzip" hidden
             onChange={(e) => { setChosen(e.target.files?.[0] ?? null); setError(''); setNote(''); e.target.value = ''; }} />
@@ -668,7 +668,7 @@ const BackupSection = ({ token, apiBase }: { token: string; apiBase: () => strin
             <div className="host-confirm-content">
               <h2 id="restoreTitle">{t('Restore this backup?')}</h2>
               <p><code className="server-info-path">{chosen.name}</code></p>
-              <p>{t('Accounts, computers, groups and keys become those of the backup, and everyone is signed out. What is here now is kept in the data folder. The server restarts.')}</p>
+              <p>{t('Accounts, computers, groups and keys become those of the backup, and everyone is signed out. What is here now is kept in the data folder. As a service on Linux or in Docker the server then restarts by itself; elsewhere restart it yourself.')}</p>
             </div>
             <div className="host-confirm-actions">
               <button className="btn-secondary" disabled={!!busy} onClick={() => setChosen(null)}>{t('Cancel')}</button>

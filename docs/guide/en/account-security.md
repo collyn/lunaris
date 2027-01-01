@@ -12,7 +12,7 @@ After this, a stolen password alone is not enough to get in. You need an authent
 
 2. Type your password and press **Turn on**.
 
-   ![Account security, two-factor sign-in is off](../images/account-security-off-en.webp)
+   ![Account security, two-step sign-in is off](../images/account-security-off-en.webp)
 
 3. In the authenticator app, add an account and scan the QR code (1). If you cannot scan it, type the key (2) into the app instead.
 4. Type the 6-digit code that the app shows (3) and press **Turn on**.

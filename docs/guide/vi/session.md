@@ -97,17 +97,15 @@ Bật **Thông số kết nối** trong menu **Hình ảnh**. Một bảng nhỏ
 
 ![Thông số kết nối hiện trên hình](../images/session-app-details-vi.webp)
 
-Trên trang web, tên các dòng là tiếng Anh; bảng dưới ghi trong ngoặc.
-
 | Dòng | Ý nghĩa | Thế nào là tốt |
 |---|---|---|
 | **Ping** | Thời gian một tín hiệu đi tới máy kia rồi về. | Dưới 60 ms gần như tức thì. Trên 150 ms thấy chậm. |
 | **FPS** | Số hình hiện mỗi giây. | Gần bằng tốc độ khung hình đã chọn. Màn hình đứng yên có thể ít hơn. |
 | **Bitrate** | Lượng dữ liệu hình đang dùng. | Tăng khi hình chuyển động nhiều. |
 | **Codec** | Kiểu nén hình. | Kiểu nào cũng được. |
-| **Mã hoá** (Encode) | Bộ phận nén hình của máy kia. | Card đồ họa nhanh hơn phần mềm. |
-| **Giải mã** (Decode) | Bộ phận giải nén trên máy bạn và thời gian cần. | Vài ms. |
-| **Mạng** (Network) | Đường đi của kết nối. | Xem bên dưới. |
+| **Mã hoá** | Bộ phận nén hình của máy kia. | Card đồ họa nhanh hơn phần mềm. |
+| **Giải mã** | Bộ phận giải nén trên máy bạn và thời gian cần. | Vài ms. |
+| **Mạng** | Đường đi của kết nối. | Xem bên dưới. |
 
 Dòng **Mạng** ghi một trong các giá trị:
 
@@ -116,7 +114,7 @@ Dòng **Mạng** ghi một trong các giá trị:
 - **Internet**: đi thẳng giữa hai máy qua Internet.
 - **Relay**: đi qua một server ở giữa vì không đi thẳng được. Vẫn dùng được nhưng có thể chậm hơn.
 
-Ứng dụng chỉ thêm **Mất gói**, **Khung trễ**, **Hiển thị bằng** hoặc **Dự phòng** khi có vấn đề. Trang web còn có **Buffer**, và **Jitter** khi độ trễ không đều.
+Ứng dụng chỉ thêm **Mất gói**, **Khung trễ**, **Hiển thị bằng** hoặc **Dự phòng** khi có vấn đề. Trang web còn có **Bộ đệm**, và **Jitter** khi độ trễ không đều.
 
 ## Người ở máy đó thấy gì
 

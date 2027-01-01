@@ -66,7 +66,7 @@ Bạn có thể tìm máy trên trang web rồi điều khiển bằng ứng d�
 
 4. Kiểm tra địa chỉ server rồi bấm **Kết nối**.
 
-Nếu đánh dấu **Luôn tin cậy máy chủ này**, các liên kết từ server này sẽ kết nối ngay không cần hỏi, clipboard và truyền file đều dùng được. Nếu không đánh dấu, cả hai sẽ tắt trong phiên này.
+Nếu đánh dấu **Luôn tin cậy server này**, các liên kết từ server này sẽ kết nối ngay không cần hỏi, clipboard và truyền file đều dùng được. Nếu không đánh dấu, cả hai sẽ tắt trong phiên này.
 
 Nếu ứng dụng đang chạy, máy mở bằng cửa sổ hoặc tab đúng như bạn đã chọn trong cài đặt. Nếu chính liên kết khởi động ứng dụng, phiên dùng luôn cửa sổ đó và ứng dụng đóng lại khi phiên kết thúc. Phiên mở theo cách này dùng cài đặt stream của trang web.
 

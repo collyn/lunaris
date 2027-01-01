@@ -16,7 +16,7 @@ Nếu máy thuộc một server, khung này cũng cho biết người dùng củ
 
 1. **Đang kết nối**: ai đang ở trong máy lúc này.
 2. **Điều khiển bằng ID**: ai được kết nối bằng ID và được làm gì.
-3. **Máy chủ Lunaris**: server mà máy này thuộc về.
+3. **Server Lunaris**: server mà máy này thuộc về.
 4. **Server trên máy này**: server chạy ngay trên máy này.
 5. **Lunaris**: phiên bản, cập nhật, khởi động.
 
@@ -43,13 +43,13 @@ Tất cả những người đang kết nối, bằng ID hoặc qua server, và 
 | 7 | **Tài khoản Lunadesk** | **Cho phép tài khoản** để thêm, **Xoá** để bỏ: [cách làm](connect-by-id.md#ai-được-kết-nối). | Khi đã tắt **Bất kỳ ai có mật khẩu**. |
 | 8 | **Đã chặn** | Những người bạn đã chặn. **Bỏ chặn** để họ kết nối lại được. Chỉ hiện khi có người bị chặn. | |
 
-## Máy chủ Lunaris
+## Server Lunaris
 
 Server riêng giữ danh sách nhiều máy và tài khoản của những người được dùng. Kết nối bằng ID thì không cần server.
 
 ### Thêm máy này vào server
 
-1. Bấm **Thêm vào máy chủ**.
+1. Bấm **Thêm vào server**.
 2. Nhập địa chỉ server, tên đăng nhập và mật khẩu của một quản trị viên. Nếu tài khoản có xác thực hai bước, ứng dụng hỏi thêm mã.
 3. Bấm **Kết nối**.
 
@@ -63,8 +63,8 @@ Không có mật khẩu quản trị: bấm **Dùng mã tham gia** rồi dán m�
 
 - Phần này cho biết máy **Đã kết nối** với server hay chưa. **Mở trang web** mở trang của server.
 - **Địa chỉ truy cập từ mọi nơi (Lunadesk)** là địa chỉ của server khi bạn ở bên ngoài. Mục này chỉ hiện khi server đã bật [truy cập từ bên ngoài](remote-access.md) và bạn đăng nhập server này trong ứng dụng bằng tài khoản quản trị. **Sao chép địa chỉ** để chép; điện thoại mở được bằng mã QR.
-- **Dùng máy chủ khác** chuyển máy này sang server khác.
-- **Rời máy chủ** xoá máy này khỏi danh sách của server. Người dùng của server không còn vào máy qua server được nữa. Các cài đặt khác giữ nguyên.
+- **Dùng server khác** chuyển máy này sang server khác.
+- **Rời server** xoá máy này khỏi danh sách của server. Người dùng của server không còn vào máy qua server được nữa. Các cài đặt khác giữ nguyên.
 
 ## Server trên máy này
 
@@ -72,7 +72,7 @@ Không có mật khẩu quản trị: bấm **Dùng mã tham gia** rồi dán m�
 
 ![Server đang chạy trên máy này](../images/this-computer-own-server-vi.webp)
 
-- **Cài máy chủ trên máy này** cài server có sẵn trong file **Full**. Nếu không có nút này, nút **Tải máy chủ** dẫn tới chỗ tải. Các bước: [Dựng server](server-setup.md).
+- **Cài server trên máy này** cài server có sẵn trong file **Full**. Nếu không có nút này, nút **Tải server** dẫn tới chỗ tải. Các bước: [Dựng server](server-setup.md).
 - **Mở trang web** mở trang của server.
 - Công tắc tắt server sau khi hỏi lại. Mọi người đang kết nối qua server bị ngắt, và khởi động lại máy thì server vẫn tắt. Tài khoản, danh sách máy và cài đặt được giữ nguyên.
 

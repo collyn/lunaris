@@ -29,6 +29,10 @@ Popup {
     property bool gameMouseOffered: false
     property string gameMouseAvailability: ""
     property bool gameMouseInstalling: false
+    // What the computer shown can do: its screens covered (Windows), its
+    // microphone sent too (not by ID, not one shown through another).
+    property bool coverOffered: true
+    property bool microphoneOffered: true
 
     signal statsToggled(bool on)
     signal gameMouseToggled(bool on)
@@ -157,6 +161,7 @@ Popup {
                 }
             }
             SettingRow {
+                visible: panel.coverOffered
                 title: I18n.t("Cover the computer's screens")
                 hint: I18n.t("Windows computers (10 version 2004 or later): while you are connected, the people there see the picture and words the administrator set (Computer settings, Covered screens) instead of what you do; you still see and work on the screens. Applies right away.")
                 Toggle {
@@ -167,8 +172,9 @@ Popup {
                 }
             }
             SettingRow {
+                visible: panel.microphoneOffered
                 title: I18n.t("Remote computer's microphone")
-                hint: I18n.t("Also send what its microphone hears, mixed with its sound. Applies when you next connect.")
+                hint: I18n.t("Also send what its microphone hears, mixed with its sound. Only a Linux computer does this for now. Applies when you next connect.")
                 Toggle {
                     objectName: "microphoneToggle"
                     checked: ViewPrefs.recordMicrophone
@@ -191,7 +197,7 @@ Popup {
             }
             SettingRow {
                 title: I18n.t("File transfer")
-                hint: I18n.t("The Files button of this menu, and files dropped on the stream (they go to its Downloads/Lunaris).")
+                hint: I18n.t("The \"Send files\" button, and files dropped on the stream (they go to its Downloads/Lunaris).")
                 Toggle {
                     objectName: "fileTransferToggle"
                     checked: ViewPrefs.fileTransfer

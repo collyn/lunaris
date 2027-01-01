@@ -73,14 +73,21 @@ Với tổ hợp như Ctrl+C, bấm **Ctrl** rồi gõ **c**. Nút đầu hàng,
 
 ## Trên máy tính bảng
 
-Màn hình rộng hơn khoảng 768 điểm sẽ hiện thanh ở phía trên như trên máy tính, không có các nút ở dưới. Xem [Điều khiển máy tính](session.md). Các cử chỉ vẫn dùng được, nhưng không có nút **Bàn phím** và phần chọn cách chạm. Hãy cầm dọc máy, hoặc thu hẹp cửa sổ trình duyệt, để có các nút ở dưới. Bàn phím và chuột gắn vào máy tính bảng dùng như trên máy tính.
+Màn hình rộng hơn khoảng 768 điểm sẽ hiện thanh ở phía trên như trên máy tính, không có các nút ở dưới. Xem [Điều khiển máy tính](session.md). Trên màn hình cảm ứng, thanh này có thêm hai nút:
+
+- **Bàn phím** (1) mở bàn phím của máy tính bảng, kèm hàng phím phụ.
+- **Cảm ứng** (2) mở bảng giống trên điện thoại: **Bàn di chuột** hoặc **Chạm trực tiếp**, và các cử chỉ.
+
+![Thanh điều khiển trên máy tính bảng](../images/phone-and-tablet-tablet-vi.webp)
+
+Bàn phím và chuột gắn vào máy tính bảng dùng như trên máy tính.
 
 ## Nếu không được
 
 | Vấn đề | Cách xử lý |
 |---|---|
 | Trang không mở | Kiểm tra điện thoại cùng mạng với server, hoặc server truy cập được từ bên ngoài. Xem [Truy cập từ bên ngoài](remote-access.md). |
-| Có cảnh báo về chứng chỉ | Máy chủ của bạn dùng chứng chỉ riêng. Hãy hỏi quản trị viên trước khi tiếp tục. |
+| Có cảnh báo về chứng chỉ | Server của bạn dùng chứng chỉ riêng. Hãy hỏi quản trị viên trước khi tiếp tục. |
 | Không có tiếng | Bấm **Đang tắt tiếng** để chuyển thành **Đang bật tiếng**. Kiểm tra âm lượng của điện thoại. |
 | Bàn phím không hiện | Đóng bằng **Ẩn bàn phím** rồi bấm lại **Bàn phím**. |
 | Bấm sai chỗ | Dùng **Touchpad**, hoặc phóng to trước. |

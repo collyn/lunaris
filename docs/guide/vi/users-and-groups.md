@@ -23,7 +23,7 @@ Một **Người dùng** mới chưa thấy máy nào. Bước tiếp theo là �
 
 | Vai trò | Được dùng | Được thay đổi |
 |---|---|---|
-| **Người dùng** | Các máy trong nhóm của mình | Xác thực hai lớp và các phiên đăng nhập của chính mình |
+| **Người dùng** | Các máy trong nhóm của mình | Xác thực hai bước và các phiên đăng nhập của chính mình |
 | **Chủ máy** của một nhóm | Các máy trong nhóm đó. Xem được ai đang kết nối, từ địa chỉ nào, và kết thúc được các phiên đó | Không đổi được cài đặt |
 | **Quản trị** | Mọi máy | Tất cả: người dùng, nhóm, máy tính, server |
 
@@ -70,12 +70,12 @@ Các phiên của họ kết thúc ngay và họ không đăng nhập được n
 
 ## Khi có người mất điện thoại
 
-Tài khoản đã bật xác thực hai lớp có nhãn **2FA**. Nếu người đó không còn điện thoại lẫn mã khôi phục:
+Tài khoản đã bật xác thực hai bước có nhãn **2FA**. Nếu người đó không còn điện thoại lẫn mã khôi phục:
 
 1. Kiểm tra đúng là họ đang nhờ, ví dụ bằng cách gọi điện.
 2. Bấm **Đặt lại 2FA** cạnh tên họ và xác nhận.
 
-Họ bị đăng xuất khỏi mọi nơi, sau đó đăng nhập chỉ bằng mật khẩu. Họ có thể bật lại xác thực hai lớp: xem [Tài khoản và xác thực hai bước](account-security.md).
+Họ bị đăng xuất khỏi mọi nơi, sau đó đăng nhập chỉ bằng mật khẩu. Họ có thể bật lại xác thực hai bước: xem [Tài khoản và xác thực hai bước](account-security.md).
 
 ## Nếu không được
 

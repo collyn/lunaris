@@ -81,8 +81,25 @@ QtObject {
                                 barStyle: barStyle, barPlace: barPlace, barSpotX: barSpotX, barSpotY: barSpotY, barPinned: barPinned,
                                 appWindowStats: appWindowStats, gameMouseHosts: gameMouseHosts });
     }
+    // The choices as last read from the store or written to it.
+    property var kept: ({})
+    // fromJson is putting them in: nothing of that is a new choice.
+    property bool reading: false
+    /// What to write over `text`, what the store holds now: only what was
+    /// chosen here since. Each session window is a program of its own, and
+    /// what another one saved meanwhile stays.
+    function mergedOver(text) {
+        var all = {};
+        try { all = JSON.parse(text) || {}; } catch (e) { all = {}; }
+        var now = JSON.parse(toJson());
+        for (var key in now)
+            if (!(key in all) || JSON.stringify(now[key]) !== JSON.stringify(kept[key])) all[key] = now[key];
+        kept = now;
+        return JSON.stringify(all);
+    }
     function fromJson(text) {
         if (!text) return;
+        reading = true;
         try {
             var p = JSON.parse(text);
             if (["fit", "fill", "stretch", "native"].indexOf(p.displayMode) !== -1) displayMode = p.displayMode;
@@ -107,5 +124,7 @@ QtObject {
             if (typeof p.appWindowStats === "boolean") appWindowStats = p.appWindowStats;
             if (Array.isArray(p.gameMouseHosts)) gameMouseHosts = p.gameMouseHosts.filter(function (h) { return typeof h === "string"; }).slice(0, 200);
         } catch (e) { console.log("view_prefs: " + e); }
+        reading = false;
+        kept = JSON.parse(toJson());
     }
 }

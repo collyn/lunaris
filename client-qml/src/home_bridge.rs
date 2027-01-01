@@ -959,9 +959,9 @@ fn wake(id: String) {
 fn session_for(id: &str) -> Option<crate::bridge::AppArgs> {
     let found = with(|h| {
         let account = h.account().cloned();
-        let host = h.host_to_open(id).map(|host| host.name.clone());
+        let host = h.host_to_open(id).map(|host| (host.name.clone(), host.can_files));
         match (account, host) {
-            (Some(account), Ok(name)) => Some((account, name)),
+            (Some(account), Ok((name, can_files))) => Some((account, name, can_files)),
             (_, Err(why)) => {
                 h.say(why, "");
                 None
@@ -969,13 +969,14 @@ fn session_for(id: &str) -> Option<crate::bridge::AppArgs> {
             (None, _) => None,
         }
     });
-    let (account, name) = found?;
+    let (account, name, can_files) = found?;
     let (host_id, source_id) = hosts::split_key(id);
     let Some(mut args) = hosts::session_args(&account.base_url, &account.token, host_id, &name) else {
         with(|h| h.say(MSG_CANNOT_OPEN, ""));
         return None;
     };
     args.source_id = source_id.map(str::to_string);
+    args.source_no_files = source_id.is_some() && !can_files;
     crate::stream_memory::apply_defaults(&mut args);
     let (path, key) = lists_of(&account);
     let lists = hosts::record_used(&path, &key, id, hosts::now_secs());

@@ -60,7 +60,7 @@ lunaris/
 │   └── src/
 │       ├── main.rs, lib.rs     # Command line (run, install, import, ...) and HTTP routes
 │       ├── signaling.rs        # WebSocket signaling for agents and clients
-│       ├── auth.rs, mfa.rs     # Sign-in (JWT), two-factor
+│       ├── auth.rs, mfa.rs     # Sign-in (JWT), two-step
 │       ├── link_tickets.rs     # One-time tickets for the client's lunaris:// links
 │       ├── db.rs               # SQLite database
 │       ├── gateway.rs          # The server's own gateway agent (RustDesk, Sunshine, RDP, VNC)

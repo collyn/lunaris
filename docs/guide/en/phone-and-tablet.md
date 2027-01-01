@@ -73,7 +73,14 @@ For a shortcut such as Ctrl+C, press **Ctrl** and then type **c**. The first but
 
 ## On a tablet
 
-A screen wider than about 768 points shows the bar of a computer at the top, not the buttons at the bottom. See [Controlling a computer](session.md). The gestures work there too, but the **Keyboard** button and the choice of touch control are missing. Hold the tablet upright, or make the browser window narrower, to get the buttons at the bottom. A keyboard and mouse connected to the tablet work as on a computer.
+A screen wider than about 768 points shows the bar of a computer at the top, not the buttons at the bottom. See [Controlling a computer](session.md). On a touch screen this bar has two more buttons:
+
+- **Keyboard** (1) opens the tablet's keyboard, with the row of extra keys.
+- **Touch** (2) opens the same sheet as on a phone: **Touchpad** or **Direct touch**, and the gestures.
+
+![The bar on a tablet](../images/phone-and-tablet-tablet-en.webp)
+
+A keyboard and mouse connected to the tablet work as on a computer.
 
 ## If it does not work
 

@@ -66,7 +66,7 @@ Item {
             shot("not-encrypted-en");
             I18n.lang = "vi";
             verify(note.text.indexOf("Không mã hoá") === 0, note.text);
-            verify(warn.text.indexOf("Máy chủ này không mã hoá") === 0, warn.text);
+            verify(warn.text.indexOf("Server này không mã hoá") === 0, warn.text);
             shot("not-encrypted-vi");
             dialog.answer(true);
             compare(bridge.linkAnswers, [[true, true]]);
@@ -79,7 +79,7 @@ Item {
             compare(box.text, "Always trust this server for the account mallory");
             shot("other-account-en");
             I18n.lang = "vi";
-            compare(box.text, "Luôn tin cậy máy chủ này cho tài khoản mallory");
+            compare(box.text, "Luôn tin cậy server này cho tài khoản mallory");
             shot("other-account-vi");
             // Connect without trusting: the bridge starts it untrusted.
             dialog.answer(true);

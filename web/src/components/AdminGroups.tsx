@@ -279,7 +279,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
       <div className="error-card">
         <div className="error-title">⚠️ Error</div>
         <div className="error-desc">{error}</div>
-        <button onClick={() => { setError(null); setLoading(true); fetchGroups(); }} className="btn-secondary">Retry</button>
+        <button onClick={() => { setError(null); setLoading(true); fetchGroups(); }} className="btn-secondary">{t('Retry')}</button>
       </div>
     );
   }
@@ -352,7 +352,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
                         <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
                         <circle cx="12" cy="7" r="4"/>
                       </svg>
-                      <span>{t('%1 users', group.users?.length ?? group.user_count ?? 0)}</span>
+                      <span>{(group.users?.length ?? group.user_count ?? 0) === 1 ? t('1 user') : t('%1 users', group.users?.length ?? group.user_count ?? 0)}</span>
                     </div>
                     <div className="admin-group-stat">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -360,7 +360,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
                         <line x1="8" y1="21" x2="16" y2="21"/>
                         <line x1="12" y1="17" x2="12" y2="21"/>
                       </svg>
-                      <span>{t('%1 computers', group.hosts?.length ?? group.host_count ?? 0)}</span>
+                      <span>{(group.hosts?.length ?? group.host_count ?? 0) === 1 ? t('1 computer') : t('%1 computers', group.hosts?.length ?? group.host_count ?? 0)}</span>
                     </div>
                     {group.manager && (
                       <div className="admin-group-stat" title={t('Manager of this group')}>
@@ -524,7 +524,7 @@ export function AdminGroups({ token, getBackendHost, getBackendProtocol }: Admin
         <div className="admin-modal-overlay" onClick={() => setEditGroup(null)}>
           <div className="admin-modal" onClick={e => e.stopPropagation()}>
             <div className="admin-modal-header">
-              <h3>Edit Group — {editGroup.name}</h3>
+              <h3>{t('Edit Group')} — {editGroup.name}</h3>
               <button onClick={() => setEditGroup(null)} className="btn-close-modal">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                   <line x1="18" y1="6" x2="6" y2="18" />

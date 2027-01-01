@@ -93,6 +93,9 @@ StubBridge {
     // Opened by an ID.
     property bool byId: false
     function sessionById() { return byId; }
+    // Another computer through the host: 1 without files, 2 with.
+    property int source: 0
+    function sessionSource() { return source; }
     property int offers: 0
     function sessionOffers() { return offers; }
     // The game mouse packets "sent" (true: on).

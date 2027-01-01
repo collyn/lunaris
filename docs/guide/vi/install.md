@@ -36,7 +36,7 @@ Máy Mac cần macOS 13 trở lên. Muốn biết máy dùng chip nào, mở men
    | **Điều khiển máy khác và cho điều khiển máy này (khuyên dùng)** | Đầy đủ. Khi bạn chưa bật trong Lunaris thì không ai vào được bằng ID. |
    | **Chỉ điều khiển máy khác** | Chỉ có ứng dụng. Không có gì chạy nền. |
    | **Chỉ cho điều khiển máy này** | Cho máy không có người ngồi. |
-   | **Lập máy chủ Lunaris riêng** | Để quản lý nhiều máy và tài khoản. Máy này phải luôn bật. Xem [Dựng server](server-setup.md). |
+   | **Lập server Lunaris riêng** | Để quản lý nhiều máy và tài khoản. Máy này phải luôn bật. Xem [Dựng server](server-setup.md). |
    | **Tự chọn từng phần** | Danh sách các phần, mỗi phần có giải thích. |
 
 3. Chọn thư mục, hoặc để nguyên, rồi cài.
@@ -108,7 +108,7 @@ Các máy thuộc server riêng của bạn có thể cập nhật từ trang we
 - **Arch Linux:** `sudo pacman -R lunaris-agent`
 - **AppImage:** tắt **Cho phép điều khiển** và **Khởi động cùng máy**, rồi xoá file.
 
-Nếu máy đang thuộc một server, hãy bấm **Rời máy chủ** ở trang **Máy này** trước, nếu không máy vẫn nằm trong danh sách của server.
+Nếu máy đang thuộc một server, hãy bấm **Rời server** ở trang **Máy này** trước, nếu không máy vẫn nằm trong danh sách của server.
 
 > **Lưu ý:** Cài đặt, ID và mật khẩu vẫn còn trên máy. Cài lại Lunaris thì chúng được dùng tiếp.
 

@@ -399,14 +399,14 @@ pub async fn init_db(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
             .await?;
     }
     // Sign-in tokens carry this number (auth.rs); raising it (new password,
-    // two-factor turned off) ends every session of the user.
+    // two-step turned off) ends every session of the user.
     if !user_columns.iter().any(|c| c == "token_version") {
         sqlx::query("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;")
             .execute(&pool)
             .await?;
     }
 
-    // Two-factor sign-in (mfa.rs): the authenticator secret, encrypted with
+    // Two-step sign-in (mfa.rs): the authenticator secret, encrypted with
     // the key in mfa_key.txt; enabled = 0 while it is being set up;
     // last_step = the time step of the last code accepted (each is used once).
     sqlx::query(

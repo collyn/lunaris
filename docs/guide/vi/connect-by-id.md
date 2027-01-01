@@ -40,7 +40,7 @@ Khi công tắc tắt, không ai kết nối được bằng ID. Bạn vẫn đi
 
 Máy kia mở ra trong một tab. Xem [Điều khiển máy tính](session.md) để biết những gì làm được ở đó.
 
-Nút hình quả địa cầu (3) mở trang của Lunadesk trong trình duyệt. Bạn nhập ID ở trang đó.
+Nút hình quả địa cầu (3) mở trang của Lunadesk trong trình duyệt, đã điền sẵn ID.
 
 ## Kết nối từ trình duyệt
 
@@ -130,7 +130,7 @@ Muốn cho vào lại, bấm **Bỏ chặn** (4) ở trang **Máy này**. Nếu 
 | **Không liên lạc được với Lunadesk. Hãy kiểm tra kết nối mạng.** | Kiểm tra mạng của máy bạn đang ngồi. |
 | Kết nối rất lâu mà không có hình | Mạng của hai bên không cho hai máy nối thẳng với nhau. Hay gặp khi dùng mạng di động và ở một số công ty. Hãy thử đổi mạng ở một bên. |
 
-Trên trình duyệt, **Mạng nâng cao (relay riêng)** (4) giúp được trường hợp cuối, nếu bạn có máy chủ TURN. Một cách khác là dùng [server của riêng bạn](server-setup.md) có bật [truy cập từ bên ngoài](remote-access.md).
+Trên trình duyệt, **Mạng nâng cao (relay riêng)** (4) giúp được trường hợp cuối, nếu bạn có server TURN. Một cách khác là dùng [server của riêng bạn](server-setup.md) có bật [truy cập từ bên ngoài](remote-access.md).
 
 ## Chi tiết kỹ thuật
 

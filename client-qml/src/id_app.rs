@@ -515,6 +515,7 @@ pub(crate) fn session_args(id: &str, name: &str, password: &str) -> AppArgs {
         encoder: None,
         display_id: None,
         source_id: None,
+        source_no_files: false,
         untrusted: false,
         link_stream: None,
         connection_path: Default::default(),

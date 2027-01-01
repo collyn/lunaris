@@ -108,9 +108,9 @@ account exists; the server does not write the code or the token to its log.
 For unattended installs set `LUNARIS_ADMIN_PASSWORD` before the first start
 instead: the `admin` account gets that password and there is no setup page.
 New account passwords need at least 10 characters (existing ones keep
-working). Sign-in, two-factor codes, setup and link tickets are limited per
+working). Sign-in, two-step codes, setup and link tickets are limited per
 address and per account (also against many requests at once); turning
-two-factor on asks for the password again, and **Account security → Sign out
+two-step on asks for the password again, and **Account security → Sign out
 everywhere** ends every session of the account.
 
 **Backup and restore.** The server keeps everything in its data folder: a
@@ -147,7 +147,7 @@ sudo systemctl start lunaris-server
 (Windows, from an Administrator prompt: `net stop LunarisServer`,
 `lunaris-server.exe import "C:\Users\<you>\AppData\Roaming\lunaris-server"`,
 `net start LunarisServer`.) It copies a snapshot of the database and the
-agent token, sign-in, two-factor and TLS keys, adds the computers added
+agent token, sign-in, two-step and TLS keys, adds the computers added
 through the app server's gateway to the service's, makes them readable by the
 service only (the `lunaris` user of the package), and keeps a database the
 service already had as `lunaris.db.before-import-<time>`. Agents keep their

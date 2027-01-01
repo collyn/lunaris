@@ -45,7 +45,7 @@ pub enum SettingKey {
     LegacyDirect,
     /// The server's administrators may update this agent from the web: allow|deny
     ServerUpdate,
-    /// People who may use this computer may restart it from the web: allow|deny
+    /// The server's administrators may restart this computer and its agent: allow|deny
     ServerRestart,
     /// Remote control of this computer, by ID, through a server and
     /// directly: on|off (off ends the open sessions within seconds)
@@ -385,6 +385,8 @@ fn restart_hint(config_path: &str) -> String {
     let system = crate::system_config_path().is_some_and(|p| p.to_string_lossy() == config_path);
     if cfg!(target_os = "windows") {
         "restart the LunarisAgentService service (Restart-Service LunarisAgentService)".into()
+    } else if cfg!(target_os = "macos") {
+        "quit Lunaris from the menu bar and open it again, or sign out and in".into()
     } else if system {
         "sudo systemctl restart lunaris-agent-system".into()
     } else {
@@ -486,7 +488,7 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
     }
     println!(
         "Server restarts: {}",
-        if config.allow_server_restart { "allowed (people who may use this computer may restart it from the web; `set server-restart deny`)" } else { "not allowed (`set server-restart allow`)" }
+        if config.allow_server_restart { "allowed (the server's administrators may restart this computer; `set server-restart deny`)" } else { "not allowed (`set server-restart allow`)" }
     );
     if !config.sources.is_empty() {
         println!("Sources:         {} computer(s) of other types reached through this one", config.sources.len());

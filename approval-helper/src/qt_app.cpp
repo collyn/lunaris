@@ -1038,7 +1038,7 @@ QString run_agent(QStringList args, const QString &input, bool restart, int wait
         if (!lines.isEmpty())
             return lines.last().trimmed().right(300);
         return text("The agent could not do it (wrong details, or the server cannot be reached)",
-                    "Agent không làm được việc này (sai thông tin, hoặc không tới được máy chủ)");
+                    "Agent không làm được việc này (sai thông tin, hoặc không tới được server)");
     }
     if (out) {
         QFile printed(out_path);
@@ -1169,7 +1169,7 @@ void create_tray() {
     // What the person tells someone who is to help them.
     QAction *copy_id = menu->addAction(QString());
     copy_id->setVisible(false);
-    QAction *open = menu->addAction(text("Open the server's web page", "Mở trang web của máy chủ"));
+    QAction *open = menu->addAction(text("Open the server's web page", "Mở trang web của server"));
     // (With the app it is on the page of this computer.)
     QAction *restart = menu->addAction(text("Restart sharing", "Khởi động lại chia sẻ"));
     restart->setVisible(!app);

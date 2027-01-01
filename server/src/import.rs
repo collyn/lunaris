@@ -9,7 +9,7 @@
 //!
 //! Copied: the database (as one consistent snapshot, also while the app's
 //! server runs), and the files that make it usable: `server_token.txt`
-//! (agents keep connecting with their token), `mfa_key.txt` (two-factor
+//! (agents keep connecting with their token), `mfa_key.txt` (two-step
 //! secrets are encrypted with it), `jwt_secret.txt` (sign-ins stay valid),
 //! `tls_cert.pem` + `tls_key.pem` (browsers keep the certificate they
 //! accepted), and the computers added through the server's gateway (the

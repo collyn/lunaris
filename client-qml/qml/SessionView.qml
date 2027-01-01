@@ -45,6 +45,7 @@ FocusScope {
     function begin() {
         view.appWindow = bridge.appWindowMode();
         view.byId = bridge.sessionById();
+        view.shownThrough = bridge.sessionSource();
         view.offers = 0;
         view.isStreamMode = true;
         // Opened for a game gone full screen (openFullRemote).
@@ -611,8 +612,11 @@ FocusScope {
     // that computer says so (bridge `sessionOffers`: 1 files, 2 chat).
     property bool byId: false
     property int offers: 0
-    readonly property bool filesOffered: !byId || (offers & 1) !== 0
-    readonly property bool chatOffered: !byId || (offers & 2) !== 0
+    // Another computer, reached through the host (bridge `sessionSource`):
+    // no chat, there is nobody of Lunaris on it; files when its kind has them.
+    property int shownThrough: 0
+    readonly property bool filesOffered: shownThrough === 2 || (shownThrough === 0 && (!byId || (offers & 1) !== 0))
+    readonly property bool chatOffered: shownThrough === 0 && (!byId || (offers & 2) !== 0)
     readonly property bool filesAllowed: ViewPrefs.fileTransfer && filesOffered
     onFilesOfferedChanged: if (!filesOffered && fileManager.visible) fileManager.close()
     function applySystemKeys() {
@@ -1398,7 +1402,8 @@ FocusScope {
         width: 260
         height: statsColumn.implicitHeight + 24
         radius: 12
-        color: Theme.live.surfaceA(0.6)
+        // Dense enough to be read over a white window.
+        color: Theme.live.surfaceA(0.88)
         border.color: Theme.live.ink(0.08)
         border.width: 1
 
@@ -1507,7 +1512,7 @@ FocusScope {
 
         Text {
             anchors.centerIn: parent
-            text: "▼ MENU"
+            text: "▼ " + I18n.t("Menu")
             font.pixelSize: 9
             font.bold: true
             color: triggerMouseArea.containsMouse ? Theme.live.accentFg : Theme.live.ink(0.25)
@@ -1643,7 +1648,7 @@ FocusScope {
             dropHint.visible = false;
             if (!drop.hasUrls) return;
             if (!view.filesOffered) {
-                view.showToast(I18n.t("That computer does not take files from someone who connects by its ID."));
+                view.showToast(view.byId ? I18n.t("That computer does not take files from someone who connects by its ID.") : I18n.t("Files cannot be sent to a computer of this type."));
                 return;
             }
             if (!ViewPrefs.fileTransfer) {
@@ -1654,8 +1659,12 @@ FocusScope {
             }
             // To the computer's Downloads/Lunaris, and named in the chat when
             // they are there (as on the web client).
-            chatPanel.open();
-            chatPanel.sendFiles(drop.urls.map(function (u) { return u.toString(); }));
+            if (view.chatOffered) {
+                chatPanel.open();
+                chatPanel.sendFiles(drop.urls.map(function (u) { return u.toString(); }));
+            } else {
+                fileManager.open();
+            }
             drop.accept();
         }
     }
@@ -1706,6 +1715,8 @@ FocusScope {
         systemKeysKind: view.systemKeysKind
         vsyncSwitchable: view.vsyncSwitchable
         gameMouseOffered: view.gameMouseOffered
+        coverOffered: view.shownThrough === 0 && (view.agentHostOs === "windows" || view.agentHostOs === "" || view.agentHostOs === "unknown")
+        microphoneOffered: view.shownThrough === 0 && !view.byId
         gameMouseAvailability: view.gameMouseAvailability
         gameMouseInstalling: view.gameMouseInstalling
         gameMouseOn: view.gameMouseActive
@@ -1761,7 +1772,7 @@ FocusScope {
 
         Text {
             anchors.centerIn: parent
-            text: "Mouse Locked. Hold ESC to release."
+            text: I18n.t("Pointer locked. Hold Esc to release it.")
             font.pixelSize: 11
             color: Theme.live.textStrong
         }
@@ -1787,7 +1798,7 @@ FocusScope {
             spacing: 6
 
             Text {
-                text: "Holding ESC to unlock cursor..."
+                text: I18n.t("Hold Esc a moment longer to release the pointer…")
                 font.pixelSize: 11
                 font.bold: true
                 color: Theme.live.textStrong

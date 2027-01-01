@@ -293,11 +293,17 @@ ApplicationWindow {
         }
     }
 
+    // Chosen in a session's window meanwhile: the home window shows it.
+    onActiveChanged: if (active && homeReady && !streaming) ViewPrefs.fromJson(ownSession.bridge.loadStore("view_prefs"))
+
     // This device's settings (ViewPrefs) are saved when they change; each
     // session applies them itself (SessionView).
     Connections {
         target: ViewPrefs
-        function save() { ownSession.bridge.saveStore("view_prefs", ViewPrefs.toJson()); }
+        function save() {
+            if (!ViewPrefs.reading)
+                ownSession.bridge.saveStore("view_prefs", ViewPrefs.mergedOver(ownSession.bridge.loadStore("view_prefs")));
+        }
         function onDisplayModeChanged() { save(); }
         function onAudioEnabledChanged() { save(); }
         function onVolumeChanged() { save(); }
@@ -310,6 +316,8 @@ ApplicationWindow {
         function onMouseSpeedChanged() { save(); }
         function onSystemKeysChanged() { save(); }
         function onVsyncChanged() { save(); }
+        function onShowStatsChanged() { save(); }
+        function onAdvancedStreamChanged() { save(); }
         function onBarStyleChanged() { save(); }
         function onBarPlaceChanged() { save(); }
         function onBarSpotXChanged() { save(); }
@@ -404,7 +412,7 @@ ApplicationWindow {
                     : I18n.t("A link wants to connect this app to %1. Only continue if you opened this link yourself.").arg(linkDialog.server)
                 color: Theme.text
                 font.pixelSize: 13
-                wrapMode: Text.WrapAnywhere
+                wrapMode: Text.Wrap
             }
             Text {
                 objectName: "linkNotEncrypted"

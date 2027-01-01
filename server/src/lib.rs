@@ -237,6 +237,11 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
         paths::load_env_file(std::path::Path::new(&f));
     }
     let result: Result<(), String> = match args.first().map(String::as_str) {
+        // Before any command: `uninstall --help` must tell, never uninstall.
+        Some(_) if asks_for_help(rest) => {
+            print!("{USAGE}");
+            Ok(())
+        }
         // On a computer with systemd the server runs as the service
         // (takeover.rs); without a command it says so.
         #[cfg(target_os = "linux")]
@@ -275,6 +280,12 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `--help` or `-h` anywhere after a command. No command has an option of
+/// that name, or takes a value that could be it.
+fn asks_for_help(rest: &[String]) -> bool {
+    rest.iter().any(|a| a == "--help" || a == "-h")
 }
 
 /// Sets up logging to stderr, or to `log_file` (the Windows service has no console).
@@ -402,7 +413,7 @@ pub(crate) async fn run_server(
         .route("/api/auth/logout-all", post(admin::logout_all))
         // First start: the first admin, made with the setup code (setup.rs).
         .route("/api/setup", get(setup::status).post(setup::complete))
-        // Two-factor sign-in with an authenticator app (mfa.rs).
+        // Two-step sign-in with an authenticator app (mfa.rs).
         .route("/api/auth/login/mfa", post(mfa::login_mfa_handler))
         // Signing a device in with a QR code or a code (device_login.rs).
         // Sign-ins: all of them for administrators, one's own (sessions.rs).
@@ -780,7 +791,7 @@ async fn login_handler(
     state.login_user_limit.reset(&user_key);
     state.login_known.remember(&payload.username, &ip_key, now);
 
-    // Two-factor sign-in on: no session yet, only the step that asks for the code.
+    // Two-step sign-in on: no session yet, only the step that asks for the code.
     match mfa::is_enabled(&state.db, &user_id).await {
         Ok(true) => return Ok(mfa::challenge(&state, &user_id, &payload.username)),
         // At the public address a password alone is not enough (the
@@ -1124,6 +1135,13 @@ async fn agent_token_handler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn help_after_a_command_only_tells() {
+        let ask = |words: &str| super::asks_for_help(&words.split(' ').map(String::from).collect::<Vec<_>>());
+        assert!(ask("--help") && ask("-h") && ask("--purge --help"));
+        assert!(!ask("--purge") && !ask("backup.tar.gz") && !super::asks_for_help(&[]));
+    }
+
     use super::*;
     use axum::extract::FromRequestParts;
 

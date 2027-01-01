@@ -322,8 +322,8 @@ pub async fn redeem_ticket(
     remember_opened(ticket, &r.user_id, req.client_version.as_deref(), req.client_os.as_deref());
 
     // The account as login checks it: it must still exist and be active,
-    // and nothing may have ended its sessions (new password, two-factor
-    // turned off or reset) since the ticket was made. Two-factor sign-in
+    // and nothing may have ended its sessions (new password, two-step
+    // turned off or reset) since the ticket was made. Two-step sign-in
     // itself was passed by the session that asked for the ticket.
     let user: Option<(String, String, i64, i64)> = match sqlx::query_as(
         "SELECT username, COALESCE(role, 'user'), is_active, token_version FROM users WHERE id = ?",
@@ -555,7 +555,7 @@ mod tests {
         sqlx::query("UPDATE users SET is_active = 0 WHERE id = 'u1'").execute(&state.db).await.unwrap();
         assert_eq!(redeem(&state, &t).await.0, StatusCode::UNAUTHORIZED);
         sqlx::query("UPDATE users SET is_active = 1 WHERE id = 'u1'").execute(&state.db).await.unwrap();
-        // Sessions ended (new password, two-factor off) after the ticket was made.
+        // Sessions ended (new password, two-step off) after the ticket was made.
         let t = ticket_for(&state, "u1", "h1").await;
         crate::auth::revoke_sessions(&state, "u1").await.unwrap();
         assert_eq!(redeem(&state, &t).await.0, StatusCode::UNAUTHORIZED);

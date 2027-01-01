@@ -318,8 +318,8 @@ pub async fn page_handler(
     let (apple, tux) = (logo(LOGO_APPLE), logo(LOGO_LINUX));
     let paste_step = format!(
         "<li><b>{}</b>{}{}</li>",
-        tr(vi, "Join this server", "Nối vào máy chủ này"),
-        tr(vi, "Open <i>Lunaris Agent</i> (in the applications menu), choose <i>Join code</i>, paste this code and press <i>Join</i>:", "Mở <i>Lunaris Agent</i> (trong menu ứng dụng), chọn <i>Mã tham gia</i>, dán mã này rồi bấm <i>Tham gia</i>:"),
+        tr(vi, "Join this server", "Nối vào server này"),
+        tr(vi, "Open <i>Lunaris</i> (in the applications menu), choose <i>This computer</i>, <i>Add to a server</i>, <i>Use a join code</i>, paste this code and press <i>Connect</i>:", "Mở <i>Lunaris</i> (trong menu ứng dụng), chọn <i>Máy này</i>, <i>Thêm vào server</i>, <i>Dùng mã tham gia</i>, dán mã này rồi bấm <i>Kết nối</i>:"),
         copy_block(vi, "join", &join),
     );
     let steps = match os {
@@ -328,7 +328,7 @@ pub async fn page_handler(
              <li><b>{}</b>{}<p class=\"note\">{}</p></li><li><b>{}</b>{}</li></ol>",
             tr(vi, "Download the installer", "Tải bộ cài"),
             logo(LOGO_WINDOWS),
-            tr(vi, "Download Lunaris Agent", "Tải Lunaris Agent"),
+            tr(vi, "Download Lunaris", "Tải Lunaris"),
             tr(vi, "Open the downloaded file", "Mở file vừa tải về"),
             tr(vi, "Windows asks whether to let it make changes: choose <i>Yes</i>. Then <i>Next</i> until <i>Finish</i>.", "Windows hỏi có cho phép ứng dụng thay đổi máy không: bấm <i>Có</i>. Sau đó bấm <i>Next</i> cho tới <i>Finish</i>."),
             tr(vi, "If Windows says it protected your PC: choose <i>More info</i>, then <i>Run anyway</i>.", "Nếu Windows báo \"Windows đã bảo vệ máy tính của bạn\": bấm <i>Thông tin bổ sung</i> rồi <i>Vẫn chạy</i>."),
@@ -346,7 +346,7 @@ pub async fn page_handler(
         Os::Linux => format!(
             "<ol><li><b>{}</b><a class=\"btn\" href=\"{release}lunaris-agent_{version}_amd64.deb\">{tux}{}</a><a class=\"btn alt\" href=\"{release}lunaris-agent-linux-x86_64.AppImage\">{tux}AppImage</a>\
              <p class=\"note\">{}</p></li>{paste_step}</ol>",
-            tr(vi, "Download and install Lunaris Agent", "Tải và cài Lunaris Agent"),
+            tr(vi, "Download and install Lunaris", "Tải và cài Lunaris"),
             tr(vi, "Ubuntu, Mint, Debian (.deb)", "Ubuntu, Mint, Debian (.deb)"),
             tr(vi, "Open the .deb file to install it with the software installer.", "Mở file .deb để cài bằng trình cài phần mềm."),
         ),
@@ -408,7 +408,7 @@ pub async fn installer_handler(
                 &format!(
                     "<h1>{}</h1><p class=\"lead\">{}</p><p class=\"note\">{}</p>",
                     tr(vi, "The installer could not be prepared", "Chưa chuẩn bị được bộ cài"),
-                    tr(vi, "The server could not get the installer. Try again in a moment, or ask the person who sent the link.", "Máy chủ chưa lấy được bộ cài. Hãy thử lại sau ít phút, hoặc báo người đã gửi link."),
+                    tr(vi, "The server could not get the installer. Try again in a moment, or ask the person who sent the link.", "Server chưa lấy được bộ cài. Hãy thử lại sau ít phút, hoặc báo người đã gửi link."),
                     escape(&e),
                 ),
             );

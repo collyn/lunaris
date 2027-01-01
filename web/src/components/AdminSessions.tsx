@@ -184,7 +184,7 @@ export function MySessionsDialog({ token, apiBase, onClose }: { token: string; a
         </div>
         <div className="admin-modal-body">
           <p style={{ margin: 0, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-            {t('Where this account is signed in. Sign out any you do not know, then change your password.')}
+            {t('Where this account is signed in. Sign out any you do not know, then ask an administrator for a new password.')}
           </p>
           <AdminSessions token={token} apiBase={apiBase} own />
         </div>

@@ -495,6 +495,7 @@ fn parse_cli_args(
             encoder,
             display_id,
             source_id: None,
+            source_no_files: false,
             // Typed by the user on this computer's command line.
             untrusted: false,
             link_stream: None,

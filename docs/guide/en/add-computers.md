@@ -70,7 +70,7 @@ Other kinds of computers are at the left: [RustDesk, Sunshine, RDP and VNC](othe
 
 For a computer that has Lunaris already.
 
-1. On the web page: **Add computer → Other ways: several computers, install command, join code**. Copy the code under **The Lunaris agent is there already?** It starts with `LJ1.`
+1. On the web page: **Add computer → Other ways: several computers, install command, join code**. Copy the code under **Lunaris is there already?** It starts with `LJ1.`
 2. On the other computer open Lunaris → **This computer**, and press **Add to a server**.
 3. Press **Use a join code**, paste it, and press **Connect**.
 

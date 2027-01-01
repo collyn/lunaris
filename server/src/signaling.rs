@@ -118,7 +118,7 @@ pub struct SignalingState {
     pub login_known: security::KnownAddresses,
     /// Wrong agent tokens per client address.
     pub agent_token_limit: FailureLimiter,
-    /// Sign-ins waiting for their two-factor code (mfa.rs).
+    /// Sign-ins waiting for their two-step code (mfa.rs).
     pub mfa: crate::mfa::MfaState,
     /// conn_id -> the one host (and source of it, or None for its own
     /// screen) a connection signed in with a link token may address

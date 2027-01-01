@@ -29,7 +29,7 @@ require('../kit/web.cjs')(async (k) => {
   const tab = (en, vi) => p.getByRole('button', { name: k.lang === 'vi' ? vi : en, exact: true }).or(p.getByRole('tab', { name: k.lang === 'vi' ? vi : en, exact: true })).last();
   await tab('Network', 'Mạng').click();
   await k.shot(p, 'network', { of: all });
-  await tab('Server gateway', 'Cổng kết nối của máy chủ').click();
+  await tab('Server gateway', 'Cổng kết nối của server').click();
   await k.shot(p, 'gateway', { of: all });
   await p.setViewportSize({ width: 1100, height: 860 });
   await tab('Storage & backup', 'Lưu trữ & sao lưu').click();

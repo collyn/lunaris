@@ -249,6 +249,25 @@ Item {
             verify(!app.session.byId);
         }
 
+        // RustDesk, Sunshine, RDP, VNC: nobody of Lunaris to chat with, and
+        // files only where the connector carries them.
+        function test_another_computer_through_the_host_has_no_chat() {
+            bridge.source = 1;
+            bridge.deeplinkReceived("lunaris://connect");
+            verify(app.session.isStreamMode);
+            verify(!findChild(app, "simpleChatButton").visible);
+            verify(!findChild(app, "simpleFilesButton").visible);
+            bridge.streamFailed("");
+            bridge.source = 2;
+            bridge.deeplinkReceived("lunaris://connect");
+            verify(!findChild(app, "simpleChatButton").visible);
+            verify(findChild(app, "simpleFilesButton").visible);
+            bridge.streamFailed("");
+            bridge.source = 0;
+            bridge.deeplinkReceived("lunaris://connect");
+            verify(findChild(app, "simpleChatButton").visible && findChild(app, "simpleFilesButton").visible);
+        }
+
         function test_the_sign_in_of_a_server() {
             app.showPage("sign-in");
             verify(!app.session.isStreamMode);

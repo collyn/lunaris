@@ -17,4 +17,25 @@ require('../kit/web.cjs')(async (k) => {
   await k.wait(700);
   await buttons.nth(2).tap();
   await k.shot(p, 'keys', { wait: 1500, clip: { x: 0, y: 240, width: 390, height: 540 } });
+
+  // A tablet held sideways: the bar at the top, with the keyboard and the touch controls.
+  const w = await k.signIn({ phone: true, width: 1180, height: 820 });
+  await w.locator('.host-card', { hasText: 'Office PC' }).locator('.host-card-connect').tap();
+  await w.waitForFunction(() => { const v = document.querySelector('.stream-video-view.visible'); return v && v.videoWidth > 0; }, null, { timeout: 30000 });
+  await k.wait(4000);
+  // The bar hides by itself: its tab brings it back.
+  const tab = w.locator('.stream-header-pull-tab');
+  if (await tab.isVisible()) await tab.tap();
+  await k.wait(700);
+  const button = (en, vi) => w.locator('.simple-btn[aria-label="' + (k.lang === 'vi' ? vi : en) + '"]');
+  const keyboard = button('Keyboard', 'Bàn phím'), touch = button('Touch control', 'Cách điều khiển bằng cảm ứng');
+  await k.mark(w, [keyboard, touch]);
+  await k.shot(w, 'tablet', { wait: 100, clip: { x: 0, y: 0, width: 1180, height: 420 } });
+  await k.mark(w, []);
+  await keyboard.tap();
+  await w.locator('.mobile-keys-bar').waitFor({ timeout: 5000 });
+  await keyboard.tap();
+  await w.locator('.mobile-keys-bar').waitFor({ state: 'detached', timeout: 5000 });
+  await touch.tap();
+  await w.locator('.mobile-segmented').first().waitFor({ timeout: 5000 });
 }, { live: true });

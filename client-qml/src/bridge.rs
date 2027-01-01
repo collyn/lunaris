@@ -40,6 +40,9 @@ pub struct AppArgs {
     /// The source of the host to show (a computer it reaches through a
     /// connector); None = the host's own screen.
     pub source_id: Option<String>,
+    /// That computer's connector carries no files (`source_id` is set).
+    #[serde(default)]
+    pub source_no_files: bool,
     /// Started from a link the user confirmed without trusting its server
     /// (or account): clipboard sync and file transfer stay off. Part of the
     /// session's own settings so that a session never runs with another
@@ -51,6 +54,14 @@ pub struct AppArgs {
     /// Which way the picture may travel (Stream settings of the home window).
     #[serde(default)]
     pub connection_path: crate::connection_path::Path,
+}
+
+/// What `StreamBridge::session_source` tells.
+fn source_kind(args: Option<&AppArgs>) -> i32 {
+    match args {
+        Some(a) if a.source_id.as_deref().is_some_and(|s| !s.is_empty()) => if a.source_no_files { 1 } else { 2 },
+        _ => 0,
+    }
 }
 
 /// The size asked for, None for the remote screen's own (0 x 0, "Native").
@@ -1054,6 +1065,12 @@ pub mod qobject {
         #[qinvokable]
         fn session_offers(self: &StreamBridge) -> i32;
 
+        /// The computer shown is another one, which the host reaches through
+        /// a connector (RustDesk, Sunshine, RDP, VNC): 0 no, 1 yes, 2 yes
+        /// and its connector carries files.
+        #[qinvokable]
+        fn session_source(self: &StreamBridge) -> i32;
+
         /// The computer was reached by its ID.
         #[qinvokable]
         fn session_by_id(self: &StreamBridge) -> bool;
@@ -1640,6 +1657,12 @@ impl qobject::StreamBridge {
     pub fn session_offers(&self) -> i32 {
         let _session = enter(self.rust().session);
         crate::id_app::offers()
+    }
+
+    pub fn session_source(&self) -> i32 {
+        let _session = enter(self.rust().session);
+        let active = ACTIVE_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        source_kind(active.as_ref().or_else(|| APP_ARGS.get()))
     }
 
     pub fn session_by_id(&self) -> bool {
@@ -4662,7 +4685,9 @@ async fn run_webrtc_client_task(
 
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
     // The chat of this computer goes out on this connection, until it ends.
-    let _chat = crate::chat::attach(host_id.clone(), outbox_tx.clone());
+    // Not while it shows another computer: the lines would go to the one
+    // that only passes the picture on.
+    let _chat = source_id.is_none().then(|| crate::chat::attach(host_id.clone(), outbox_tx.clone()));
     let by_id = server_url == crate::id_app::SERVER;
     let _id_session = by_id.then(|| crate::id_app::attach(outbox_tx.clone()));
 
@@ -5367,7 +5392,21 @@ mod size_tests {
 
 #[cfg(test)]
 mod source_tests {
-    use super::{decode_codecs_for_request, source_restart_allowed};
+    use super::{decode_codecs_for_request, source_kind, source_restart_allowed};
+
+    #[test]
+    fn a_link_says_whether_the_computer_behind_takes_files() {
+        let of = |rest: &str| {
+            let link = format!("lunaris://connect?host_id=h&server=wss%3A%2F%2Fsrv.example%3A8443&ticket=lct_{}{rest}", "0123456789abcdef".repeat(4));
+            source_kind(crate::deeplink::parse_deeplink_url(&link).map(|l| l.args).as_ref())
+        };
+        assert_eq!(of(""), 0);
+        assert_eq!(of("&source_files=0"), 0);
+        assert_eq!(of("&source_id=rdp-1"), 2);
+        assert_eq!(of("&source_id=rdp-1&source_files=0"), 1);
+        assert_eq!(source_kind(None), 0);
+    }
+
     use crate::av1_rtp::av1_obu_with_size;
     use std::time::{Duration, Instant};
 

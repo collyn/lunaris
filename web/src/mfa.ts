@@ -1,4 +1,4 @@
-// Two-factor sign-in with an authenticator app (server/src/mfa.rs): what the
+// Two-step sign-in with an authenticator app (server/src/mfa.rs): what the
 // sign-in answers mean, and how codes and secrets are shown and typed.
 // Pure functions (tests/mfa.test.ts).
 

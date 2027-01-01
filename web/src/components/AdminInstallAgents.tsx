@@ -411,7 +411,7 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
 
           {!quick && <div className="install-join">
             <h4 className="install-join-title">{t('Join code')}</h4>
-            <p className="install-hint">{t('For a computer that already has the Lunaris agent (downloaded and installed by hand): click its tray icon, choose "Join a server" and paste this code. Nothing else is needed: the code holds this server\'s addresses, its certificate and the token.')}</p>
+            <p className="install-hint">{t('For a computer that already has Lunaris (downloaded and installed by hand): open Lunaris there, choose "This computer", "Add to a server", "Use a join code", paste this code and press Connect. Nothing else is needed: the code holds this server\'s addresses, its certificate and the token.')}</p>
             <div className="install-command">
               <code>{code}</code>
               <CopyButton text={code} label={t('Copy code')} />
@@ -533,8 +533,8 @@ export function AdminInstallAgents({ token, getBackendHost, getBackendProtocol, 
           )}
           {quick && (
             <div className="install-join install-join-after">
-              <h4 className="install-join-title">{t('The Lunaris agent is there already?')}</h4>
-              <p className="install-hint">{t('Open its window (the Lunaris icon in the tray), choose "Join code", paste this code and press Join:')}</p>
+              <h4 className="install-join-title">{t('Lunaris is there already?')}</h4>
+              <p className="install-hint">{t('Open Lunaris there, choose "This computer", "Add to a server", "Use a join code", paste this code and press Connect:')}</p>
               <div className="install-command">
                 <code>{code}</code>
                 <CopyButton text={code} label={t('Copy code')} />

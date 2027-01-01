@@ -1,4 +1,4 @@
-//! Two-factor sign-in with an authenticator app (Google Authenticator,
+//! Two-step sign-in with an authenticator app (Google Authenticator,
 //! Microsoft Authenticator, Aegis, 1Password…): RFC 6238 time-based codes,
 //! SHA-1, 6 digits, 30 seconds, one step of clock difference either way. A
 //! code is accepted once: the last accepted time step is kept per user.
@@ -8,7 +8,7 @@
 //! shown while it is being set up. Recovery codes are kept as HMAC-SHA-256
 //! with the same key.
 //!
-//! Sign-in with two-factor turned on: the password answers with a
+//! Sign-in with two-step turned on: the password answers with a
 //! short-lived, single-use `mfa_token` (random, kept in memory here; not a
 //! JWT, so it can never be used as a session), and `/api/auth/login/mfa`
 //! exchanges it and a code for the usual sign-in answer.
@@ -36,7 +36,7 @@ use crate::{
 };
 
 pub const ISSUER: &str = "Lunaris";
-/// Recovery codes given when two-factor sign-in is turned on.
+/// Recovery codes given when two-step sign-in is turned on.
 pub const RECOVERY_CODE_COUNT: usize = 10;
 /// How long the step between password and code may take.
 pub const PENDING_TTL: Duration = Duration::from_secs(300);
@@ -80,12 +80,12 @@ fn load_key(file: &std::path::Path) -> [u8; 32] {
             }
         }
         let aside = file.with_extension("txt.invalid");
-        error!("{:?} is not a two-factor key; moved to {:?}. Two-factor sign-in has to be set up again.", file, aside);
+        error!("{:?} is not a two-step key; moved to {:?}. Two-step sign-in has to be set up again.", file, aside);
         let _ = std::fs::rename(file, &aside);
     }
     let key = random_key();
     if let Err(e) = crate::paths::write_private(file, &hex::encode(key)) {
-        error!("Cannot save the two-factor key to {:?} (two-factor sign-in stops working at restart): {}", file, e);
+        error!("Cannot save the two-step key to {:?} (two-step sign-in stops working at restart): {}", file, e);
     }
     key
 }
@@ -219,7 +219,7 @@ pub fn qr_data_url(text: &str) -> Option<String> {
 
 // ---- Database ----
 
-/// Whether `user_id` has two-factor sign-in turned on.
+/// Whether `user_id` has two-step sign-in turned on.
 pub async fn is_enabled(db: &SqlitePool, user_id: &str) -> Result<bool, sqlx::Error> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_mfa WHERE user_id = ? AND enabled = 1")
         .bind(user_id)
@@ -268,14 +268,14 @@ async fn remove(db: &SqlitePool, user_id: &str) -> Result<bool, sqlx::Error> {
     Ok(done.rows_affected() > 0)
 }
 
-/// Checks a code from the app (and uses it up) for a user with two-factor
+/// Checks a code from the app (and uses it up) for a user with two-step
 /// sign-in on.
 async fn use_code(db: &SqlitePool, user_id: &str, code: &str) -> Result<bool, sqlx::Error> {
     let Some((stored, last_step)) = secret_row(db, user_id, true).await? else {
         return Ok(false);
     };
     let Some(secret) = open(&MFA_KEY, user_id, &stored) else {
-        error!("Cannot read the two-factor secret of user {} (mfa_key.txt changed?); an admin can reset it", user_id);
+        error!("Cannot read the two-step secret of user {} (mfa_key.txt changed?); an admin can reset it", user_id);
         return Ok(false);
     };
     let Some(step) = check_code(&secret, code, now_secs(), last_step) else {
@@ -414,7 +414,7 @@ impl MfaState {
     }
 }
 
-/// The answer to a right password when the account has two-factor sign-in on.
+/// The answer to a right password when the account has two-step sign-in on.
 pub fn challenge(state: &SignalingState, user_id: &str, username: &str) -> Response {
     let token = state.mfa.issue(user_id, Instant::now());
     (
@@ -601,7 +601,7 @@ async fn check_own_password(state: &SignalingState, user_id: &str, password: &st
 }
 
 // POST /api/auth/mfa/setup {password}
-/// A new secret to add to the app; two-factor sign-in is on only once a
+/// A new secret to add to the app; two-step sign-in is on only once a
 /// code from it is confirmed. Starting again replaces an unconfirmed secret.
 /// The account password is asked again (`wrong_password` when wrong).
 pub async fn setup(
@@ -610,7 +610,7 @@ pub async fn setup(
     Json(req): Json<SetupRequest>,
 ) -> Result<Response, ApiError> {
     if is_enabled(&state.db, &user.user_id).await.map_err(db_error)? {
-        return Err(err(StatusCode::CONFLICT, "Two-factor sign-in is already on"));
+        return Err(err(StatusCode::CONFLICT, "Two-step sign-in is already on"));
     }
     check_own_password(&state, &user.user_id, &req.password).await?;
     let mut secret = [0u8; 20];
@@ -659,7 +659,7 @@ impl UrlOrErr for totp_rs::Totp {
 }
 
 // POST /api/auth/mfa/enable {code}
-/// Confirms the secret from `setup` with a code from the app: two-factor
+/// Confirms the secret from `setup` with a code from the app: two-step
 /// sign-in is on, and the recovery codes are shown (only this once).
 pub async fn enable(
     user: AuthenticatedUser,
@@ -673,9 +673,9 @@ pub async fn enable(
     };
     let Some((stored, _)) = secret_row(&state.db, &user.user_id, false).await.map_err(db_error)? else {
         if is_enabled(&state.db, &user.user_id).await.map_err(db_error)? {
-            return Err(err(StatusCode::CONFLICT, "Two-factor sign-in is already on"));
+            return Err(err(StatusCode::CONFLICT, "Two-step sign-in is already on"));
         }
-        return Err(err(StatusCode::BAD_REQUEST, "Start setting up two-factor sign-in first"));
+        return Err(err(StatusCode::BAD_REQUEST, "Start setting up two-step sign-in first"));
     };
     let step = open(&MFA_KEY, &user.user_id, &stored)
         .and_then(|secret| check_code(&secret, req.code.as_deref().unwrap_or(""), now_secs(), None));
@@ -694,11 +694,11 @@ pub async fn enable(
     .await
     .map_err(db_error)?;
     if done.rows_affected() != 1 {
-        return Err(err(StatusCode::CONFLICT, "Start setting up two-factor sign-in first"));
+        return Err(err(StatusCode::CONFLICT, "Start setting up two-step sign-in first"));
     }
     let codes = replace_recovery_codes(&state.db, &user.user_id).await.map_err(db_error)?;
     state.mfa.user_limit.reset(&key);
-    info!("User {} turned on two-factor sign-in", user.username);
+    info!("User {} turned on two-step sign-in", user.username);
     state.audit.action(&user.user_id, &user.username, crate::audit::kind::MFA_ENABLED, None, serde_json::Value::Null);
     Ok(Json(serde_json::json!({ "enabled": true, "recovery_codes": codes })).into_response())
 }
@@ -715,7 +715,7 @@ pub async fn disable(
         return Err(too_many());
     };
     if !is_enabled(&state.db, &user.user_id).await.map_err(db_error)? {
-        return Err(err(StatusCode::BAD_REQUEST, "Two-factor sign-in is not on"));
+        return Err(err(StatusCode::BAD_REQUEST, "Two-step sign-in is not on"));
     }
     let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
         .bind(&user.user_id)
@@ -748,7 +748,7 @@ pub async fn disable(
         error!("Token error: {}", e);
         err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to generate token")
     })?;
-    info!("User {} turned off two-factor sign-in; their other sessions were ended", user.username);
+    info!("User {} turned off two-step sign-in; their other sessions were ended", user.username);
     state.audit.action(&user.user_id, &user.username, crate::audit::kind::MFA_DISABLED, None, serde_json::Value::Null);
     Ok(Json(serde_json::json!({ "enabled": false, "token": token })).into_response())
 }
@@ -766,7 +766,7 @@ pub async fn regenerate_recovery_codes(
         return Err(too_many());
     };
     if !is_enabled(&state.db, &user.user_id).await.map_err(db_error)? {
-        return Err(err(StatusCode::BAD_REQUEST, "Two-factor sign-in is not on"));
+        return Err(err(StatusCode::BAD_REQUEST, "Two-step sign-in is not on"));
     }
     if !use_code(&state.db, &user.user_id, req.code.as_deref().unwrap_or("")).await.map_err(db_error)? {
         attempt.fail();
@@ -780,7 +780,7 @@ pub async fn regenerate_recovery_codes(
 }
 
 // DELETE /api/admin/users/{id}/mfa
-/// An admin turns off another user's two-factor sign-in (a lost phone).
+/// An admin turns off another user's two-step sign-in (a lost phone).
 pub async fn admin_reset(
     admin: AdminUser,
     State(state): State<Arc<SignalingState>>,
@@ -795,12 +795,12 @@ pub async fn admin_reset(
         return Err(err(StatusCode::NOT_FOUND, "User not found"));
     };
     if !remove(&state.db, &user_id).await.map_err(db_error)? {
-        return Err(err(StatusCode::NOT_FOUND, "Two-factor sign-in is not on for this user"));
+        return Err(err(StatusCode::NOT_FOUND, "Two-step sign-in is not on for this user"));
     }
     state.mfa.user_limit.reset(&user_key(&user_id));
     crate::auth::revoke_sessions(&state, &user_id).await.map_err(db_error)?;
     warn!(
-        "AUDIT: admin {} ({}) reset two-factor sign-in of user {} ({}); their sessions were ended",
+        "AUDIT: admin {} ({}) reset two-step sign-in of user {} ({}); their sessions were ended",
         admin.username, admin.user_id, username, user_id
     );
     state.audit.action(&admin.user_id, &admin.username, crate::audit::kind::MFA_RESET, None, serde_json::json!({ "target": username }));
@@ -974,7 +974,7 @@ mod tests {
         res(login_mfa_handler(State(state.clone()), ConnectInfo(addrs(ip)), Default::default(), Json(req)).await).await
     }
 
-    /// Sets alice up with two-factor sign-in; returns her secret and recovery codes.
+    /// Sets alice up with two-step sign-in; returns her secret and recovery codes.
     async fn turn_on(state: &Arc<SignalingState>) -> (Vec<u8>, Vec<String>) {
         let (s, v) = res(setup(alice(), State(state.clone()), Json(SetupRequest { password: "right-pw".into() })).await).await;
         assert_eq!(s, StatusCode::OK);
@@ -1348,7 +1348,7 @@ mod tests {
         let (_, v) = password_login(&state, "10.0.0.1", "right-pw").await;
         assert!(!accepted(&state, v["mfa_token"].as_str().unwrap()).await);
 
-        // Turning two-factor off ends the other sessions; the answer carries
+        // Turning two-step off ends the other sessions; the answer carries
         // a new token for this one.
         let old = session(&state).await;
         assert!(accepted(&state, &old).await);
@@ -1361,7 +1361,7 @@ mod tests {
         assert!(!accepted(&state, &old).await);
         assert!(accepted(&state, v["token"].as_str().unwrap()).await);
 
-        // An admin's reset of two-factor ends them too.
+        // An admin's reset of two-step ends them too.
         turn_on(&state).await;
         let before = session(&state).await;
         let boss = AdminUser { user_id: "a1".into(), username: "boss".into() };
@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(s, StatusCode::CONFLICT);
     }
 
-    /// Starting two-factor set-up asks for the account password again; a
+    /// Starting two-step set-up asks for the account password again; a
     /// wrong one is 403 `wrong_password` (not 401: that means "signed out").
     #[tokio::test]
     async fn setup_needs_the_password() {

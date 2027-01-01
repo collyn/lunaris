@@ -4,7 +4,7 @@ Name=Lunaris
 GenericName=Remote desktop
 GenericName[vi]=Điều khiển máy tính từ xa
 Comment=Open the computers of a Lunaris server
-Comment[vi]=Mở các máy tính của một máy chủ Lunaris
+Comment[vi]=Mở các máy tính của một server Lunaris
 # "Lunaris" in the applications menu opens the list of computers (no
 # argument); a lunaris:// link of the server's web page opens its computer.
 Exec=lunaris-client %u

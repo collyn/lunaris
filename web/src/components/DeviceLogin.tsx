@@ -209,7 +209,7 @@ export function ApproveDeviceDialog({ token, username, apiBase, initialCode, onC
           ) : !device ? (
             <form onSubmit={e => { e.preventDefault(); void look(typed); }} className="auth-form" style={{ gap: '0.75rem' }}>
               <p style={{ margin: 0, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                {t('Type the code shown on the device that wants to sign in (its sign-in page, "With a QR code").')}
+                {t('Type the code shown on the device that wants to sign in (its sign-in page, "Sign in with a QR code or a code").')}
               </p>
               <input
                 className="device-login-input"

@@ -36,6 +36,9 @@
   "lunaris_display_mode": {
    "app": "displayMode"
   },
+  "lunaris_stream_hide_cursor": {
+   "app": "hideLocalCursor"
+  },
   "lunaris_file_transfer": {
    "app": "fileTransfer"
   },
@@ -349,10 +352,6 @@
   "lunaris_refresh_hz": {
    "in": "web",
    "only": "The app asks the screen itself"
-  },
-  "lunaris_stream_hide_cursor": {
-   "in": "web",
-   "only": "The app always shows one pointer"
   },
   "lunaris_remote_card_hidden": {
    "in": "web",

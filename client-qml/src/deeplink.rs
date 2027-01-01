@@ -398,6 +398,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
     let mut server_url = String::new();
     let mut ticket = String::new();
     let mut source_id: Option<String> = None;
+    let mut source_no_files = false;
     // The server's own (self-signed) certificate, as the web page knew it.
     let mut cert_pin: Option<String> = None;
     let mut via_lunadesk = false;
@@ -424,6 +425,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
             "ticket" => ticket = v.trim().to_string(),
             "cert_sha256" => cert_pin = crate::server_cert::parse_fingerprint(&v),
             "via" => via_lunadesk = v.trim() == "lunadesk",
+            "source_files" => source_no_files = v.trim() == "0",
             "source_id" => {
                 let value = text(&v);
                 if !value.trim().is_empty() {
@@ -542,6 +544,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Option<Link> {
         input_protocol,
         encoder,
         display_id,
+        source_no_files: source_no_files && source_id.is_some(),
         source_id,
         // Set when the link's session is decided (`judge` / `confirm_pending`).
         untrusted: true,

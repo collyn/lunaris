@@ -9,7 +9,7 @@ Lunaris cũng kết nối được tới máy không cài Lunaris, nếu máy đ
 - Một server Lunaris và tài khoản quản trị trên đó. Khi máy đã được thêm, ai được dùng máy Lunaris làm cầu nối thì cũng kết nối được tới máy này.
 - Một máy có Lunaris đang bật, cùng mạng với máy bạn muốn thêm. Kết nối sẽ đi qua máy này.
 
-Không có máy nào như vậy? Server có thể tự làm việc này: xem **Cổng kết nối của máy chủ** trong [Cài đặt và cập nhật server](server-settings.md).
+Không có máy nào như vậy? Server có thể tự làm việc này: xem **Cổng kết nối của server** trong [Cài đặt và cập nhật server](server-settings.md).
 
 Trên máy kia, hãy chuẩn bị:
 
@@ -65,11 +65,9 @@ Sau khi bấm **Thêm**, một mã PIN hiện ra. Hãy mở trang web của Suns
 
 Khi bạn bấm **Thêm**, Lunaris ghi nhớ chứng chỉ của máy đó. Nếu sau này chứng chỉ thay đổi, Lunaris sẽ từ chối kết nối. Nhờ vậy, máy khác không thể giả làm máy của bạn.
 
-> **Lưu ý:** Trên trang web, một số chữ trong mẫu này vẫn là tiếng Anh, ví dụ **User name** (tên người dùng) và **Domain** (miền).
-
 ### VNC và Mac
 
-Với VNC, nhập mật khẩu VNC nếu có. Với **Apple Remote**, nhập tên (**Mac account**) và mật khẩu của một tài khoản trên máy Mac được phép dùng chia sẻ màn hình.
+Với VNC, nhập mật khẩu VNC nếu có. Với **Apple Remote**, nhập tên (**Tài khoản trên máy Mac**) và mật khẩu của một tài khoản trên máy Mac được phép dùng chia sẻ màn hình.
 
 **Chế độ** là **Điều khiển**, hoặc **Chỉ xem** nếu không muốn ai dùng chuột và bàn phím ở máy đó.
 
@@ -107,7 +105,7 @@ Khi đó, mũi tên bên cạnh **Kết nối** liệt kê mọi cách.
 
 ## Nếu không được
 
-- **Không thấy các loại máy trong mẫu.** Không có máy Lunaris nào đang trực tuyến để đi qua. Hãy bật một máy, hoặc bật cổng kết nối của máy chủ.
+- **Không thấy các loại máy trong mẫu.** Không có máy Lunaris nào đang trực tuyến để đi qua. Hãy bật một máy, hoặc bật cổng kết nối của server.
 - **Không kết nối tới được.** Hãy kiểm tra máy đó có bật không, địa chỉ có đúng không, và nó có cùng mạng với máy Lunaris làm cầu nối không. Tường lửa trên máy đó có thể đang chặn cổng.
 - **RustDesk không trả lời.** Hãy bật truy cập trực tiếp bằng IP trong cài đặt bảo mật của RustDesk trên máy đó.
 - **Mã PIN hết hạn.** Bấm **Quay lại** rồi bấm **Thêm** lần nữa để lấy mã mới.

@@ -11,7 +11,7 @@ import {
   recoveryCodesText,
 } from '../mfa';
 
-// Two-factor sign-in for the signed-in user (server/src/mfa.rs): turn it on
+// Two-step sign-in for the signed-in user (server/src/mfa.rs): turn it on
 // with an authenticator app (QR code or the key typed in), see the recovery
 // codes once, make new ones, turn it off.
 
@@ -81,7 +81,7 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
     }
     const data = await response.json().catch(() => ({}));
     if (response.status === 404 && path === '/api/auth/mfa') {
-      return { ok: false, data: { error: 'This server does not offer two-factor sign-in yet' } };
+      return { ok: false, data: { error: 'This server does not offer two-step sign-in yet' } };
     }
     return { ok: response.ok, data };
   };
@@ -276,12 +276,12 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
   let body: React.ReactNode = null;
   switch (view.kind) {
     case 'loading':
-      body = (<>{header(t('Two-factor sign-in'))}<div className="mfa-loading"><div className="inline-loader" /></div></>);
+      body = (<>{header(t('Two-step sign-in'))}<div className="mfa-loading"><div className="inline-loader" /></div></>);
       break;
     case 'off':
       body = (
         <form onSubmit={startSetup} className="mfa-form">
-          {header(t('Two-factor sign-in'), t('Off'))}
+          {header(t('Two-step sign-in'), t('Off'))}
           <div className="mfa-body">
             <p>{t('Besides your password, signing in will ask for a 6-digit code from an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…). Someone who learns your password still cannot sign in.')}</p>
             <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
@@ -349,7 +349,7 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
       body = (
         <>
           {header(
-            view.fresh === 'enabled' ? t('Two-factor sign-in is on') : t('New recovery codes'),
+            view.fresh === 'enabled' ? t('Two-step sign-in is on') : t('New recovery codes'),
             t('Save these recovery codes now. They are shown only once.'),
           )}
           <div className="mfa-body">
@@ -375,7 +375,7 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
     case 'on':
       body = (
         <>
-          {header(t('Two-factor sign-in'), t('On'))}
+          {header(t('Two-step sign-in'), t('On'))}
           <div className="mfa-body">
             <p>{t('Signing in asks for a code from your authenticator app.')}</p>
             <p className={view.left <= 2 ? 'mfa-warn' : 'mfa-muted'}>
@@ -411,7 +411,7 @@ export function AccountSecurity({ token, username, server, apiBase, onClose, onT
     case 'disable':
       body = (
         <form onSubmit={disable} className="mfa-form">
-          {header(t('Turn off two-factor sign-in?'), t('Signing in will ask for your password only. Your other sessions will be signed out.'))}
+          {header(t('Turn off two-step sign-in?'), t('Signing in will ask for your password only. Your other sessions will be signed out.'))}
           <div className="mfa-body">
             <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
             <div className="form-group">

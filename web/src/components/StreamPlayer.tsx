@@ -734,6 +734,16 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   const [draftUseCanvasRenderer, setDraftUseCanvasRenderer] = useState<boolean>(useCanvasRenderer);
 
   // Mobile-specific States
+  // A tablet: wide enough for the session bar, which then has the keyboard
+  // and the touch controls that a phone finds in the bar at the bottom.
+  const [touchFirst, setTouchFirst] = useState<boolean>(() => window.matchMedia?.('(pointer: coarse)').matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(pointer: coarse)');
+    if (!query) return;
+    const changed = () => setTouchFirst(query.matches);
+    query.addEventListener('change', changed);
+    return () => query.removeEventListener('change', changed);
+  }, []);
   const [touchMode, setTouchMode] = useState<'direct' | 'trackpad'>(() => {
     return (localStorage.getItem('lunaris_mobile_touch_mode') as 'direct' | 'trackpad') || 'trackpad';
   });
@@ -916,12 +926,12 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
       return codecName;
     }
     if (!isBrowserSupported && !isHostSupported) {
-      return `${codecName} (Unsupported by browser & host)`;
+      return `${codecName} (${t('not possible in this browser and on that computer')})`;
     }
     if (!isBrowserSupported) {
-      return `${codecName} (Unsupported by browser)`;
+      return `${codecName} (${t('not possible in this browser')})`;
     }
-    return `${codecName} (Unsupported by host)`;
+    return `${codecName} (${t('not possible on that computer')})`;
   };
   
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
@@ -1901,7 +1911,7 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
               }));
             } else {
               addLog(`Failed to stop active stream: ${payload.error}`);
-              alert(`Failed to stop active stream: ${payload.error || 'Unknown error'}`);
+              alert(payload.error ? t('Could not end the session that is open: %1', t(payload.error)) : t('Could not end the session that is open'));
             }
             break;
 
@@ -5104,6 +5114,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             ping={stats.ping}
             streaming={status === 'Streaming'}
             chat={chatOffered ? { open: chatOpen, unread: chatUnread, toggle: () => (chatOpen ? setChatOpen(false) : openChat()) } : undefined}
+            touch={touchFirst && !viewOnly ? {
+              keyboardOn: isKeyboardActive,
+              keyboard: () => {
+                if (isKeyboardActive) keyboardInputRef.current?.blur();
+                else keyboardInputRef.current?.focus();
+                setIsKeyboardActive(!isKeyboardActive);
+              },
+              controls: () => setShowMobileMenu(true),
+            } : undefined}
             onFiles={filesOffered ? () => (fileTransfer ? setFileManager({}) : showShareToast(t('File transfer is turned off in Settings'))) : null}
             combos={viewOnly ? [] : combosFor(agentHostOs)}
             onCombo={(id) => {
@@ -5888,11 +5907,11 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             <div>FPS <span className="stat-value">{stats.decodedFps || stats.fps}</span></div>
             <div>Bitrate <span className="stat-value">{(stats.bitrate / 1000).toFixed(1)} Mbps</span></div>
             <div>Codec <span className="stat-value">{resolvedActiveCodec.toUpperCase()}</span></div>
-            <div>Encode <span className="stat-value">{encodeStatText(activeEncoderStatus.encoder, activeEncoderStatus.hwType, activeEncoderStatus.gpuInfo)}</span></div>
-            <div>Decode <span className="stat-value">{decodeStatText(stats.decoder, stats.decodeLatency)}</span></div>
-            <div>Buffer <span className="stat-value">{stats.bufferDelay.toFixed(1)} ms</span></div>
-            <div>Network <span className="stat-value" style={{ color: /^(LAN|VPN|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
-              {stats.connectionType}
+            <div>{t('Encode')} <span className="stat-value">{encodeStatText(activeEncoderStatus.encoder, activeEncoderStatus.hwType, activeEncoderStatus.gpuInfo)}</span></div>
+            <div>{t('Decode')} <span className="stat-value">{decodeStatText(stats.decoder, stats.decodeLatency)}</span></div>
+            <div>{t('Buffer')} <span className="stat-value">{stats.bufferDelay.toFixed(1)} ms</span></div>
+            <div>{t('Network')} <span className="stat-value" style={{ color: /^(LAN|VPN|Direct)$/.test(stats.connectionType) ? '#4ade80' : stats.connectionType.startsWith('Relay') ? '#fb923c' : '#facc15' }}>
+              {stats.connectionType === 'Direct' ? t('Direct') : stats.connectionType}
             </span></div>
             {stats.jitter >= 30 && (
               <div>Jitter <span className="stat-value" style={{ color: '#fb923c' }}>{stats.jitter.toFixed(0)} ms</span></div>
@@ -5913,9 +5932,8 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
             ) : (
               <div className="loading-panel">
                 <div className="tech-loader"></div>
-                <h3>Connecting to {hostName}</h3>
-                <p>{status}</p>
-                <div className="connecting-subtext">Initializing WebRTC session...</div>
+                <h3>{t('Connecting to %1…', hostName)}</h3>
+                <p>{t(status)}</p>
               </div>
             )}
           </div>

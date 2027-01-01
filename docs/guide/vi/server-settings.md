@@ -83,13 +83,13 @@ Server mới tự tạo chứng chỉ cho mình. Kết nối được mã hoá, 
 - cách dễ: [bật truy cập từ xa](remote-access.md). Địa chỉ bạn nhận được có chứng chỉ mà trình duyệt tin;
 - nếu có tên miền riêng: đưa chứng chỉ của bạn cho server bằng hai cài đặt `LUNARIS_TLS_CERT` và `LUNARIS_TLS_KEY`, rồi khởi động lại server.
 
-## Cổng kết nối của máy chủ
+## Cổng kết nối của server
 
 Phần này cho chính server kết nối tới máy RustDesk, Sunshine, RDP và VNC, nên bạn không cần một máy khác có Lunaris để đi qua. Nó không bao giờ hiện màn hình của server.
 
-![Mục Cổng kết nối của máy chủ](../images/server-settings-gateway-vi.webp)
+![Mục Cổng kết nối của server](../images/server-settings-gateway-vi.webp)
 
-- **Trạng thái** ghi **Đang chạy** là dùng được. Nếu ghi máy chủ này chưa cài `lunaris-agent`, hãy cài thêm Lunaris trên máy đó.
+- **Trạng thái** ghi **Đang chạy** là dùng được. Nếu ghi server này chưa cài `lunaris-agent`, hãy cài thêm Lunaris trên máy đó.
 - **Tắt** và **Bật** để tắt hoặc bật nó.
 
 Cách thêm các máy này: [RustDesk, Sunshine, RDP và VNC](other-computers.md).

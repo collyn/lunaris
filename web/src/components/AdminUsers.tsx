@@ -16,7 +16,7 @@ interface User {
   is_active: boolean;
   groups?: { id: number; name: string }[];
   created_at?: string;
-  /** Two-factor sign-in (authenticator app) is on. */
+  /** Two-step sign-in (authenticator app) is on. */
   mfa_enabled?: boolean;
 }
 
@@ -48,7 +48,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Turn off another user's two-factor sign-in (a lost phone)
+  // Turn off another user's two-step sign-in (a lost phone)
   const [resetMfaUser, setResetMfaUser] = useState<User | null>(null);
   const [resetMfaLoading, setResetMfaLoading] = useState(false);
   const [resetMfaError, setResetMfaError] = useState<string | null>(null);
@@ -223,7 +223,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
         fetchUsers();
       } else {
         const data = await response.json().catch(() => ({}));
-        setResetMfaError(t(data.error || 'Could not reset two-factor sign-in'));
+        setResetMfaError(t(data.error || 'Could not reset two-step sign-in'));
       }
     } catch {
       setResetMfaError(t('Connection error'));
@@ -252,7 +252,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
       <div className="error-card">
         <div className="error-title">⚠️ Error</div>
         <div className="error-desc">{error}</div>
-        <button onClick={() => { setError(null); setLoading(true); fetchUsers(); }} className="btn-secondary">Retry</button>
+        <button onClick={() => { setError(null); setLoading(true); fetchUsers(); }} className="btn-secondary">{t('Retry')}</button>
       </div>
     );
   }
@@ -295,7 +295,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
                   <div className="user-badges">
                     <span className={`role-badge ${user.role}`}>{user.role === 'admin' ? t('Admin') : t('User')}</span>
                     {user.mfa_enabled && (
-                      <span className="role-badge mfa" title={t('Two-factor sign-in is on')}>2FA</span>
+                      <span className="role-badge mfa" title={t('Two-step sign-in is on')}>2FA</span>
                     )}
                   </div>
                 </td>
@@ -522,7 +522,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
         </div>
       )}
 
-      {/* Reset two-factor sign-in */}
+      {/* Reset two-step sign-in */}
       {resetMfaUser && (
         <div className="host-confirm-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !resetMfaLoading) setResetMfaUser(null); }}>
           <div className="host-confirm-card" role="dialog" aria-modal="true" aria-labelledby="resetMfaTitle">
@@ -533,7 +533,7 @@ export function AdminUsers({ token, getBackendHost, getBackendProtocol }: AdminU
               </svg>
             </div>
             <div className="host-confirm-content">
-              <h2 id="resetMfaTitle">{t('Reset two-factor sign-in?')}</h2>
+              <h2 id="resetMfaTitle">{t('Reset two-step sign-in?')}</h2>
               <p>{t('%1 will sign in with the password only, and is signed out everywhere. Do this only after checking it is really them (for example a lost phone). They can turn it on again under Account security.', resetMfaUser.username)}</p>
               {resetMfaError && <p className="add-host-error" role="alert">{resetMfaError}</p>}
             </div>

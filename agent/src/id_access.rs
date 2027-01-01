@@ -11,8 +11,9 @@
 //! the two computers (STUN only: no relay, so some networks cannot connect).
 //!
 //! Less than a direct or server session may do (plan §4.3): the screen and
-//! its sound, the pointer and keyboard, clipboard text. No files, apps,
-//! sources, controllers, game mouse, chat, microphone or WebTransport
+//! its sound, the pointer and keyboard, clipboard text, and files and chat
+//! while the person here leaves them on (`SessionFeatures`). No apps,
+//! sources, controllers, game mouse, microphone or WebTransport
 //! (`from_viewer`, `to_viewer`, `input_allowed`, and bridge.rs for the client
 //! ids of `CLIENT_PREFIX`). A session ends after 30 minutes without input.
 //!

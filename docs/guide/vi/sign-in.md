@@ -48,14 +48,14 @@ Nếu trang web không mở ra, bấm **Mở lại trình duyệt**.
 
 ## Các câu hỏi về server
 
-### Đây có phải máy chủ của bạn không?
+### Đây có phải server của bạn không?
 
 Server không có tên miền thường dùng chứng chỉ tự tạo. Ứng dụng không tự kiểm tra được chứng chỉ này nên hỏi bạn trước khi gửi bất cứ thứ gì.
 
 ![Ứng dụng hỏi có tin cậy chứng chỉ của server không](../images/sign-in-app-certificate-vi.webp)
 
 1. So dấu vân tay này với dấu vân tay mà trình duyệt hiện cho chứng chỉ của trang web server, hoặc hỏi quản trị viên.
-2. Nếu giống nhau, bấm **Tin cậy máy chủ này**. Nếu khác, bấm **Huỷ**.
+2. Nếu giống nhau, bấm **Tin cậy server này**. Nếu khác, bấm **Huỷ**.
 
 Ứng dụng sẽ nhớ chứng chỉ này. Nếu sau này server đưa ra chứng chỉ khác, bạn sẽ được hỏi lại.
 
@@ -113,9 +113,9 @@ Trang web báo cho bạn khi có người đăng nhập tài khoản của bạn
 
 | Thông báo | Cách xử lý |
 |---|---|
-| **Không kết nối được tới máy chủ. Hãy kiểm tra địa chỉ và mạng.** | Mở thử địa chỉ đó trong trình duyệt. Nếu cũng không được thì server đang tắt hoặc bạn đang ở ngoài mạng của server. Xem [Truy cập từ bên ngoài](remote-access.md) |
-| **Không có máy chủ Lunaris nào trả lời ở địa chỉ này.** | Ở địa chỉ đó là một dịch vụ khác. Kiểm tra lại địa chỉ và cổng |
-| **Máy chủ này chưa có tài khoản nào…** | Mở trang web của server và [thiết lập](server-setup.md) trước |
+| **Không kết nối được tới server. Hãy kiểm tra địa chỉ và mạng.** | Mở thử địa chỉ đó trong trình duyệt. Nếu cũng không được thì server đang tắt hoặc bạn đang ở ngoài mạng của server. Xem [Truy cập từ bên ngoài](remote-access.md) |
+| **Không có server Lunaris nào trả lời ở địa chỉ này.** | Ở địa chỉ đó là một dịch vụ khác. Kiểm tra lại địa chỉ và cổng |
+| **Server này chưa có tài khoản nào…** | Mở trang web của server và [thiết lập](server-setup.md) trước |
 | **Sai tên đăng nhập hoặc mật khẩu.** | Kiểm tra lại cả hai. Quản trị viên có thể đặt mật khẩu mới cho bạn |
 | **Sai mã.** | Chờ mã kế tiếp, và kiểm tra đồng hồ điện thoại có đúng giờ không |
 | **Thử quá nhiều lần. Hãy thử lại sau vài phút.** | Chờ vài phút rồi thử lại |

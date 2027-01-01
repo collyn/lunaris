@@ -293,7 +293,7 @@ pub enum SessionCheck {
     Ok(String),
     Disabled,
     UnknownUser,
-    /// Made before the user's last password change or two-factor reset.
+    /// Made before the user's last password change or two-step reset.
     Revoked,
     /// Its sign-in ended just now, for this reason (sessions.rs): used from
     /// another browser than the one that signed in, or unused too long.
@@ -349,7 +349,7 @@ pub async fn token_version(db: &sqlx::SqlitePool, user_id: &str) -> Result<i64, 
     Ok(v.unwrap_or(0))
 }
 
-/// Ends every session of a user (new password, two-factor turned off):
+/// Ends every session of a user (new password, two-step turned off):
 /// their tokens stop working and their open connections are closed. Returns
 /// the new token version.
 pub async fn revoke_sessions(state: &SignalingState, user_id: &str) -> Result<i64, sqlx::Error> {

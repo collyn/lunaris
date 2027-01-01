@@ -614,6 +614,7 @@ pub fn session_args(base_url: &str, token: &str, host_id: &str, host_name: &str)
         encoder: None,
         display_id: None,
         source_id: None,
+        source_no_files: false,
         untrusted: false,
         link_stream: None,
         connection_path: Default::default(),

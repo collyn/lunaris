@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 
 // The home window's sign-in screen: the server's address, then a user name
-// and password (with the two-factor code when the account asks for one), or
+// and password (with the two-step code when the account asks for one), or
 // a code approved in this computer's browser (opened at the page that asks,
 // with nothing to type when the browser is signed in) or on another device
 // that is signed in. Same steps and
@@ -247,7 +247,7 @@ Item {
                     objectName: "signInTitle"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: view.step === "mfa" ? I18n.t("Two-factor sign-in")
+                    text: view.step === "mfa" ? I18n.t("Two-step sign-in")
                         : view.step === "device" ? (view.inBrowser ? I18n.t("Sign in with the browser") : I18n.t("Sign in with a code"))
                         : view.step === "certificate" ? I18n.t("Is this your server?")
                         : view.step === "unencrypted" ? I18n.t("This connection is not encrypted")
