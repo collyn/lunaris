@@ -35,4 +35,13 @@ name "Lunaris-$v-macos-x86_64.zip" "Lunaris-$v-Mac-Intel.zip"
 name lunaris-server-installer-windows.exe "Lunaris-Server-$v-Windows-Setup.exe"
 name "lunaris-server_${v}_amd64.deb" "Lunaris-Server-$v-Ubuntu-Debian.deb"
 name "lunaris-server_${v}_arm64.deb" "Lunaris-Server-$v-Ubuntu-Debian-ARM64.deb"
-name "lunaris-server-$v-synology.spk" "Lunaris-Server-$v-Synology.spk"
+# (lunaris-server-<v>-synology.spk says what it is already, and a second name
+# that differs only in capitals is the same name to GitHub.)
+
+# GitHub takes two names that differ only in capitals for one file and fails
+# the upload after everything is built and signed: stop here instead.
+twice="$(find . -maxdepth 1 -type f -printf '%f\n' | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d)"
+if [ -n "$twice" ]; then
+  echo "easy-names: names that differ only in capitals: $twice" >&2
+  exit 1
+fi

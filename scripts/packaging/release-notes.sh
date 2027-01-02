@@ -77,7 +77,7 @@ row "Windows" "$(cell "$(link Installer "Lunaris-Server-$version-Windows-Setup.e
 row "Ubuntu / Debian" "$(cell "$(link x86-64 "Lunaris-Server-$version-Ubuntu-Debian.deb")" "$(link ARM64 "Lunaris-Server-$version-Ubuntu-Debian-ARM64.deb")")"
 row "Any other Linux" "$(cell "$(link x86-64 lunaris-server-linux-x86_64.tar.gz)" "$(link ARM64 lunaris-server-linux-aarch64.tar.gz)")"
 row "Mac" "$(cell "$(link "Apple silicon" lunaris-server-macos-arm64.tar.gz)" "$(link Intel lunaris-server-macos-x86_64.tar.gz)")"
-row "Synology NAS (DSM 7)" "$(cell "$(link "Package" "Lunaris-Server-$version-Synology.spk")" "or the package source \`https://lunadesk.net/synology/index.json\` ([how](https://github.com/$repo/blob/main/docs/synology.md))")"
+row "Synology NAS (DSM 7)" "$(cell "$(link "Package" "lunaris-server-$version-synology.spk")" "or the package source \`https://lunadesk.net/synology/index.json\` ([how](https://github.com/$repo/blob/main/docs/synology.md))")"
 row "Docker (amd64, arm64)" "\`docker pull ghcr.io/$owner/lunaris-server:${version}\`"
 
 cat <<EOF
