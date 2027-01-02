@@ -6,8 +6,8 @@
 // app: an update is offered.
 
 import { compareVersions } from './agentUpdate';
+import { DOWNLOAD } from './downloads.ts';
 
-const DOWNLOAD = 'https://github.com/collyn/lunaris/releases/download';
 
 /** The system this browser runs on, as far as the desktop app goes. */
 export type AppSystem = 'windows' | 'linux' | 'macos' | 'other';

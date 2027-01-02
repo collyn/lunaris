@@ -313,7 +313,7 @@ pub async fn page_handler(
         return (StatusCode::BAD_REQUEST, "bad Host header").into_response();
     };
     let version = env!("CARGO_PKG_VERSION");
-    let release = format!("{}v{version}/", updater::DOWNLOAD_PREFIX);
+    let release = format!("{}v{version}/", updater::MIRROR_PREFIX);
     let os = os_of(&headers);
     let (apple, tux) = (logo(LOGO_APPLE), logo(LOGO_LINUX));
     let paste_step = format!(

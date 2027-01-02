@@ -1,6 +1,8 @@
 // What GET /api/server/info answers (server/src/server_info.rs), checked.
 // Pure functions (tests/serverInfo.test.ts).
 
+import { DOWNLOAD } from './downloads.ts';
+
 export type ServerLinks = { website: string; issues: string; releases: string };
 
 export type ServerInfo = {
@@ -150,8 +152,6 @@ export const webVersion = (): string => (typeof __APP_VERSION__ === 'string' ? _
 /** One step of "How to update": a sentence, and a command to copy when there is one. */
 export type UpdateStep = { text: string; command?: string };
 
-const DOWNLOAD = 'https://github.com/collyn/lunaris/releases/download';
-
 /** What updates this server to `version` (its install kind and machine).
  *  The sentences are English keys for t(); `%1` in them is the version. */
 export function updateSteps(kind: InstallKind, arch: string, version: string): UpdateStep[] {
@@ -161,13 +161,13 @@ export function updateSteps(kind: InstallKind, arch: string, version: string): U
     case 'deb': {
       const file = `lunaris-server_${v}_${arm ? 'arm64' : 'amd64'}.deb`;
       return [
-        { text: 'Download the package and install it over this one (the service restarts; accounts, computers and settings stay):', command: `curl -LO ${DOWNLOAD}/v${v}/${file}\nsudo apt install ./${file}` },
+        { text: 'Download the package and install it over this one (the service restarts; accounts, computers and settings stay):', command: `curl -fLO ${DOWNLOAD}/v${v}/${file}\nsudo apt install ./${file}` },
       ];
     }
     case 'service': {
       const dir = `lunaris-server-linux-${arm ? 'aarch64' : 'x86_64'}`;
       return [
-        { text: 'Download the new server and run its install again (it replaces the program and the service; the data and settings stay):', command: `curl -L ${DOWNLOAD}/v${v}/${dir}.tar.gz | tar xz\nsudo ./${dir}/lunaris-server install` },
+        { text: 'Download the new server and run its install again (it replaces the program and the service; the data and settings stay):', command: `curl -fL ${DOWNLOAD}/v${v}/${dir}.tar.gz | tar xz\nsudo ./${dir}/lunaris-server install` },
       ];
     }
     case 'docker':
@@ -189,7 +189,7 @@ export function updateSteps(kind: InstallKind, arch: string, version: string): U
       ];
     case 'manual':
       return [
-        { text: 'This server runs from where it was unpacked: stop it, unpack the new version over it and start it again. Installing it as a service makes later updates one command:', command: `curl -L ${DOWNLOAD}/v${v}/lunaris-server-linux-${arm ? 'aarch64' : 'x86_64'}.tar.gz | tar xz\nsudo ./lunaris-server-linux-${arm ? 'aarch64' : 'x86_64'}/lunaris-server install` },
+        { text: 'This server runs from where it was unpacked: stop it, unpack the new version over it and start it again. Installing it as a service makes later updates one command:', command: `curl -fL ${DOWNLOAD}/v${v}/lunaris-server-linux-${arm ? 'aarch64' : 'x86_64'}.tar.gz | tar xz\nsudo ./lunaris-server-linux-${arm ? 'aarch64' : 'x86_64'}/lunaris-server install` },
       ];
   }
 }
